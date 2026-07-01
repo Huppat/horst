@@ -1,0 +1,174 @@
+/// Persistenter Gesprächsverlauf für Horst.
+///
+/// Hält eine rollierende Zusammenfassung (`summary`) plus die jüngsten Turns
+/// (`turns`) und speichert beides dauerhaft in ~/.config/horst/conversation.json.
+/// Wird der Verlauf zu lang, werden die ältesten Turns per KI in die Zusammenfassung
+/// gefaltet (der eigentliche LLM-Aufruf passiert im Runner, hier nur die Logik).
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::api::types::WireMessage;
+
+/// Ab dieser geschätzten Token-Menge wird verdichtet (erst bei echtem Kontext-Druck,
+/// nicht künstlich früh). Mangels echtem Tokenizer über Zeichen ÷ 4 geschätzt.
+pub const COMPACT_THRESHOLD_TOKENS: usize = 120_000;
+const CHARS_PER_TOKEN: usize = 4;
+
+/// Der Speicherpfad für eine gegebene Workspace: `<workspace>/sessions/current.json`.
+/// Jedes Verzeichnis hat damit automatisch seine eigene History — wie in Sancho.
+pub fn conversation_path(workspace: &Path) -> PathBuf {
+    workspace.join("sessions").join("current.json")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub turns: Vec<WireMessage>,
+    /// Pfad der Datei — wird nicht serialisiert, nur zur Laufzeit genutzt.
+    #[serde(skip)]
+    path: PathBuf,
+}
+
+impl Default for Conversation {
+    fn default() -> Self {
+        Self { summary: String::new(), turns: Vec::new(), path: PathBuf::new() }
+    }
+}
+
+impl Conversation {
+    pub fn load(workspace: &Path) -> Self {
+        let path = conversation_path(workspace);
+        let mut conv: Conversation = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        conv.path = path;
+        conv
+    }
+
+    pub fn save(&self) -> Result<()> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&self.path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn push_user(&mut self, text: &str) {
+        self.turns.push(WireMessage::text("user", text));
+    }
+
+    pub fn push_assistant(&mut self, text: &str) {
+        self.turns.push(WireMessage::text("assistant", text));
+    }
+
+    /// Die jüngsten Turns für das Seeding der ModelHistory.
+    pub fn recent_turns(&self) -> Vec<WireMessage> {
+        self.turns.clone()
+    }
+
+    /// Der Text der zuletzt gespeicherten Assistenten-Antwort (die vorige Antwort).
+    /// Der aktuelle User-Turn wurde von ipc.rs bereits angehängt, liegt also danach.
+    /// Wird genutzt, um eine Ankündigungs-Schleife über Task-Grenzen zu erkennen.
+    pub fn last_assistant_text(&self) -> Option<String> {
+        self.turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "assistant")
+            .and_then(|t| t.content.clone())
+    }
+
+    /// Grobe Token-Schätzung über die Zeichenzahl von Zusammenfassung + Turns.
+    pub fn estimated_tokens(&self) -> usize {
+        let chars = self.summary.chars().count()
+            + self
+                .turns
+                .iter()
+                .filter_map(|t| t.content.as_deref())
+                .map(|c| c.chars().count())
+                .sum::<usize>();
+        chars / CHARS_PER_TOKEN
+    }
+
+    /// Muss verdichtet werden? Erst bei echtem Kontext-Druck (~120k Tokens).
+    pub fn needs_compaction(&self) -> bool {
+        self.estimated_tokens() > COMPACT_THRESHOLD_TOKENS
+    }
+
+    /// Entfernt die älteste Hälfte der Turns und gibt sie zurück (zum Falten in die
+    /// Zusammenfassung). Großzügig, damit nicht gleich wieder verdichtet werden muss.
+    pub fn take_oldest_for_compaction(&mut self) -> Vec<WireMessage> {
+        let n = (self.turns.len() / 2).max(1);
+        self.turns.drain(..n).collect()
+    }
+
+    /// Setzt die rollierende Zusammenfassung (nach dem KI-Faltungsschritt).
+    pub fn set_summary(&mut self, summary: String) {
+        self.summary = summary;
+    }
+
+    /// Löscht den kompletten Gesprächsverlauf (Turns + Zusammenfassung). Für den
+    /// "Verlauf löschen"-Knopf im Einstellungs-Panel — der Nutzer kann so jederzeit
+    /// selbst aufräumen, ohne die Sitzungsdatei von Hand anfassen zu müssen.
+    pub fn clear(&mut self) {
+        self.summary.clear();
+        self.turns.clear();
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_compaction_for_short_conversation() {
+        let mut c = Conversation::default();
+        for i in 0..20 {
+            c.push_user(&format!("eine ganz normale frage nummer {i}"));
+        }
+        // Wenige tausend Zeichen → weit unter 120k Tokens, keine Verdichtung.
+        assert!(!c.needs_compaction());
+    }
+
+    #[test]
+    fn compaction_when_token_threshold_exceeded() {
+        let mut c = Conversation::default();
+        // Ein Turn mit > 120k Tokens (≈ > 480k Zeichen) löst Verdichtung aus.
+        c.push_user(&"x".repeat(CHARS_PER_TOKEN * COMPACT_THRESHOLD_TOKENS + 100));
+        assert!(c.needs_compaction());
+    }
+
+    #[test]
+    fn last_assistant_text_finds_previous_reply() {
+        let mut c = Conversation::default();
+        c.push_user("erste frage");
+        c.push_assistant("erste antwort");
+        c.push_user("ja"); // aktueller User-Turn liegt danach
+        assert_eq!(c.last_assistant_text().as_deref(), Some("erste antwort"));
+    }
+
+    #[test]
+    fn last_assistant_text_none_without_assistant() {
+        let mut c = Conversation::default();
+        c.push_user("nur eine frage");
+        assert_eq!(c.last_assistant_text(), None);
+    }
+
+    #[test]
+    fn take_oldest_drains_half() {
+        let mut c = Conversation::default();
+        for i in 0..20 {
+            c.push_user(&format!("t{i}"));
+        }
+        let folded = c.take_oldest_for_compaction();
+        assert_eq!(folded.len(), 10); // älteste Hälfte
+        assert_eq!(c.turns.len(), 10);
+        assert_eq!(folded[0].content.as_deref(), Some("t0"));
+        assert_eq!(c.turns[0].content.as_deref(), Some("t10"));
+    }
+}

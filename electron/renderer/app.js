@@ -1,0 +1,660 @@
+const messages = document.getElementById('messages');
+const input = document.getElementById('user-input');
+const sendBtn = document.getElementById('btn-send');
+
+let msgIdCounter = 0;
+let currentHorstBubble = null;
+let pendingApproval = null;
+let currentTaskId = null;
+
+// Versionsnummer in der Titelleiste anzeigen
+window.horst.getVersion().then((v) => {
+    document.getElementById('app-version').textContent = v ? `v${v}` : '';
+});
+
+// Eingabe-History (Pfeil hoch/runter, wie in der Shell) — dauerhaft gespeichert
+let inputHistory = [];
+let historyIndex = 0;       // 0..length; length = aktuelle (nicht gesendete) Eingabe
+let historyDraft = '';      // gemerkter Entwurf, bevor zurückgeblättert wurde
+window.horst.loadInputHistory().then((h) => {
+    inputHistory = Array.isArray(h) ? h : [];
+    historyIndex = inputHistory.length;
+});
+
+// Wartephase-Sprüche
+let thinkingLines = [];
+window.horst.getThinkingLines().then((lines) => { thinkingLines = lines || []; });
+
+function setInputValue(val) {
+    input.value = val;
+    input.selectionStart = input.selectionEnd = val.length; // Cursor ans Ende
+}
+
+function historyUp() {
+    if (inputHistory.length === 0) return false;
+    if (historyIndex === inputHistory.length) historyDraft = input.value; // Entwurf sichern
+    if (historyIndex > 0) {
+        historyIndex--;
+        setInputValue(inputHistory[historyIndex]);
+    }
+    return true; // Pfeil konsumieren (auch wenn schon am ältesten Eintrag)
+}
+
+function historyDown() {
+    if (historyIndex >= inputHistory.length) return false; // schon beim Entwurf
+    historyIndex++;
+    setInputValue(historyIndex === inputHistory.length ? historyDraft : inputHistory[historyIndex]);
+    return true;
+}
+
+function randomThinking() {
+    if (!thinkingLines.length) return '';
+    return thinkingLines[Math.floor(Math.random() * thinkingLines.length)];
+}
+
+function newId() {
+    return `msg-${Date.now()}-${msgIdCounter++}`;
+}
+
+// ── Nachrichten anzeigen ─────────────────────────────────────────────────────
+
+function addUserBubble(text) {
+    const el = document.createElement('div');
+    el.className = 'message user';
+    el.textContent = text;
+    messages.appendChild(el);
+    scrollToBottom();
+    return el;
+}
+
+function addHorstBubble(text = '') {
+    const el = document.createElement('div');
+    el.className = 'message horst';
+    el.textContent = text;
+    messages.appendChild(el);
+    scrollToBottom();
+    return el;
+}
+
+function showTyping() {
+    removeTyping(); // idempotent — nie zwei Indikatoren gleichzeitig
+    const el = document.createElement('div');
+    el.className = 'message horst';
+    el.id = 'typing';
+    el.innerHTML = '<div class="thinking-text"></div><div class="typing-indicator"><span></span><span></span><span></span></div>';
+    messages.appendChild(el);
+    // Ein Spruch, der stehen bleibt — die Punkte daneben bewegen sich ja schon
+    el.querySelector('.thinking-text').textContent = randomThinking();
+    scrollToBottom();
+}
+
+function removeTyping() {
+    const el = document.getElementById('typing');
+    if (el) el.remove();
+}
+
+function showToolRequest(id, command, reason) {
+    removeTyping();
+    const el = document.createElement('div');
+    el.className = 'message tool-request';
+    el.innerHTML = `
+        <div style="font-weight:600;margin-bottom:6px;">Horst möchte einen Befehl ausführen:</div>
+        <div class="tool-reason">${escapeHtml(reason)}</div>
+        <div class="tool-command">${escapeHtml(command)}</div>
+        <div class="tool-buttons">
+            <button class="btn-approve">Erlauben</button>
+            <button class="btn-deny">Ablehnen</button>
+        </div>`;
+    messages.appendChild(el);
+    scrollToBottom();
+
+    el.querySelector('.btn-approve').onclick = () => {
+        el.remove();
+        window.horst.send({ type: 'approve', id, approved: true });
+        // Die Antwort danach wird live gestreamt und erzeugt ihre eigene Bubble
+    };
+    el.querySelector('.btn-deny').onclick = () => {
+        el.remove();
+        window.horst.send({ type: 'approve', id, approved: false });
+        addHorstBubble('Befehl abgelehnt.');
+    };
+
+    pendingApproval = id;
+}
+
+function showQuestionDialog(id, question) {
+    const overlay = document.createElement('div');
+    overlay.id = 'question-overlay';
+    overlay.innerHTML = `
+        <div id="question-box">
+            <div id="question-title">Horst fragt:</div>
+            <div id="question-text">${escapeHtml(question)}</div>
+            <input type="text" id="question-field" placeholder="Deine Antwort…" autocomplete="off" />
+            <div id="question-buttons">
+                <button id="question-ok">Antworten</button>
+                <button id="question-cancel">Abbrechen</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+
+    const field = overlay.querySelector('#question-field');
+    field.focus();
+
+    const submit = () => {
+        const value = field.value.trim();
+        if (!value) return;
+        overlay.remove();
+        window.horst.send({ type: 'answer', id, value });
+    };
+    const cancel = () => {
+        overlay.remove();
+        window.horst.send({ type: 'answer', id, value: '' });
+    };
+
+    overlay.querySelector('#question-ok').onclick = submit;
+    overlay.querySelector('#question-cancel').onclick = cancel;
+    field.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submit(); }
+        if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+}
+
+// Eigener Bestätigungs-Dialog statt natives confirm() — das bricht unter Linux/GTK bei
+// rahmenlosen Electron-Fenstern (GLib-GObject-Signalfehler). Ruft onConfirm nur bei "Ja".
+function showConfirmDialog(title, message, confirmLabel, onConfirm) {
+    const overlay = document.createElement('div');
+    overlay.id = 'question-overlay';
+    overlay.innerHTML = `
+        <div id="question-box">
+            <div id="question-title">${escapeHtml(title)}</div>
+            <div id="question-text">${escapeHtml(message)}</div>
+            <div id="question-buttons">
+                <button id="confirm-ok" class="danger">${escapeHtml(confirmLabel)}</button>
+                <button id="question-cancel">Abbrechen</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+
+    overlay.querySelector('#confirm-ok').onclick = () => {
+        overlay.remove();
+        onConfirm();
+    };
+    const cancel = () => overlay.remove();
+    overlay.querySelector('#question-cancel').onclick = cancel;
+    document.addEventListener('keydown', function onEsc(e) {
+        if (e.key === 'Escape') {
+            document.removeEventListener('keydown', onEsc);
+            cancel();
+        }
+    });
+}
+
+function showPasswordDialog(id) {
+    const overlay = document.createElement('div');
+    overlay.id = 'password-overlay';
+    overlay.innerHTML = `
+        <div id="password-box">
+            <div id="password-title">Administrator-Passwort</div>
+            <div id="password-hint">Horst braucht dein Passwort, um diesen Befehl auszuführen.
+                Es wird nur für diese Sitzung im Speicher gehalten, nie gespeichert.</div>
+            <input type="password" id="password-field" placeholder="Passwort" autocomplete="off" />
+            <div id="password-buttons">
+                <button id="password-ok">OK</button>
+                <button id="password-cancel">Abbrechen</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+
+    const field = overlay.querySelector('#password-field');
+    field.focus();
+
+    const submit = () => {
+        const value = field.value;
+        overlay.remove();
+        window.horst.send({ type: 'password', id, value });
+    };
+    const cancel = () => {
+        overlay.remove();
+        window.horst.send({ type: 'password', id, value: '' });
+    };
+
+    overlay.querySelector('#password-ok').onclick = submit;
+    overlay.querySelector('#password-cancel').onclick = cancel;
+    field.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submit(); }
+        if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+}
+
+function toolIcon(tool) {
+    if (tool === 'read_url') return '🌐';
+    if (tool === 'list_dir' || tool === 'search_files' || tool === 'search_in_files') return '📁';
+    return '📄';
+}
+
+function escapeHtml(str) {
+    return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function scrollToBottom() {
+    messages.scrollTop = messages.scrollHeight;
+}
+
+// ── Backend-Nachrichten empfangen ────────────────────────────────────────────
+
+window.horst.onMessage((msg) => {
+    switch (msg.type) {
+        case 'token':
+            removeTyping();
+            if (!currentHorstBubble) currentHorstBubble = addHorstBubble();
+            currentHorstBubble.textContent += msg.text;
+            scrollToBottom();
+            break;
+
+        case 'tool_request':
+            currentHorstBubble = null; // Text davor ist abgeschlossen
+            showToolRequest(msg.id, msg.command, msg.reason);
+            break;
+
+        case 'question_request':
+            removeTyping();
+            currentHorstBubble = null;
+            showQuestionDialog(msg.id, msg.question);
+            break;
+
+        case 'password_request':
+            removeTyping();
+            currentHorstBubble = null;
+            showPasswordDialog(msg.id);
+            break;
+
+        case 'tool_result':
+            currentHorstBubble = null; // nächste Antwort kommt in eine frische Bubble
+            if (msg.output) {
+                if (msg.ok && msg.label) {
+                    // Große Text-Ausgabe (z.B. gelesene Datei): eingeklappt, nur Kennung sichtbar
+                    const details = document.createElement('details');
+                    details.className = 'message horst tool-output-collapsed';
+                    const summary = document.createElement('summary');
+                    summary.textContent = `${toolIcon(msg.tool)} ${msg.label}`;
+                    const pre = document.createElement('pre');
+                    pre.textContent = msg.output;
+                    details.appendChild(summary);
+                    details.appendChild(pre);
+                    messages.appendChild(details);
+                } else {
+                    const el = document.createElement('div');
+                    el.className = 'message horst';
+                    el.style.fontFamily = 'monospace';
+                    el.style.fontSize = '12px';
+                    el.style.color = msg.ok ? 'var(--success)' : 'var(--danger)';
+                    el.textContent = msg.output;
+                    messages.appendChild(el);
+                }
+                scrollToBottom();
+            }
+            // Horst arbeitet nach dem Zwischenschritt weiter → Denk-Indikator wieder zeigen
+            showTyping();
+            break;
+
+        case 'done':
+            removeTyping();
+            // msg.text ist die maßgebliche Endfassung: überschreibt den gestreamten Text,
+            // damit z.B. eine ehrliche "komme nicht weiter"-Meldung den wiederholten Plan
+            // ersetzt (nicht nur, wenn die Bubble leer war).
+            if (currentHorstBubble) {
+                if (msg.text) currentHorstBubble.textContent = msg.text;
+            } else {
+                addHorstBubble(msg.text);
+            }
+            currentHorstBubble = null;
+            setSending(false);
+            break;
+
+        case 'error':
+            removeTyping();
+            // Falls es ein Modell-Ladefehler ist, im Einstellungs-Panel anzeigen
+            if (msg.id === 'models') {
+                showModelsError(msg.message);
+            } else {
+                const errEl = addHorstBubble(`Fehler: ${msg.message}`);
+                errEl.style.color = 'var(--danger)';
+                currentHorstBubble = null;
+                setSending(false);
+            }
+            break;
+
+        case 'pong':
+            break;
+
+        // ── Einstellungs-Antworten ──────────────────────────────────────────
+        case 'config':
+            applyConfigToPanel(msg);
+            break;
+
+        case 'config_saved':
+            showSaveStatus('Gespeichert!');
+            break;
+
+        case 'history_cleared':
+            showSaveStatus('Verlauf gelöscht!');
+            break;
+
+        case 'models':
+            populateModelList(msg.models);
+            break;
+    }
+});
+
+// ── Senden ───────────────────────────────────────────────────────────────────
+
+function setSending(active) {
+    if (active) {
+        sendBtn.textContent = '⏹ Stopp';
+        sendBtn.classList.add('stop-mode');
+        sendBtn.disabled = false;
+        input.disabled = true;
+    } else {
+        sendBtn.textContent = 'Senden';
+        sendBtn.classList.remove('stop-mode');
+        sendBtn.disabled = false;
+        input.disabled = false;
+        currentTaskId = null;
+    }
+}
+
+function sendMessage() {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    // In die History aufnehmen (keine direkten Wiederholungen, wie in der Shell)
+    if (inputHistory[inputHistory.length - 1] !== text) {
+        inputHistory.push(text);
+        window.horst.saveInputHistory(inputHistory); // dauerhaft speichern
+    }
+    historyIndex = inputHistory.length;
+    historyDraft = '';
+    addUserBubble(text);
+    setSending(true);
+    showTyping();
+    currentHorstBubble = null;
+    currentTaskId = newId();
+    window.horst.send({ type: 'chat', id: currentTaskId, text });
+}
+
+sendBtn.addEventListener('click', () => {
+    if (sendBtn.classList.contains('stop-mode')) {
+        if (currentTaskId) {
+            window.horst.send({ type: 'cancel', id: currentTaskId });
+        }
+        removeTyping();
+        if (currentHorstBubble) {
+            currentHorstBubble.textContent = 'Abgebrochen.';
+            currentHorstBubble = null;
+        }
+        setSending(false);
+    } else {
+        sendMessage();
+    }
+});
+input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+        return;
+    }
+    // Pfeil hoch: nur blättern, wenn der Cursor in der ersten Zeile steht
+    if (e.key === 'ArrowUp') {
+        const beforeCursor = input.value.slice(0, input.selectionStart);
+        if (!beforeCursor.includes('\n') && historyUp()) {
+            e.preventDefault();
+        }
+        return;
+    }
+    // Pfeil runter: nur blättern, wenn der Cursor in der letzten Zeile steht
+    if (e.key === 'ArrowDown') {
+        const afterCursor = input.value.slice(input.selectionStart);
+        if (!afterCursor.includes('\n') && historyDown()) {
+            e.preventDefault();
+        }
+    }
+});
+
+// ── Fenster-Buttons ──────────────────────────────────────────────────────────
+
+// ── Datei anhängen (Button + Drag & Drop) ──────────────────────────────────────
+
+const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+
+// Erzeugt den passenden Marker: Bilder → [Bild: …] (view_image), sonst → [Datei: …] (read_file)
+function fileMarker(path) {
+    const ext = (path.split('.').pop() || '').toLowerCase();
+    return IMG_EXT.includes(ext) ? `[Bild: ${path}]` : `[Datei: ${path}]`;
+}
+
+function appendToInput(text) {
+    const prefix = input.value.trim() ? input.value.trim() + ' ' : '';
+    input.value = prefix + text + ' ';
+    input.focus();
+}
+
+document.getElementById('btn-attach').addEventListener('click', async () => {
+    const path = await window.horst.pickFile();
+    if (!path) return;
+    appendToInput(fileMarker(path));
+});
+
+// Drag & Drop über das ganze Fenster
+const dropOverlay = document.getElementById('drop-overlay');
+let dragDepth = 0;
+
+window.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragDepth++;
+    dropOverlay.classList.remove('hidden');
+});
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dragDepth--;
+    if (dragDepth <= 0) dropOverlay.classList.add('hidden');
+});
+window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.add('hidden');
+    const files = Array.from(e.dataTransfer.files || []);
+    const markers = files
+        .map((f) => (f.path ? fileMarker(f.path) : ''))
+        .filter(Boolean);
+    if (markers.length) appendToInput(markers.join(' '));
+});
+
+document.getElementById('btn-minimize').addEventListener('click', () => {
+    window.horst.send({ type: 'ping' });
+});
+document.getElementById('btn-close').addEventListener('click', () => {
+    window.close();
+});
+
+// ── Einstellungs-Panel ───────────────────────────────────────────────────────
+
+const overlay = document.getElementById('settings-overlay');
+const modeTabs = document.querySelectorAll('.mode-tab');
+const groupLocal = document.getElementById('group-local');
+const groupOpenRouter = document.getElementById('group-openrouter');
+const apiBaseField = document.getElementById('field-api-base');
+const apiKeyField = document.getElementById('field-api-key');
+const modelField = document.getElementById('field-model');
+const modelSelect = document.getElementById('field-model-select');
+const modelsLoading = document.getElementById('models-loading');
+const tempField = document.getElementById('field-temperature');
+const tempValue = document.getElementById('temp-value');
+let currentMode = 'local';
+let tempOverride = null; // null = Server entscheidet, Zahl = Override
+// Modell-Feld ist eine einzige UI-Komponente, aber lokal und OpenRouter merken sich
+// ihren Wert getrennt — sonst leckt beim Moduswechsel z.B. eine OpenRouter-Modell-ID
+// in einen lokalen Request und der lokale Server lehnt sie ab.
+let localModel = '';
+let openrouterModel = '';
+
+function applyTempToUI() {
+    if (tempOverride === null || tempOverride === undefined) {
+        tempValue.textContent = 'Server';
+        tempField.value = '0.7'; // neutrale Slider-Position
+    } else {
+        tempField.value = String(tempOverride);
+        tempValue.textContent = Number(tempOverride).toFixed(1);
+    }
+}
+
+tempField.addEventListener('input', () => {
+    tempOverride = parseFloat(tempField.value);
+    tempValue.textContent = tempOverride.toFixed(1);
+});
+document.getElementById('btn-temp-reset').addEventListener('click', () => {
+    tempOverride = null;
+    applyTempToUI();
+});
+
+// Einstellungen öffnen
+document.getElementById('btn-settings').addEventListener('click', () => {
+    overlay.classList.remove('hidden');
+    document.getElementById('save-status').textContent = '';
+    window.horst.send({ type: 'get_config' });
+});
+
+// Einstellungen schließen
+document.getElementById('btn-settings-close').addEventListener('click', closeSettings);
+overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeSettings();
+});
+
+function closeSettings() {
+    overlay.classList.add('hidden');
+}
+
+// Modus wechseln
+modeTabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+        // Aktuellen Feldwert sichern, bevor der Tab wechselt.
+        if (currentMode === 'local') localModel = modelField.value.trim();
+        else openrouterModel = modelField.value.trim();
+        setMode(tab.dataset.mode);
+    });
+});
+
+// Setzt nur die Ansicht + das passende Modell-Feld für den Zielmodus. Das Sichern
+// des alten Feldwerts passiert vorher (Tab-Klick) bzw. ist beim initialen Laden
+// nicht nötig (applyConfigToPanel setzt localModel/openrouterModel direkt).
+function setMode(mode) {
+    currentMode = mode;
+    modeTabs.forEach(t => t.classList.toggle('active', t.dataset.mode === mode));
+    if (mode === 'local') {
+        groupLocal.classList.remove('hidden');
+        groupOpenRouter.classList.add('hidden');
+        modelField.value = localModel;
+    } else {
+        groupLocal.classList.add('hidden');
+        groupOpenRouter.classList.remove('hidden');
+        modelField.value = openrouterModel;
+    }
+}
+
+// API-Key anzeigen/verbergen
+document.getElementById('btn-show-key').addEventListener('click', () => {
+    const isPassword = apiKeyField.type === 'password';
+    apiKeyField.type = isPassword ? 'text' : 'password';
+});
+
+// Modelle von OpenRouter laden
+document.getElementById('btn-fetch-models').addEventListener('click', () => {
+    const key = apiKeyField.value.trim();
+    if (!key) {
+        showSaveStatus('Bitte zuerst den API-Key eingeben.');
+        return;
+    }
+    modelsLoading.classList.remove('hidden');
+    document.getElementById('btn-fetch-models').disabled = true;
+    modelSelect.innerHTML = '<option value="">Lade…</option>';
+    window.horst.send({ type: 'fetch_models', api_key: key });
+});
+
+// Modell aus Dropdown in Textfeld übernehmen
+modelSelect.addEventListener('change', () => {
+    if (modelSelect.value) {
+        modelField.value = modelSelect.value;
+    }
+});
+
+// Einstellungen speichern
+document.getElementById('btn-save-settings').addEventListener('click', () => {
+    // Aktuellen Feldwert in die richtige Variable übernehmen, bevor gesendet wird.
+    if (currentMode === 'local') localModel = modelField.value.trim();
+    else openrouterModel = modelField.value.trim();
+
+    window.horst.send({
+        type: 'save_config',
+        mode: currentMode,
+        local_api_base: apiBaseField.value.trim() || 'http://127.0.0.1:8080',
+        local_model: localModel,
+        openrouter_api_key: apiKeyField.value.trim(),
+        openrouter_model: openrouterModel,
+        temperature: tempOverride, // null = Server entscheidet
+    });
+});
+
+// Gesprächsverlauf löschen (mit Rückfrage — unwiderruflich)
+document.getElementById('btn-clear-history').addEventListener('click', () => {
+    showConfirmDialog(
+        'Verlauf löschen?',
+        'Der gespeicherte Gesprächsverlauf wird unwiderruflich gelöscht.',
+        'Löschen',
+        () => window.horst.send({ type: 'clear_history' })
+    );
+});
+
+// Geladene Konfiguration ins Panel eintragen
+function applyConfigToPanel(cfg) {
+    apiKeyField.value = cfg.openrouter_api_key || '';
+    localModel = cfg.local_model || '';
+    openrouterModel = cfg.openrouter_model || '';
+    apiBaseField.value = cfg.local_api_base || 'http://127.0.0.1:8080';
+    setMode(cfg.mode || 'local'); // setzt modelField.value passend zum geladenen Modus
+    tempOverride = (cfg.temperature === null || cfg.temperature === undefined) ? null : cfg.temperature;
+    applyTempToUI();
+}
+
+// Modellliste füllen
+function populateModelList(models) {
+    modelsLoading.classList.add('hidden');
+    document.getElementById('btn-fetch-models').disabled = false;
+
+    modelSelect.innerHTML = '<option value="">— Modell wählen —</option>';
+    models.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        opt.textContent = `${m.name || m.id} (${m.context})`;
+        opt.title = m.description;
+        modelSelect.appendChild(opt);
+    });
+}
+
+// Modell-Ladefehler
+function showModelsError(message) {
+    modelsLoading.classList.add('hidden');
+    document.getElementById('btn-fetch-models').disabled = false;
+    modelSelect.innerHTML = '<option value="">Fehler beim Laden</option>';
+    showSaveStatus('Fehler: ' + message);
+}
+
+// Speicher-Status anzeigen (kurz, dann ausblenden)
+function showSaveStatus(text) {
+    const el = document.getElementById('save-status');
+    el.textContent = text;
+    setTimeout(() => { el.textContent = ''; }, 3000);
+}
+
+// ── Begrüßung ────────────────────────────────────────────────────────────────
+
+addHorstBubble('Hallo! Ich bin Horst, dein Linux-Assistent. Was kann ich für dich tun?');

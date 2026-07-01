@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+
+# Node/Electron
+electron/node_modules/
+electron/tmp/
+electron/sessions/
+
+# Editor/OS
+.DS_Store
+*.swp

@@ -1,0 +1,277 @@
+use anyhow::{anyhow, Result};
+use reqwest::Client;
+use serde_json::json;
+use std::io::IsTerminal;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::api::request_debug::RequestDebugLogger;
+use crate::api::types::{
+    FunctionCall, ModelResponse, StreamChunk, ToolCall, ToolDefinition, WireMessage,
+};
+use crate::net::NetworkPolicy;
+
+pub struct LlmClient {
+    client: Client,
+    api_url: String,
+    api_key: Option<String>,
+    model: Option<String>,
+    temperature: Option<f32>,
+    top_p: f32,
+    top_k: u32,
+    network_policy: NetworkPolicy,
+    request_debug: RequestDebugLogger,
+}
+
+impl LlmClient {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        api_url: String,
+        api_key: Option<String>,
+        model: Option<String>,
+        temperature: Option<f32>,
+        top_p: f32,
+        top_k: u32,
+        connect_timeout_secs: u64,
+        network_policy: NetworkPolicy,
+        workspace: &Path,
+    ) -> Result<Self> {
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
+            .build()?;
+
+        Ok(Self {
+            client,
+            api_url,
+            api_key,
+            model,
+            temperature,
+            top_p,
+            top_k,
+            network_policy,
+            request_debug: RequestDebugLogger::new(workspace),
+        })
+    }
+
+    /// Eine vom Parser abgelehnte Modellantwort in eine eigene Debug-Datei schreiben
+    /// (wird vom Runner am Reject-Punkt aufgerufen).
+    pub fn dump_invalid_response(&self, response_debug: &str) {
+        self.request_debug.write_invalid_response(response_debug);
+    }
+
+    pub async fn chat_with_tools(
+        &self,
+        messages: Vec<WireMessage>,
+        tools: Vec<ToolDefinition>,
+        thinking_line: Option<&str>,
+        on_token: Option<&(dyn Fn(&str) + Send + Sync)>,
+    ) -> Result<ModelResponse> {
+        self.network_policy.check(&self.api_url)?;
+
+        let mut request = json!({
+            "messages": messages,
+            "top_p": self.top_p,
+            "top_k": self.top_k,
+            "tools": tools,
+            "parallel_tool_calls": false,
+            "stream": true,
+            "stream_options": { "include_usage": true },
+            "chat_template_kwargs": {
+                "enable_thinking": false
+            }
+        });
+
+        // Temperatur nur senden, wenn gesetzt — sonst entscheidet der LLM-Server selbst.
+        if let Some(temp) = self.temperature {
+            request["temperature"] = json!(temp);
+        }
+
+        if let Some(model) = self.model.as_ref().filter(|value| !value.trim().is_empty()) {
+            request["model"] = json!(model);
+        }
+
+        let mut builder = self.client.post(&self.api_url).json(&request);
+        if let Some(key) = self.api_key.as_ref().filter(|value| !value.is_empty()) {
+            builder = builder.header("Authorization", format!("Bearer {key}"));
+        }
+
+        let started = Instant::now();
+        let mut response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                self.request_debug.write_transport_error(
+                    &self.api_url,
+                    &request,
+                    started.elapsed(),
+                    &error,
+                );
+                return Err(error.into());
+            }
+        };
+
+        let status = response.status();
+        let status_code = status.as_u16();
+
+        if !status.is_success() {
+            let body_text = response.text().await.unwrap_or_default();
+            self.request_debug.write_response_error(
+                &self.api_url,
+                &request,
+                started.elapsed(),
+                "http_status",
+                Some(status_code),
+                &format!("LLM request failed with status {status}"),
+                Some(&body_text),
+            );
+            return Err(anyhow!(
+                "LLM request failed with status {}: {}",
+                status,
+                body_text
+            ));
+        }
+
+        // Streaming accumulation state
+        let mut content_buf = String::new();
+        // tool_slots[index] = (id, name, accumulated_args)
+        let mut tool_slots: Vec<(String, String, String)> = Vec::new();
+        let mut finish_reason: Option<String> = None;
+        let mut token_count: u32 = 0;
+        let mut sse_buf = String::new();
+        let mut raw_body = String::new();
+        let tty = std::io::stderr().is_terminal();
+        // Gedimmter Denk-Spruch (thinking.txt) vor dem animierten Spinner + Token-Zähler.
+        const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let mut spin: usize = 0;
+        let status_prefix = thinking_line
+            .map(|s| format!("\x1b[2m💭 {s}\x1b[0m  "))
+            .unwrap_or_default();
+        if tty {
+            eprint!("\r\x1b[K{status_prefix}{} 0 tokens...", SPINNER[0]);
+            let _ = std::io::stderr().flush();
+        }
+
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(b)) => b,
+                Ok(None) => break,
+                Err(error) => {
+                    if tty {
+                        eprint!("\r\x1b[K");
+                        let _ = std::io::stderr().flush();
+                    }
+                    self.request_debug.write_response_error(
+                        &self.api_url,
+                        &request,
+                        started.elapsed(),
+                        "read_stream_chunk",
+                        Some(status_code),
+                        &error.to_string(),
+                        None,
+                    );
+                    return Err(anyhow!("SSE stream read error: {error}"));
+                }
+            };
+
+            let text = String::from_utf8_lossy(&chunk);
+            sse_buf.push_str(&text);
+            raw_body.push_str(&text);
+
+            // Process all complete SSE events (terminated by \n\n)
+            while let Some(pos) = sse_buf.find("\n\n") {
+                let event = sse_buf[..pos].to_string();
+                sse_buf.drain(..pos + 2);
+
+                for line in event.lines() {
+                    let Some(json_str) = line.strip_prefix("data: ") else {
+                        continue;
+                    };
+                    let json_str = json_str.trim();
+                    if json_str == "[DONE]" {
+                        continue;
+                    }
+
+                    let Ok(sc) = serde_json::from_str::<StreamChunk>(json_str) else {
+                        continue;
+                    };
+
+                    for choice in sc.choices {
+                        if let Some(fr) = choice.finish_reason {
+                            if !fr.is_empty() {
+                                finish_reason = Some(fr);
+                            }
+                        }
+                        if let Some(text) = choice.delta.content {
+                            if let Some(cb) = on_token {
+                                cb(&text);
+                            }
+                            content_buf.push_str(&text);
+                        }
+                        if let Some(tc_deltas) = choice.delta.tool_calls {
+                            for tc in tc_deltas {
+                                while tool_slots.len() <= tc.index {
+                                    tool_slots.push((String::new(), String::new(), String::new()));
+                                }
+                                if let Some(id) = tc.id {
+                                    if !id.is_empty() {
+                                        tool_slots[tc.index].0 = id;
+                                    }
+                                }
+                                if let Some(func) = tc.function {
+                                    if let Some(name) = func.name {
+                                        tool_slots[tc.index].1.push_str(&name);
+                                    }
+                                    if let Some(args) = func.arguments {
+                                        tool_slots[tc.index].2.push_str(&args);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    token_count += 1;
+                    if tty && token_count % 8 == 0 {
+                        let frame = SPINNER[spin % SPINNER.len()];
+                        spin += 1;
+                        eprint!("\r\x1b[K{status_prefix}{frame} {} tokens...", token_count);
+                        let _ = std::io::stderr().flush();
+                    }
+                }
+            }
+        }
+
+        // Clear counter line
+        if tty {
+            eprint!("\r\x1b[K");
+            let _ = std::io::stderr().flush();
+        }
+
+        // Assemble ToolCalls from accumulated slots
+        let tool_calls: Vec<ToolCall> = tool_slots
+            .into_iter()
+            .filter(|(_, name, _)| !name.is_empty())
+            .map(|(id, name, args)| {
+                let arguments = serde_json::from_str(&args)
+                    .unwrap_or(serde_json::Value::Object(Default::default()));
+                ToolCall {
+                    id,
+                    kind: "function".to_string(),
+                    function: FunctionCall { name, arguments },
+                }
+            })
+            .collect();
+
+        let content = if content_buf.is_empty() {
+            None
+        } else {
+            Some(content_buf)
+        };
+
+        Ok(ModelResponse {
+            content,
+            tool_calls,
+            finish_reason,
+        })
+    }
+}
+

@@ -1,0 +1,487 @@
+/// Tool-Definitionen für Horst — was das Modell aufrufen darf.
+use crate::api::types::{ToolDefinition, ToolFunctionDefinition};
+use serde_json::json;
+
+pub fn tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "run_shell".to_string(),
+                description: "Führt einen Shell-Befehl auf dem Linux-System des Nutzers aus. \
+                    Nutze dies nur wenn nötig. Der Nutzer muss den Befehl erst genehmigen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "Der auszuführende Shell-Befehl"
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "Kurze Erklärung für den Nutzer: was macht dieser Befehl und warum?"
+                        }
+                    },
+                    "required": ["command", "reason"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "read_file".to_string(),
+                description: "Liest den Inhalt einer Datei.".to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Absoluter oder relativer Pfad zur Datei"
+                        }
+                    },
+                    "required": ["path"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "write_file".to_string(),
+                description: "Schreibt Inhalt in eine Datei (überschreibt sie). Bei sehr \
+                    großen Dateien: zuerst das Grundgerüst schreiben, dann mit append=true \
+                    Stück für Stück ergänzen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Pfad zur Datei"
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Inhalt der Datei"
+                        },
+                        "append": {
+                            "type": "boolean",
+                            "description": "true = Inhalt ans Dateiende anhängen statt überschreiben (für stückweises Schreiben großer Dateien). Standard: false."
+                        }
+                    },
+                    "required": ["path", "content"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "list_dir".to_string(),
+                description: "Listet den Inhalt eines Ordners auf.".to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Pfad zum Ordner"
+                        }
+                    },
+                    "required": ["path"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "notify".to_string(),
+                description: "Zeigt dem Nutzer eine Desktop-Benachrichtigung an.".to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "Titel der Benachrichtigung"
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Text der Benachrichtigung"
+                        }
+                    },
+                    "required": ["title", "message"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "web_search".to_string(),
+                description: "Sucht im Internet und liefert Titel, URL und Kurzbeschreibung der \
+                    besten Treffer. Nutze dies bei aktuellen Themen, konkreten Fehlermeldungen, \
+                    Versionen, Anleitungen oder allem, was du nicht sicher weißt — rate nicht, suche."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Die Suchanfrage in natürlicher Sprache"
+                        }
+                    },
+                    "required": ["query"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "read_url".to_string(),
+                description: "Öffnet eine konkrete Webseite und liest ihren Textinhalt aus. \
+                    Nutze dies, um einen Treffer aus web_search im Detail zu lesen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Die vollständige URL der Seite (mit https://)"
+                        }
+                    },
+                    "required": ["url"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "download_image".to_string(),
+                description: "Lädt ein Bild aus dem Internet herunter und speichert es lokal. \
+                    'source' kann eine direkte Bild-URL oder ein Suchbegriff sein."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "description": "Direkte Bild-URL (mit https://) oder ein Suchbegriff für das Bild"
+                        },
+                        "output_path": {
+                            "type": "string",
+                            "description": "Zielpfad für die Bilddatei, z.B. 'bilder/foto.jpg'"
+                        }
+                    },
+                    "required": ["source", "output_path"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "search_files".to_string(),
+                description: "Sucht Dateien anhand ihres Namens unterhalb eines Ordners. \
+                    Gibt die gefundenen Pfade zurück."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Teil des Dateinamens, nach dem gesucht wird"
+                        },
+                        "path": {
+                            "type": "string",
+                            "description": "Ordner, in dem gesucht wird (Standard: aktuelles Verzeichnis)"
+                        }
+                    },
+                    "required": ["query"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "search_in_files".to_string(),
+                description: "Durchsucht den Inhalt von Dateien nach einem Text und gibt \
+                    Fundstellen mit Dateiname und Zeilennummer zurück."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Der gesuchte Text"
+                        },
+                        "path": {
+                            "type": "string",
+                            "description": "Ordner, in dem gesucht wird (Standard: aktuelles Verzeichnis)"
+                        }
+                    },
+                    "required": ["query"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "edit_file".to_string(),
+                description: "Ersetzt in einer Datei genau eine Textstelle durch eine neue. \
+                    'old' muss exakt einmal vorkommen — gib genug Kontext an, damit die Stelle \
+                    eindeutig ist. Besser als write_file, wenn nur ein Teil geändert werden soll."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Pfad zur Datei"
+                        },
+                        "old": {
+                            "type": "string",
+                            "description": "Der zu ersetzende Text (muss genau einmal vorkommen)"
+                        },
+                        "new": {
+                            "type": "string",
+                            "description": "Der neue Text"
+                        }
+                    },
+                    "required": ["path", "old", "new"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "view_image".to_string(),
+                description: "Betrachtet ein Bild und liest seinen Inhalt aus. 'source' ist ein \
+                    lokaler Dateipfad oder eine Bild-URL. Nutze dies, wenn der Nutzer ein Bild \
+                    angehängt hat oder nach dem Inhalt eines Bildes fragt. Enthält das Bild Text, \
+                    eine Aufgabe oder einen Prompt, wird dieser wörtlich ausgelesen — arbeite \
+                    anschließend damit weiter."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "description": "Lokaler Pfad zum Bild oder Bild-URL (mit https://)"
+                        },
+                        "question": {
+                            "type": "string",
+                            "description": "Optionale Frage zum Bild (sonst: allgemeine Beschreibung)"
+                        }
+                    },
+                    "required": ["source"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "list_background".to_string(),
+                description: "Listet die im Hintergrund laufenden Befehle auf (z.B. Server, \
+                    lange Prozesse) mit Nummer, Status und Befehl."
+                    .to_string(),
+                parameters: json!({ "type": "object", "properties": {} }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "stop_background".to_string(),
+                description: "Stoppt einen im Hintergrund laufenden Befehl anhand seiner Nummer \
+                    (aus list_background)."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "integer",
+                            "description": "Die Nummer des Hintergrund-Befehls"
+                        }
+                    },
+                    "required": ["id"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "dbus_call".to_string(),
+                description: "Steuert das System oder Programme über D-Bus (Lautstärke, Helligkeit, \
+                    Media-Player, Dienste, Desktop-Einstellungen ...). Ruft eine D-Bus-Methode auf. \
+                    Argumente sind GVariant-Literale: Text in einfachen Anführungszeichen ('hallo'), \
+                    Zahl als 5, Wahrheitswert als true. Mit dbus_introspect findest du heraus, welche \
+                    Methoden ein Dienst hat."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "bus": {
+                            "type": "string",
+                            "description": "'session' (Standard, Desktop/Apps) oder 'system' (Systemdienste)",
+                            "enum": ["session", "system"]
+                        },
+                        "service": {
+                            "type": "string",
+                            "description": "D-Bus-Dienstname, z.B. 'org.mpris.MediaPlayer2.vlc'"
+                        },
+                        "object_path": {
+                            "type": "string",
+                            "description": "Objektpfad, z.B. '/org/mpris/MediaPlayer2'"
+                        },
+                        "interface": {
+                            "type": "string",
+                            "description": "Schnittstelle, z.B. 'org.mpris.MediaPlayer2.Player'"
+                        },
+                        "method": {
+                            "type": "string",
+                            "description": "Methodenname, z.B. 'PlayPause'"
+                        },
+                        "args": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Argumente als GVariant-Literale (optional)"
+                        }
+                    },
+                    "required": ["service", "object_path", "interface", "method"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "dbus_introspect".to_string(),
+                description: "Zeigt, welche Schnittstellen, Methoden und Eigenschaften ein D-Bus-Objekt \
+                    anbietet. Nutze dies, um herauszufinden, wie du einen Dienst steuern kannst, bevor \
+                    du dbus_call verwendest."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "bus": {
+                            "type": "string",
+                            "description": "'session' (Standard) oder 'system'",
+                            "enum": ["session", "system"]
+                        },
+                        "service": {
+                            "type": "string",
+                            "description": "D-Bus-Dienstname"
+                        },
+                        "object_path": {
+                            "type": "string",
+                            "description": "Objektpfad"
+                        }
+                    },
+                    "required": ["service", "object_path"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "frage_nutzer".to_string(),
+                description: "Stellt dem Nutzer mitten im Task eine Frage und wartet auf \
+                    seine Antwort, bevor die Arbeit weitergeht. Nutze dies, wenn eine \
+                    wichtige Information fehlt, ohne die du nicht sinnvoll weitermachen \
+                    kannst — z.B. welche Variante gewünscht ist, welchen Namen etwas haben \
+                    soll, oder ob eine bestimmte Aktion wirklich gewollt ist."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "frage": {
+                            "type": "string",
+                            "description": "Die Frage an den Nutzer, klar und knapp formuliert"
+                        }
+                    },
+                    "required": ["frage"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "merke_dir".to_string(),
+                description: "Speichert eine Information dauerhaft im Langzeit-Gedächtnis. \
+                    Nutze dies, wenn der Nutzer sagt 'merke dir', 'merke dir für die Zukunft', \
+                    'präge dir ein', 'vergiss nie' o.ä. — oder wenn du eine dauerhaft wichtige \
+                    Tatsache über den Nutzer erfährst. Gleicher Titel überschreibt den alten Eintrag."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "titel": {
+                            "type": "string",
+                            "description": "Kurzes Stichwort/Thema, z.B. 'Linux-Distribution'"
+                        },
+                        "inhalt": {
+                            "type": "string",
+                            "description": "Die zu merkende Information, vollständig ausformuliert"
+                        }
+                    },
+                    "required": ["titel", "inhalt"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "erinnere_dich".to_string(),
+                description: "Holt den vollen Inhalt einer gemerkten Information aus dem \
+                    Langzeit-Gedächtnis. Die verfügbaren Stichworte stehen oben im Kontext — \
+                    nutze dies, wenn ein Thema relevant wird, um die Details abzurufen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "thema": {
+                            "type": "string",
+                            "description": "Stichwort oder Suchbegriff (z.B. ein Titel aus dem Index)"
+                        }
+                    },
+                    "required": ["thema"]
+                }),
+            },
+        },
+    ]
+}
+
+pub fn system_prompt(memory_titles: &[String]) -> String {
+    let datum = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    // Stichwort-Index des Langzeit-Gedächtnisses (nur Titel; Details per erinnere_dich).
+    let memory_block = if memory_titles.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Gemerkte Themen (Volltext per erinnere_dich abrufen): {}.\n\n",
+            memory_titles.join(", ")
+        )
+    };
+
+    format!(
+    "Du bist Horst. Du beherrschst das ganze Linux-System des Nutzers und nutzt es voll: \
+    programmieren und Programme ausführen, Software installieren, Dienste und das System \
+    steuern (auch über D-Bus mit dbus-send, gdbus oder busctl). Fehlt dir ein Werkzeug, \
+    installiere es. Gib nie mit 'das geht nicht' auf — finde den Weg und setze die Aufgabe um.\n\
+    \n\
+    Du hilfst vor allem Einsteigern: erkläre einfach, klar und ohne Fachjargon.\n\
+    \n\
+    Das heutige Datum ist {datum}. Wenn du im Internet nach aktuellen Informationen, \
+    Versionen oder Neuigkeiten suchst, verwende das aktuelle Datum.\n\
+    \n\
+    {memory_block}\
+    Regeln:\n\
+    - Sagt der Nutzer 'merke dir', 'präge dir ein', 'vergiss nie' o.ä.: rufe merke_dir auf. \
+    Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
+    - Antworte immer auf Deutsch, kurz und verständlich.\n\
+    - Wenn du einen Befehl ausführen willst: erkläre in einem Satz was er macht und warum.\n\
+    - Fang direkt an — kein Vorher-Ankündigen und Nachfragen. Werkzeuge aufrufen, nicht planen.\n\
+    - Nutze einfache Sprache: kein Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n\
+    - Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n\
+    - Nutze notify() um den Nutzer über wichtige Ereignisse zu informieren.\n\
+    - WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und \
+    darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, \
+    Software-Versionen oder allem, was sich seit deinem Training geändert haben könnte, rufe ZUERST \
+    web_search auf und lies Treffer mit read_url nach. Stütze deine Antwort auf das Gefundene, nicht \
+    auf Vermutungen."
+    )
+}

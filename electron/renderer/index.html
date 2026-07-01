@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Horst</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="titlebar">
+    <span id="app-title">Horst <span id="app-version"></span></span>
+    <div id="window-controls">
+      <button id="btn-settings" title="Einstellungen">⚙</button>
+      <button id="btn-minimize" title="Minimieren">─</button>
+      <button id="btn-close" title="Verstecken">✕</button>
+    </div>
+  </div>
+
+  <!-- Einstellungs-Panel -->
+  <div id="settings-overlay" class="hidden">
+    <div id="settings-panel">
+      <div id="settings-header">
+        <span>Einstellungen</span>
+        <button id="btn-settings-close">✕</button>
+      </div>
+
+      <div class="settings-group">
+        <label>Modus</label>
+        <div class="mode-tabs">
+          <button class="mode-tab active" data-mode="local">Lokales Modell</button>
+          <button class="mode-tab" data-mode="openrouter">OpenRouter</button>
+        </div>
+      </div>
+
+      <!-- Nur im lokalen Modus sichtbar -->
+      <div class="settings-group" id="group-local">
+        <label for="field-api-base">API-Adresse (llama.cpp)</label>
+        <input type="text" id="field-api-base" placeholder="http://127.0.0.1:8080" />
+      </div>
+
+      <!-- Nur im OpenRouter-Modus sichtbar -->
+      <div class="settings-group hidden" id="group-openrouter">
+        <label for="field-api-key">OpenRouter API-Key</label>
+        <div class="key-row">
+          <input type="password" id="field-api-key" placeholder="sk-or-..." />
+          <button id="btn-show-key" title="Key anzeigen/verbergen">👁</button>
+        </div>
+        <button id="btn-fetch-models" class="secondary-btn">Modelle laden ↻</button>
+      </div>
+
+      <div class="settings-group">
+        <label for="field-model">Modell</label>
+        <div class="model-row">
+          <input type="text" id="field-model" placeholder="z.B. meta-llama/llama-3.1-8b-instruct:free" />
+          <select id="field-model-select">
+            <option value="">— Aus Liste wählen —</option>
+          </select>
+        </div>
+        <div id="models-loading" class="hidden status-text">Lade Modelle…</div>
+      </div>
+
+      <div class="settings-group">
+        <label for="field-temperature">Temperatur</label>
+        <div class="temp-row">
+          <input type="range" id="field-temperature" min="0" max="2" step="0.1" />
+          <span id="temp-value">–</span>
+          <button id="btn-temp-reset" class="secondary-btn" title="Server entscheiden lassen">Server</button>
+        </div>
+        <div class="status-text">Niedrig = präzise, hoch = kreativ. „Server" = der LLM-Server entscheidet.</div>
+      </div>
+
+      <div class="settings-group">
+        <label>Gesprächsverlauf</label>
+        <button id="btn-clear-history" class="secondary-btn danger-btn">Verlauf löschen</button>
+        <div class="status-text">Löscht den gespeicherten Gesprächsverlauf unwiderruflich. Der laufende Task ist davon nicht betroffen.</div>
+      </div>
+
+      <div id="settings-footer">
+        <div id="save-status"></div>
+        <button id="btn-save-settings">Speichern</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="chat-container">
+    <div id="messages"></div>
+    <div id="input-area">
+      <button id="btn-attach" title="Datei anhängen">📎</button>
+      <textarea id="user-input" placeholder="Was kann ich für dich tun?" rows="6"></textarea>
+      <button id="btn-send">Senden</button>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="hidden">📂 Datei hier ablegen</div>
+
+  <script src="app.js"></script>
+</body>
+</html>

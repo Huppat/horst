@@ -1,0 +1,376 @@
+/// WebSocket-Server: Horst-Backend kommuniziert mit Electron über JSON-Nachrichten.
+///
+/// Protokoll Electron → Backend:
+///   { "type": "chat",         "id": "...", "text": "..." }
+///   { "type": "approve",      "id": "...", "approved": true/false }
+///   { "type": "cancel",       "id": "..." }
+///   { "type": "get_config" }
+///   { "type": "save_config",  "api_key": "...", "model": "...", "mode": "local|openrouter", "api_base": "..." }
+///   { "type": "fetch_models", "api_key": "..." }
+///   { "type": "ping" }
+///
+/// Protokoll Backend → Electron:
+///   { "type": "token",        "id": "...", "text": "..." }       (Streaming, kommt in v0.2)
+///   { "type": "tool_request", "id": "...", "command": "...", "reason": "..." }
+///   { "type": "tool_result",  "id": "...", "ok": true, "output": "..." }
+///   { "type": "done",         "id": "...", "text": "..." }
+///   { "type": "error",        "id": "...", "message": "..." }
+///   { "type": "config",       "api_key": "...", "model": "...", "mode": "...", "api_base": "..." }
+///   { "type": "config_saved" }
+///   { "type": "models",       "models": [...] }
+///   { "type": "pong" }
+
+use anyhow::Result;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tracing::{error, info, warn};
+
+use crate::agent::runner::{ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, Runner, SudoPassword};
+use crate::config::AppConfig;
+use crate::conversation::Conversation;
+use crate::memory::Memory;
+use crate::openrouter::{HorstConfig, ModelInfo};
+
+// ── Nachrichten ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ElectronMsg {
+    Chat { id: String, text: String },
+    Approve { id: String, approved: bool },
+    Password { id: String, value: String },
+    Answer { id: String, value: String },
+    Cancel { id: String },
+    GetConfig,
+    SaveConfig {
+        mode: String,
+        local_api_base: String,
+        local_model: String,
+        openrouter_api_key: String,
+        openrouter_model: String,
+        #[serde(default)]
+        temperature: Option<f32>,
+    },
+    FetchModels { api_key: String },
+    ClearHistory,
+    Ping,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BackendMsg {
+    Token { id: String, text: String },
+    ToolRequest { id: String, command: String, reason: String },
+    PasswordRequest { id: String },
+    QuestionRequest { id: String, question: String },
+    ToolResult { id: String, ok: bool, tool: String, label: Option<String>, output: String },
+    Done { id: String, text: String },
+    Error { id: String, message: String },
+    Config {
+        mode: String,
+        local_api_base: String,
+        local_model: String,
+        openrouter_api_key: String,
+        openrouter_model: String,
+        temperature: Option<f32>,
+    },
+    ConfigSaved,
+    HistoryCleared,
+    Models { models: Vec<ModelInfo> },
+    Pong,
+}
+
+impl BackendMsg {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self)
+            .unwrap_or_else(|_| r#"{"type":"error","id":"?","message":"serialization failed"}"#.to_string())
+    }
+}
+
+// ── Server ────────────────────────────────────────────────────────────────────
+
+pub async fn serve(
+    _port_hint: u16,
+    base_config: AppConfig,
+    workspace: PathBuf,
+    live_config: Arc<Mutex<HorstConfig>>,
+) -> Result<()> {
+    // Port 0 → Betriebssystem wählt einen freien Port; kein Konflikt bei Neustart
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    info!("Horst WebSocket lauscht auf ws://127.0.0.1:{port}");
+
+    // Port an Electron signalisieren (stdout) — explizit flushen,
+    // da stdout als Pipe vollgepuffert ist und sonst nie ankäme.
+    println!("HORST_WS_PORT={port}");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+
+    while let Ok((stream, peer)) = listener.accept().await {
+        info!("Neue Verbindung von {peer}");
+        let base_config = base_config.clone();
+        let workspace = workspace.clone();
+        let live_config = live_config.clone();
+        tokio::spawn(handle_connection(stream, base_config, workspace, live_config));
+    }
+
+    Ok(())
+}
+
+// ── Verbindungs-Handler ───────────────────────────────────────────────────────
+
+async fn handle_connection(
+    stream: TcpStream,
+    base_config: AppConfig,
+    workspace: PathBuf,
+    live_config: Arc<Mutex<HorstConfig>>,
+) {
+    let ws = match accept_async(stream).await {
+        Ok(ws) => ws,
+        Err(e) => { error!("WebSocket-Handshake fehlgeschlagen: {e}"); return; }
+    };
+
+    let (mut sink, mut source) = ws.split();
+
+    // Räumt beim Verbindungsende (Horst geschlossen) nicht-dauerhafte
+    // Hintergrund-Befehle auf.
+    let _bg_guard = crate::shell::background::BackgroundCleanupGuard::new();
+
+    // Kanal: Runner → WebSocket-Sink
+    let (msg_tx, mut msg_rx) = mpsc::channel::<BackendMsg>(64);
+
+    // Approval-Map: task_id → oneshot-Sender
+    let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
+
+    // sudo-Passwort: ausstehende Anfragen + das für diese Sitzung gemerkte Passwort
+    let passwords: PasswordMap = Arc::new(Mutex::new(HashMap::new()));
+    let sudo_password: SudoPassword = Arc::new(Mutex::new(None));
+
+    // Ausstehende frage_nutzer-Anfragen: task_id → oneshot-Sender
+    let questions: QuestionMap = Arc::new(Mutex::new(HashMap::new()));
+
+    // Laufende Task-Handles (task_id → JoinHandle): ermöglicht echtes Abbrechen.
+    let running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    // Persistenter Gesprächsverlauf + Langzeit-Gedächtnis (von Platte geladen)
+    let conversation: ConversationLog = Arc::new(Mutex::new(Conversation::load(&workspace)));
+    let memory: MemoryStore = Arc::new(Mutex::new(Memory::load()));
+
+    // Sink-Forwarding-Task: empfängt BackendMsg und sendet sie per WebSocket
+    let sink_task = {
+        tokio::spawn(async move {
+            while let Some(msg) = msg_rx.recv().await {
+                let json = msg.to_json();
+                if sink.send(Message::Text(json.into())).await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
+
+    // Haupt-Empfangsschleife
+    while let Some(raw) = source.next().await {
+        let raw = match raw {
+            Ok(m) => m,
+            Err(e) => { warn!("WebSocket-Lesefehler: {e}"); break; }
+        };
+
+        let text = match raw {
+            Message::Text(t) => t,
+            Message::Close(_) => break,
+            _ => continue,
+        };
+
+        let msg: ElectronMsg = match serde_json::from_str(&text) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = msg_tx.send(BackendMsg::Error {
+                    id: "?".to_string(),
+                    message: format!("Ungültige Nachricht: {e}"),
+                }).await;
+                continue;
+            }
+        };
+
+        match msg {
+            ElectronMsg::Ping => {
+                let _ = msg_tx.send(BackendMsg::Pong).await;
+            }
+
+            ElectronMsg::GetConfig => {
+                let cfg = live_config.lock().unwrap().clone();
+                let _ = msg_tx.send(BackendMsg::Config {
+                    mode: cfg.mode,
+                    local_api_base: cfg.local_api_base,
+                    local_model: cfg.local_model,
+                    openrouter_api_key: cfg.openrouter_api_key,
+                    openrouter_model: cfg.openrouter_model,
+                    temperature: cfg.temperature,
+                }).await;
+            }
+
+            ElectronMsg::SaveConfig { mode, local_api_base, local_model, openrouter_api_key, openrouter_model, temperature } => {
+                {
+                    let mut cfg = live_config.lock().unwrap();
+                    cfg.mode = mode;
+                    cfg.local_api_base = local_api_base;
+                    cfg.local_model = local_model;
+                    cfg.openrouter_api_key = openrouter_api_key;
+                    cfg.openrouter_model = openrouter_model;
+                    cfg.temperature = temperature;
+                    if let Err(e) = cfg.save() {
+                        warn!("Konfiguration konnte nicht gespeichert werden: {e}");
+                    }
+                }
+                let _ = msg_tx.send(BackendMsg::ConfigSaved).await;
+            }
+
+            ElectronMsg::FetchModels { api_key } => {
+                let tx = msg_tx.clone();
+                tokio::spawn(async move {
+                    match crate::openrouter::fetch_models(&api_key).await {
+                        Ok(models) => {
+                            let _ = tx.send(BackendMsg::Models { models }).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Error {
+                                id: "models".to_string(),
+                                message: format!("Modelle konnten nicht geladen werden: {e}"),
+                            }).await;
+                        }
+                    }
+                });
+            }
+
+            ElectronMsg::Chat { id, text } => {
+                let config = build_runtime_config(&base_config, &live_config.lock().unwrap());
+
+                // User-Turn in den persistenten Verlauf eintragen + speichern.
+                // Der Runner liest den Verlauf danach selbst aus der Conversation.
+                {
+                    let mut c = conversation.lock().unwrap();
+                    c.push_user(&text);
+                    let _ = c.save();
+                    info!("Chat-Anfrage: id={id}, Verlauf={} Turns", c.turns.len());
+                }
+
+                let runner = match Runner::new(
+                    id.clone(),
+                    config,
+                    &workspace,
+                    msg_tx.clone(),
+                    approvals.clone(),
+                    conversation.clone(),
+                    memory.clone(),
+                    passwords.clone(),
+                    sudo_password.clone(),
+                    questions.clone(),
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let _ = msg_tx.send(BackendMsg::Error {
+                            id,
+                            message: format!("Runner konnte nicht gestartet werden: {e}"),
+                        }).await;
+                        continue;
+                    }
+                };
+
+                let running_tasks_cleanup = running_tasks.clone();
+                let id_cleanup = id.clone();
+                let handle = tokio::spawn(async move {
+                    runner.run().await;
+                    running_tasks_cleanup.lock().unwrap().remove(&id_cleanup);
+                });
+                running_tasks.lock().unwrap().insert(id, handle);
+            }
+
+            ElectronMsg::Approve { id, approved } => {
+                let sender = approvals.lock().unwrap().remove(&id);
+                match sender {
+                    Some(tx) => { let _ = tx.send(approved); }
+                    None => warn!("Keine ausstehende Genehmigung für Task {id}"),
+                }
+            }
+
+            ElectronMsg::Password { id, value } => {
+                let sender = passwords.lock().unwrap().remove(&id);
+                match sender {
+                    Some(tx) => { let _ = tx.send(value); }
+                    None => warn!("Keine ausstehende Passwort-Anfrage für Task {id}"),
+                }
+            }
+
+            ElectronMsg::Answer { id, value } => {
+                let sender = questions.lock().unwrap().remove(&id);
+                match sender {
+                    Some(tx) => { let _ = tx.send(value); }
+                    None => warn!("Keine ausstehende Frage für Task {id}"),
+                }
+            }
+
+            ElectronMsg::Cancel { id } => {
+                let _ = approvals.lock().unwrap().remove(&id);
+                let _ = questions.lock().unwrap().remove(&id);
+                // Handle vor dem await holen — MutexGuard darf nicht über await hinaus leben.
+                let handle = running_tasks.lock().unwrap().remove(&id);
+                if let Some(h) = handle {
+                    h.abort();
+                    let _ = msg_tx.send(BackendMsg::Done {
+                        id,
+                        text: "Abgebrochen.".to_string(),
+                    }).await;
+                }
+                info!("Task abgebrochen");
+            }
+
+            ElectronMsg::ClearHistory => {
+                {
+                    let mut c = conversation.lock().unwrap();
+                    c.clear();
+                    let _ = c.save();
+                }
+                info!("Gesprächsverlauf gelöscht");
+                let _ = msg_tx.send(BackendMsg::HistoryCleared).await;
+            }
+        }
+    }
+
+    sink_task.abort();
+    info!("Verbindung geschlossen");
+}
+
+// ── Hilfsfunktionen ───────────────────────────────────────────────────────────
+
+/// Baut die effektive Laufzeit-Config aus Basis-Config + Live-Einstellungen.
+/// Lokal und OpenRouter sind vollständig getrennt: kein Feld des einen Modus
+/// sickert je in den anderen — ein Moduswechsel kann daher den jeweils anderen
+/// Modus nicht kaputt machen.
+fn build_runtime_config(base: &AppConfig, live: &HorstConfig) -> AppConfig {
+    let mut cfg = base.clone();
+
+    if live.mode == "openrouter" {
+        cfg.api_base = "https://openrouter.ai".to_string();
+        cfg.api_path = "/api/v1/chat/completions".to_string();
+        cfg.api_key = if live.openrouter_api_key.is_empty() { None } else { Some(live.openrouter_api_key.clone()) };
+        cfg.model = if live.openrouter_model.is_empty() { None } else { Some(live.openrouter_model.clone()) };
+    } else {
+        // Lokaler Modus (llama.cpp) — braucht in der Regel keinen API-Key.
+        if !live.local_api_base.is_empty() {
+            cfg.api_base = live.local_api_base.clone();
+        }
+        cfg.api_key = None;
+        cfg.model = if live.local_model.is_empty() { None } else { Some(live.local_model.clone()) };
+    }
+
+    // Temperatur-Override (None = Server entscheidet)
+    cfg.temperature = live.temperature;
+
+    cfg
+}

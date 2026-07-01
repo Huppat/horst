@@ -1,0 +1,16 @@
+{
+  "name": "horst",
+  "version": "0.1.47",
+  "description": "Horst — dein Linux-Assistent",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "HORST_DEV=1 electron ."
+  },
+  "dependencies": {
+    "ws": "^8.21.0"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0"
+  }
+}
