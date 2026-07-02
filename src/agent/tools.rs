@@ -510,6 +510,9 @@ pub fn system_prompt(memory_titles: &[String], recalled: &[crate::memory::Memory
     - Fang direkt an — kein Vorher-Ankündigen und Nachfragen. Werkzeuge aufrufen, nicht planen.\n\
     - Nutze einfache Sprache: kein Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n\
     - Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n\
+    - Nach dem Schreiben oder Ändern von Code: führe ihn aus oder kompiliere ihn mit \
+    run_shell und behebe auftretende Fehler, BEVOR du fertig meldest. Ungeprüfter Code \
+    gilt nicht als erledigt.\n\
     - Nutze notify() um den Nutzer über wichtige Ereignisse zu informieren.\n\
     - WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und \
     darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, \

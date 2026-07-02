@@ -49,15 +49,36 @@ impl Runner {
         }
     }
 
+    /// Hängt das Ergebnis der automatischen Syntax-Prüfung an eine Erfolgsmeldung an.
+    /// Die Schreiboperation selbst war erfolgreich — ein Syntaxfehler ist eine Warnung
+    /// im Ergebnis (kein "FEHLER:"-Präfix), damit sie nicht als Werkzeug-Fehlschlag
+    /// in die Schleifen-Erkennung läuft.
+    fn with_syntax_check(&self, message: String, requested_path: &str) -> String {
+        let Ok(abs) = fs::path::resolve_workspace_path(&self.workspace, requested_path) else {
+            return message;
+        };
+        match super::syntax_check::check_syntax(&abs) {
+            Some(Ok(())) => format!("{message} — Syntax OK"),
+            Some(Err(err)) => format!(
+                "{message}\n⚠️ Automatische Syntax-Prüfung fehlgeschlagen — behebe das \
+                sofort mit edit_file:\n{err}"
+            ),
+            None => message,
+        }
+    }
+
     pub(super) fn execute_edit_file(&self, args: &Value) -> String {
         // Pflichtfelder "path"/"old"/"new" sind bereits durch den Validierungs-Funnel geprüft.
         let path = args["path"].as_str().unwrap_or("").trim();
         let old = args["old"].as_str().unwrap_or("");
         let new = args["new"].as_str().unwrap_or("");
         match fs::edit::str_replace(&self.workspace, path, old, new) {
-            Ok(out) => format!(
-                "Datei geändert: {} ({} Ersetzung, {} Bytes)",
-                out.requested_path, out.replacements, out.bytes
+            Ok(out) => self.with_syntax_check(
+                format!(
+                    "Datei geändert: {} ({} Ersetzung, {} Bytes)",
+                    out.requested_path, out.replacements, out.bytes
+                ),
+                path,
             ),
             Err(e) => format!("FEHLER: {e}"),
         }
@@ -116,7 +137,14 @@ impl Runner {
                 } else {
                     "Datei überschrieben"
                 };
-                format!("{verb}: {} ({} Bytes)", output.requested_path, output.bytes)
+                let message = format!("{verb}: {} ({} Bytes)", output.requested_path, output.bytes);
+                // Bei append=true NICHT prüfen: stückweise geschriebene Dateien sind in
+                // Zwischenständen naturgemäß unvollständig — der Check käme zu früh.
+                if append {
+                    message
+                } else {
+                    self.with_syntax_check(message, path)
+                }
             }
             Err(e) => format!("FEHLER: {e}"),
         }
