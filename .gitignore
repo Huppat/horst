@@ -5,6 +5,7 @@
 electron/node_modules/
 electron/tmp/
 electron/sessions/
+electron/dist/
 
 # Editor/OS
 .DS_Store
