@@ -6,6 +6,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use tracing::info;
 
@@ -20,14 +21,28 @@ pub struct MemoryEntry {
 pub struct Memory {
     #[serde(default)]
     pub entries: Vec<MemoryEntry>,
+    /// Bedeutungsvektoren je Eintrag (Titel → Embedding). Liegen in einer EIGENEN
+    /// Datei (memory_embeddings.json, kompakt), damit memory.json menschenlesbar
+    /// bleibt — ein Embedding sind tausende Gleitkommazahlen.
+    #[serde(skip)]
+    embeddings: HashMap<String, Vec<f32>>,
 }
 
 impl Memory {
     pub fn load() -> Self {
-        match std::fs::read_to_string(memory_path()) {
+        let mut m: Memory = match std::fs::read_to_string(memory_path()) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
             Err(_) => Memory::default(),
-        }
+        };
+        m.embeddings = std::fs::read_to_string(embeddings_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        // Verwaiste Embeddings (Eintrag gelöscht/umbenannt) aussortieren.
+        let titles: std::collections::HashSet<String> =
+            m.entries.iter().map(|e| e.title.to_lowercase()).collect();
+        m.embeddings.retain(|k, _| titles.contains(&k.to_lowercase()));
+        m
     }
 
     pub fn save(&self) -> Result<()> {
@@ -36,8 +51,42 @@ impl Memory {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, serde_json::to_string_pretty(self)?)?;
+        // Embeddings separat und kompakt (ohne pretty) — reine Maschinen-Datei.
+        std::fs::write(embeddings_path(), serde_json::to_string(&self.embeddings)?)?;
         info!("Gedächtnis gespeichert ({} Einträge)", self.entries.len());
         Ok(())
+    }
+
+    /// Hinterlegt den Bedeutungsvektor eines Eintrags (nach merke_dir oder Backfill).
+    pub fn set_embedding(&mut self, title: &str, vector: Vec<f32>) {
+        self.embeddings.insert(title.trim().to_string(), vector);
+    }
+
+    /// Einträge, denen noch ein Embedding fehlt — als (Titel, Text-für-Embedding).
+    /// Grundlage für das Nachrüsten älterer Einträge beim Sitzungsstart.
+    pub fn missing_embeddings(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| !self.embeddings.contains_key(&e.title))
+            .map(|e| (e.title.clone(), embed_text(&e.title, &e.content)))
+            .collect()
+    }
+
+    /// Semantischer Abruf: die `k` ähnlichsten Einträge zur Anfrage, sofern ihre
+    /// Kosinus-Ähnlichkeit über `min_sim` liegt. Einträge ohne Embedding werden
+    /// übersprungen (die fängt der Stichwort-Abruf auf).
+    pub fn recall_semantic(&self, query: &[f32], k: usize, min_sim: f32) -> Vec<MemoryEntry> {
+        let mut scored: Vec<(f32, &MemoryEntry)> = self
+            .entries
+            .iter()
+            .filter_map(|e| {
+                let emb = self.embeddings.get(&e.title)?;
+                let sim = crate::api::embeddings::cosine(query, emb);
+                (sim >= min_sim).then_some((sim, e))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.into_iter().take(k).map(|(_, e)| e.clone()).collect()
     }
 
     /// Fügt einen Eintrag hinzu oder ersetzt einen vorhandenen mit gleichem Titel.
@@ -152,6 +201,15 @@ fn memory_path() -> PathBuf {
     crate::config::data_dir().join("memory.json")
 }
 
+fn embeddings_path() -> PathBuf {
+    crate::config::data_dir().join("memory_embeddings.json")
+}
+
+/// Der Text, der für einen Eintrag eingebettet wird: Titel + Inhalt zusammen.
+pub fn embed_text(title: &str, content: &str) -> String {
+    format!("{title}: {content}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::Memory;
@@ -237,5 +295,38 @@ mod tests {
         m.add("Drucker", "HP LaserJet");
         assert!(m.recall_for_task("ja").is_empty());
         assert!(m.recall_for_task("").is_empty());
+    }
+
+    #[test]
+    fn semantic_recall_ranks_by_similarity_and_respects_threshold() {
+        let mut m = Memory::default();
+        m.add("Drucker", "HP LaserJet");
+        m.add("Musik", "Hört gern Jazz");
+        m.add("Ohne-Vektor", "Legacy-Eintrag");
+        m.set_embedding("Drucker", vec![1.0, 0.0, 0.0]);
+        m.set_embedding("Musik", vec![0.0, 1.0, 0.0]);
+
+        // Anfrage zeigt fast in Drucker-Richtung.
+        let query = vec![0.95, 0.05, 0.0];
+        let hits = m.recall_semantic(&query, 3, 0.5);
+        assert_eq!(hits.len(), 1, "Musik liegt unter der Schwelle, Legacy hat keinen Vektor");
+        assert_eq!(hits[0].title, "Drucker");
+
+        // Niedrigere Schwelle lässt beide durch, bestplatziert zuerst.
+        let hits = m.recall_semantic(&query, 3, 0.0);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Drucker");
+    }
+
+    #[test]
+    fn missing_embeddings_lists_only_entries_without_vector() {
+        let mut m = Memory::default();
+        m.add("A", "eins");
+        m.add("B", "zwei");
+        m.set_embedding("A", vec![1.0]);
+        let missing = m.missing_embeddings();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "B");
+        assert_eq!(missing[0].1, "B: zwei");
     }
 }

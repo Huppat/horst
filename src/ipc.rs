@@ -162,6 +162,32 @@ async fn handle_connection(
     let conversation: ConversationLog = Arc::new(Mutex::new(Conversation::load(&workspace)));
     let memory: MemoryStore = Arc::new(Mutex::new(Memory::load()));
 
+    // Ältere Gedächtnis-Einträge ohne Bedeutungsvektor im Hintergrund nachrüsten,
+    // damit der semantische Abruf auch Alt-Einträge findet. Best effort: ohne
+    // Embedding-Server (kein --embeddings-Flag) passiert einfach nichts.
+    {
+        let memory = memory.clone();
+        let api_base = base_config.api_base.clone();
+        tokio::spawn(async move {
+            let missing = memory.lock().unwrap().missing_embeddings();
+            if missing.is_empty() {
+                return;
+            }
+            let mut done = 0usize;
+            for (title, text) in missing {
+                let Some(v) = crate::api::embeddings::embed(&api_base, &text).await else {
+                    return; // Server liefert keine Embeddings → gar nicht weiterprobieren
+                };
+                memory.lock().unwrap().set_embedding(&title, v);
+                done += 1;
+            }
+            if done > 0 {
+                let _ = memory.lock().unwrap().save();
+                info!("Gedächtnis: {done} Embedding(s) nachgerüstet");
+            }
+        });
+    }
+
     // Verdichtungsschwelle an die echte Kontextgröße des lokalen Servers koppeln.
     // Wechselt der Nutzer später auf OpenRouter, bleibt die lokale Schwelle stehen —
     // dort sind die Kontexte meist größer, früheres Verdichten schadet nicht.
@@ -285,7 +311,7 @@ async fn handle_connection(
                     passwords.clone(),
                     sudo_password.clone(),
                     questions.clone(),
-                ) {
+                ).await {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = msg_tx.send(BackendMsg::Error {
