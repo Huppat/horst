@@ -77,8 +77,28 @@ impl Runner {
             };
         }
 
-        match fs::read::read_text_file(&self.workspace, path) {
-            Ok(output) => output.content,
+        let offset = args["offset"].as_u64().map(|n| n as usize);
+        let limit = args["limit"].as_u64().map(|n| n as usize);
+
+        match fs::read::read_text_file_ranged(&self.workspace, path, offset, limit) {
+            Ok(out) => {
+                // Startzeile hinter dem Dateiende: ehrlich sagen statt leeren Text liefern.
+                if out.start_line == 0 && out.total_lines > 0 {
+                    return format!(
+                        "FEHLER: offset liegt hinter dem Dateiende — die Datei hat nur {} Zeilen.",
+                        out.total_lines
+                    );
+                }
+                // Ganzer Inhalt ohne Kürzung und ohne Ausschnitt-Anfrage → wie bisher.
+                if !out.truncated && offset.is_none() && limit.is_none() {
+                    return out.content;
+                }
+                format!(
+                    "{}\n[Ausschnitt: Zeilen {}–{} von {} ({} Zeichen gesamt). \
+                    Weitere Teile mit offset/limit lesen oder mit search_in_files gezielt suchen.]",
+                    out.content, out.start_line, out.end_line, out.total_lines, out.total_chars
+                )
+            }
             Err(e) => format!("FEHLER: {e}"),
         }
     }
