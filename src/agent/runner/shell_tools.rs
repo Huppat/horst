@@ -9,6 +9,28 @@ use super::Runner;
 use crate::safety;
 use crate::shell::manager::ShellManager;
 
+/// Zeichen-Obergrenzen für Shell-Ausgaben (~8k Tokens gesamt bei 4 Zeichen/Token).
+/// Anfang und Ende bleiben erhalten — Fehlermeldungen (Compiler, Tests) stehen fast
+/// immer am Ende, der Anfang zeigt, was überhaupt lief. Die Mitte wird ersetzt.
+const SHELL_OUTPUT_HEAD_CHARS: usize = 12_000;
+const SHELL_OUTPUT_TAIL_CHARS: usize = 20_000;
+
+/// Kappt überlange Shell-Ausgaben nach dem Kopf+Schwanz-Prinzip. Ausgaben unterhalb
+/// der Gesamtgrenze kommen unverändert zurück.
+fn cap_shell_output(s: String) -> String {
+    let total = s.chars().count();
+    if total <= SHELL_OUTPUT_HEAD_CHARS + SHELL_OUTPUT_TAIL_CHARS {
+        return s;
+    }
+    let head: String = s.chars().take(SHELL_OUTPUT_HEAD_CHARS).collect();
+    let tail: String = s.chars().skip(total - SHELL_OUTPUT_TAIL_CHARS).collect();
+    let omitted = total - SHELL_OUTPUT_HEAD_CHARS - SHELL_OUTPUT_TAIL_CHARS;
+    format!(
+        "{head}\n[... {omitted} Zeichen ausgelassen — Ausgabe zu lang, Anfang und Ende \
+        werden gezeigt ...]\n{tail}"
+    )
+}
+
 impl Runner {
     pub(super) async fn execute_shell(&mut self, args: &Value) -> String {
         // Pflichtfelder "command"/"reason" sind bereits durch den Validierungs-Funnel geprüft.
@@ -77,7 +99,7 @@ impl Runner {
                 if result.is_empty() {
                     result = format!("Befehl abgeschlossen (Exit-Code {})", output.status);
                 }
-                result
+                cap_shell_output(result)
             }
             Err(e) => format!("FEHLER beim Ausführen: {e}"),
         }
@@ -137,6 +159,42 @@ impl Runner {
         if result.is_empty() {
             result = format!("Befehl abgeschlossen (Exit-Code {})", output.status.code().unwrap_or(-1));
         }
-        result
+        cap_shell_output(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cap_shell_output, SHELL_OUTPUT_HEAD_CHARS, SHELL_OUTPUT_TAIL_CHARS};
+
+    #[test]
+    fn short_output_passes_through_untouched() {
+        let s = "kurze Ausgabe\nmit zwei Zeilen".to_string();
+        assert_eq!(cap_shell_output(s.clone()), s);
+    }
+
+    #[test]
+    fn output_at_the_limit_is_not_capped() {
+        let s = "x".repeat(SHELL_OUTPUT_HEAD_CHARS + SHELL_OUTPUT_TAIL_CHARS);
+        assert_eq!(cap_shell_output(s.clone()), s);
+    }
+
+    #[test]
+    fn long_output_keeps_head_and_tail() {
+        // Anfang und Ende eindeutig markieren, Mitte als Füllmasse.
+        let s = format!("ANFANG{}ENDE", "m".repeat(100_000));
+        let out = cap_shell_output(s);
+        assert!(out.starts_with("ANFANG"));
+        assert!(out.ends_with("ENDE"));
+        assert!(out.contains("Zeichen ausgelassen"));
+        // Deutlich kleiner als das Original, in der Nähe der Zielgröße.
+        assert!(out.chars().count() < SHELL_OUTPUT_HEAD_CHARS + SHELL_OUTPUT_TAIL_CHARS + 200);
+    }
+
+    #[test]
+    fn compiler_error_at_the_end_survives_capping() {
+        let s = format!("{}\nerror[E0308]: mismatched types", "warnung\n".repeat(20_000));
+        let out = cap_shell_output(s);
+        assert!(out.ends_with("error[E0308]: mismatched types"));
     }
 }

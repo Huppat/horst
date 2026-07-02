@@ -31,13 +31,24 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "read_file".to_string(),
-                description: "Liest den Inhalt einer Datei.".to_string(),
+                description: "Liest den Inhalt einer Datei. Sehr große Dateien werden \
+                    gekürzt zurückgegeben — mit offset (Startzeile) und limit (Zeilenanzahl) \
+                    liest du gezielt weitere Ausschnitte."
+                    .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "path": {
                             "type": "string",
                             "description": "Absoluter oder relativer Pfad zur Datei"
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "Erste zu lesende Zeile (1-basiert). Optional, Standard: Dateianfang."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Anzahl der zu lesenden Zeilen ab offset. Optional, Standard: bis Dateiende bzw. bis zur Größengrenze."
                         }
                     },
                     "required": ["path"]
