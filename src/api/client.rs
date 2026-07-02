@@ -89,6 +89,17 @@ impl LlmClient {
             "reasoning": { "exclude": true }
         });
 
+        // OpenRouter-spezifisch (live-debuggt 2026-07-02):
+        // 1. Nur Provider zulassen, die Tool-Definitionen wirklich unterstützen — sonst
+        //    werden die tools still verworfen und das Modell "spielt" die Ausführung nur
+        //    im Antworttext nach (inkl. imitierter Aktions-Protokolle).
+        // 2. Ausgabe-Budget deckeln: ohne max_tokens reserviert OpenRouter das
+        //    Modell-Maximum (z.B. 65k Tokens) vom Guthaben → 402 bei kleinem Guthaben.
+        if self.api_url.contains("openrouter.ai") {
+            request["provider"] = json!({ "require_parameters": true });
+            request["max_tokens"] = json!(8192);
+        }
+
         // Temperatur nur senden, wenn gesetzt — sonst entscheidet der LLM-Server selbst.
         if let Some(temp) = self.temperature {
             request["temperature"] = json!(temp);
