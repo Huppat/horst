@@ -3,14 +3,37 @@
   "version": "0.1.47",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
+  "author": "Huppat <huppat@yahoo.de>",
+  "homepage": "https://github.com/huppat/horst",
   "scripts": {
     "start": "electron .",
-    "dev": "HORST_DEV=1 electron ."
+    "dev": "HORST_DEV=1 electron .",
+    "dist": "electron-builder --linux deb"
   },
   "dependencies": {
     "ws": "^8.21.0"
   },
   "devDependencies": {
-    "electron": "^31.0.0"
+    "electron": "^31.0.0",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "de.huppat.horst",
+    "productName": "Horst",
+    "directories": {
+      "output": "dist"
+    },
+    "icon": "assets/icon.png",
+    "extraResources": [
+      {
+        "from": "../target/release/horst",
+        "to": "horst"
+      }
+    ],
+    "linux": {
+      "target": "deb",
+      "category": "Utility",
+      "maintainer": "huppat@yahoo.de"
+    }
   }
 }

@@ -13,7 +13,9 @@ let wsPort = null;
 // ── Backend starten ──────────────────────────────────────────────────────────
 
 function startBackend() {
-    const backendBin = path.join(__dirname, '..', 'target', 'release', 'horst');
+    const backendBin = app.isPackaged
+        ? path.join(process.resourcesPath, 'horst')
+        : path.join(__dirname, '..', 'target', 'release', 'horst');
     backendProcess = spawn(backendBin, [], {
         env: { ...process.env },
         stdio: ['ignore', 'pipe', 'pipe'],
