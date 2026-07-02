@@ -85,6 +85,26 @@ pub async fn fetch_server_temperature(api_base: &str) -> Option<f32> {
         .map(|t| t as f32)
 }
 
+/// Fragt die Kontextfenster-Größe (n_ctx, in Tokens) des llama.cpp-Servers über /props ab.
+/// Gibt None zurück, wenn der Server das nicht liefert (z.B. OpenRouter, ältere Version).
+pub async fn fetch_server_context_size(api_base: &str) -> Option<usize> {
+    let url = format!("{}/props", api_base.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = resp.json().await.ok()?;
+    json.get("default_generation_settings")?
+        .get("n_ctx")?
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map(|n| n as usize)
+}
+
 impl HorstConfig {
     pub fn load() -> Self {
         let mut cfg: HorstConfig = match std::fs::read_to_string(config_path()) {

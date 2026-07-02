@@ -162,6 +162,20 @@ async fn handle_connection(
     let conversation: ConversationLog = Arc::new(Mutex::new(Conversation::load(&workspace)));
     let memory: MemoryStore = Arc::new(Mutex::new(Memory::load()));
 
+    // Verdichtungsschwelle an die echte Kontextgröße des lokalen Servers koppeln.
+    // Wechselt der Nutzer später auf OpenRouter, bleibt die lokale Schwelle stehen —
+    // dort sind die Kontexte meist größer, früheres Verdichten schadet nicht.
+    if let Some(n_ctx) = crate::openrouter::fetch_server_context_size(&base_config.api_base).await {
+        let threshold = crate::conversation::threshold_for_context(n_ctx);
+        conversation.lock().unwrap().set_compact_threshold(threshold);
+        info!("Kontextgröße des Servers: {n_ctx} Tokens → Verdichtung ab ~{threshold} Tokens");
+    } else {
+        info!(
+            "Kontextgröße nicht abfragbar — Verdichtungs-Fallback bleibt bei {} Tokens",
+            crate::conversation::COMPACT_THRESHOLD_TOKENS
+        );
+    }
+
     // Sink-Forwarding-Task: empfängt BackendMsg und sendet sie per WebSocket
     let sink_task = {
         tokio::spawn(async move {
