@@ -5,6 +5,26 @@ use serde_json::Value;
 
 use super::Runner;
 use crate::ipc::BackendMsg;
+use crate::web::cdp_search::SearchResult;
+
+/// Formatiert Suchtreffer einheitlich — für Browser- und Ersatzsuche.
+fn format_search_results(query: &str, results: &[SearchResult], note: Option<&str>) -> String {
+    let mut out = format!("Suchergebnisse für \"{query}\":\n");
+    if let Some(n) = note {
+        out.push_str(n);
+        out.push('\n');
+    }
+    for (i, r) in results.iter().take(8).enumerate() {
+        out.push_str(&format!(
+            "\n{}. {}\n   {}\n   {}\n",
+            i + 1,
+            r.title,
+            r.url,
+            r.snippet.chars().take(200).collect::<String>()
+        ));
+    }
+    out
+}
 
 impl Runner {
     /// Websuche über das CDP-Modul.
@@ -22,21 +42,23 @@ impl Runner {
 
         let debug = if self.config.debug { 1 } else { 0 };
         match crate::web::search_web(&self.workspace, query, None, debug).await {
-            Ok(results) if !results.is_empty() => {
-                let mut out = format!("Suchergebnisse für \"{query}\":\n");
-                for (i, r) in results.iter().take(8).enumerate() {
-                    out.push_str(&format!(
-                        "\n{}. {}\n   {}\n   {}\n",
-                        i + 1,
-                        r.title,
-                        r.url,
-                        r.snippet.chars().take(200).collect::<String>()
-                    ));
-                }
-                out
-            }
+            Ok(results) if !results.is_empty() => format_search_results(query, &results, None),
             Ok(_) => format!("Keine Treffer für \"{query}\" gefunden."),
-            Err(e) => format!("FEHLER bei der Websuche: {e}"),
+            // Browser-Suche gescheitert (kein Browser installiert, CDP-Fehler, Timeout):
+            // browserlose Ersatzsuche versuchen, bevor ein Fehler gemeldet wird.
+            Err(cdp_err) => {
+                tracing::warn!("Browser-Suche fehlgeschlagen ({cdp_err}) — versuche Ersatzsuche ohne Browser");
+                match crate::web::fallback_search::search_fallback(query).await {
+                    Ok(results) => format_search_results(
+                        query,
+                        &results,
+                        Some("Hinweis: Browser-Suche war nicht möglich — Ergebnisse stammen aus der einfachen Ersatzsuche."),
+                    ),
+                    Err(fb_err) => format!(
+                        "FEHLER bei der Websuche: {cdp_err} (Ersatzsuche ohne Browser scheiterte ebenfalls: {fb_err})"
+                    ),
+                }
+            }
         }
     }
 
@@ -74,7 +96,18 @@ impl Runner {
         match crate::web::read_url(&self.workspace, url, 2000, debug).await {
             Ok(text) if !text.trim().is_empty() => text,
             Ok(_) => format!("Die Seite {url} wurde geöffnet, enthielt aber keinen lesbaren Text."),
-            Err(e) => format!("FEHLER beim Lesen der Seite: {e}"),
+            // Browser nicht verfügbar/gescheitert → einfaches Lesen ohne Browser versuchen.
+            Err(cdp_err) => {
+                tracing::warn!("Browser-Lesen fehlgeschlagen ({cdp_err}) — versuche Lesen ohne Browser");
+                match crate::web::fallback_search::read_url_fallback(url, 2000).await {
+                    Ok(text) => format!(
+                        "[Hinweis: ohne Browser gelesen — JS-Inhalte fehlen eventuell]\n{text}"
+                    ),
+                    Err(fb_err) => format!(
+                        "FEHLER beim Lesen der Seite: {cdp_err} (Lesen ohne Browser scheiterte ebenfalls: {fb_err})"
+                    ),
+                }
+            }
         }
     }
 
