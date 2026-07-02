@@ -388,6 +388,34 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
+                name: "setze_plan".to_string(),
+                description: "Legt für eine mehrschrittige Aufgabe einen kurzen Arbeitsplan \
+                    fest (2–10 Schritte) oder meldet Fortschritt. Rufe dies ZUERST auf, wenn \
+                    eine Aufgabe mehrere Aktionen braucht. Nach jedem erledigten Schritt: \
+                    erneut aufrufen mit denselben Schritten und aktueller_schritt um 1 erhöht. \
+                    Ist aktueller_schritt größer als die Schrittzahl, gilt der Plan als \
+                    abgeschlossen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "schritte": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Die Schritte des Plans, jeweils kurz und konkret (z.B. 'Projektordner anlegen')"
+                        },
+                        "aktueller_schritt": {
+                            "type": "integer",
+                            "description": "Nummer des Schritts, der JETZT dran ist (1-basiert). Standard: 1."
+                        }
+                    },
+                    "required": ["schritte"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
                 name: "frage_nutzer".to_string(),
                 description: "Stellt dem Nutzer mitten im Task eine Frage und wartet auf \
                     seine Antwort, bevor die Arbeit weitergeht. Nutze dies, wenn eine \
@@ -507,7 +535,12 @@ pub fn system_prompt(memory_titles: &[String], recalled: &[crate::memory::Memory
     Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
     - Antworte immer auf Deutsch, kurz und verständlich.\n\
     - Wenn du einen Befehl ausführen willst: erkläre in einem Satz was er macht und warum.\n\
-    - Fang direkt an — kein Vorher-Ankündigen und Nachfragen. Werkzeuge aufrufen, nicht planen.\n\
+    - Fang direkt an — kein Vorher-Ankündigen und Nachfragen. Werkzeuge aufrufen statt \
+    Absichten zu beschreiben (ein setze_plan-Aufruf zählt als Anfangen).\n\
+    - Braucht eine Aufgabe mehrere Schritte (Projekt aufsetzen, mehrere Dateien, \
+    installieren + konfigurieren + testen): rufe ZUERST setze_plan mit 2–6 kurzen \
+    Schritten auf und arbeite sie der Reihe nach ab. Nach jedem erledigten Schritt \
+    setze_plan mit dem nächsten aktueller_schritt aufrufen.\n\
     - Nutze einfache Sprache: kein Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n\
     - Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n\
     - Nach dem Schreiben oder Ändern von Code: führe ihn aus oder kompiliere ihn mit \

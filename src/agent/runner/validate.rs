@@ -41,6 +41,7 @@ fn required_string_fields(name: &str) -> Option<&'static [&'static str]> {
         "dbus_call" => &["service", "object_path", "interface", "method"],
         "dbus_introspect" => &["service", "object_path"],
         "frage_nutzer" => &["frage"],
+        "setze_plan" => &[], // "schritte" ist ein Array, siehe unten
         "merke_dir" => &["titel", "inhalt"],
         "erinnere_dich" => &["thema"],
         _ => return None,
@@ -70,6 +71,22 @@ pub fn validate_tool_call(name: &str, args: &Value) -> Result<Validated, String>
     // Prüfung (as_u64), die execute_stop_background zum Auslesen verwendet.
     if name == "stop_background" && args.get("id").and_then(Value::as_u64).is_none() {
         return Err("FEHLER: 'stop_background' braucht eine ganze Zahl 'id'.".to_string());
+    }
+
+    // setze_plan braucht eine Liste 'schritte' mit mindestens einem nicht-leeren Eintrag.
+    if name == "setze_plan" {
+        let has_step = args
+            .get("schritte")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().any(|v| v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)))
+            .unwrap_or(false);
+        if !has_step {
+            return Err(
+                "FEHLER: 'setze_plan' braucht eine Liste 'schritte' mit mindestens einem \
+                nicht-leeren Schritt."
+                    .to_string(),
+            );
+        }
     }
 
     Ok(Validated {
@@ -135,6 +152,15 @@ mod tests {
         assert!(validate_tool_call("run_shell", &json!({"command": "ls", "reason": "test"})).is_ok());
         assert!(validate_tool_call("list_background", &json!({})).is_ok());
         assert!(validate_tool_call("stop_background", &json!({"id": 3})).is_ok());
+        assert!(validate_tool_call("setze_plan", &json!({"schritte": ["a", "b"]})).is_ok());
+    }
+
+    #[test]
+    fn rejects_plan_without_steps() {
+        assert!(validate_tool_call("setze_plan", &json!({})).is_err());
+        assert!(validate_tool_call("setze_plan", &json!({"schritte": []})).is_err());
+        assert!(validate_tool_call("setze_plan", &json!({"schritte": ["", "  "]})).is_err());
+        assert!(validate_tool_call("setze_plan", &json!({"schritte": "kein array"})).is_err());
     }
 
     #[test]
