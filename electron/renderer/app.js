@@ -241,26 +241,31 @@ function scrollToBottom() {
 }
 
 // ── Token-Anzeige (Statuszeile) ──────────────────────────────────────────────
-// Task-Zähler tickt live pro Stream-Häppchen (Näherung: 1 Häppchen ≈ 1 Token, wie
-// Sanchos Zähler) und rastet nach jeder Modell-Runde auf die echte Server-Zählung
-// (usage-Nachricht) ein. Die Gesamtsumme akkumuliert nur echte Werte über die
-// Laufzeit des Fensters.
+// Links: der AKTUELLE Schritt (eine Modell-Runde) — tickt live pro Stream-Häppchen
+// (Näherung: 1 Häppchen ≈ 1 Token) und rastet am Rundenende auf die echte
+// Server-Zählung (usage-Nachricht) ein. Beim Start der nächsten Runde beginnt er
+// wieder bei 0. Rechts: Summe aller echten Werte über die Laufzeit des Fensters.
 const tokenTaskEl = document.getElementById('token-task');
 const tokenTotalEl = document.getElementById('token-total');
-let taskTokensApprox = 0;     // live hochgezählt (Näherung)
-let totalTokens = 0;          // Summe echter Werte über die Sitzung
-let lastTaskContribution = 0; // was der laufende Task schon zur Summe beitrug
+let stepTokens = 0;      // aktueller Schritt (live-Näherung, dann echter Wert)
+let stepClosed = false;  // Runde beendet → nächstes Häppchen startet neuen Schritt
+let totalTokens = 0;     // Summe echter Werte über die Sitzung
 
 function formatTokens(n) {
     return n.toLocaleString('de-DE');
 }
 function renderTokenBar() {
-    tokenTaskEl.textContent = `Task: ${formatTokens(taskTokensApprox)} Tokens`;
+    tokenTaskEl.textContent = `Schritt: ${formatTokens(stepTokens)} Tokens`;
     tokenTotalEl.textContent = `Gesamt: ${formatTokens(totalTokens)}`;
 }
 function resetTaskTokens() {
-    taskTokensApprox = 0;
-    lastTaskContribution = 0;
+    stepTokens = 0;
+    stepClosed = false;
+    renderTokenBar();
+}
+function countStreamToken() {
+    if (stepClosed) { stepTokens = 0; stepClosed = false; } // neue Runde beginnt
+    stepTokens += 1;
     renderTokenBar();
 }
 
@@ -272,17 +277,17 @@ window.horst.onMessage((msg) => {
             removeTyping();
             if (!currentHorstBubble) currentHorstBubble = addHorstBubble();
             currentHorstBubble.textContent += msg.text;
-            taskTokensApprox += 1;
-            renderTokenBar();
+            countStreamToken();
             scrollToBottom();
             break;
 
         case 'usage':
-            // Echte Zählung der bisherigen Task-Runden: Task-Anzeige einrasten,
-            // Differenz zur letzten Meldung in die Gesamtsumme übernehmen.
-            taskTokensApprox = msg.task_tokens;
-            totalTokens += msg.task_tokens - lastTaskContribution;
-            lastTaskContribution = msg.task_tokens;
+            // Runde beendet: Schritt-Anzeige auf die echte Zählung einrasten,
+            // Wert in die Gesamtsumme übernehmen. Das nächste Stream-Häppchen
+            // startet den Schritt-Zähler neu.
+            stepTokens = msg.round_tokens;
+            totalTokens += msg.round_tokens;
+            stepClosed = true;
             renderTokenBar();
             break;
 
