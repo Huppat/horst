@@ -56,6 +56,9 @@ pub enum ElectronMsg {
         openrouter_model: String,
         #[serde(default)]
         temperature: Option<f32>,
+        /// Verdichtungsschwelle in % des Kontextfensters (None = unverändert lassen).
+        #[serde(default)]
+        compact_percent: Option<u8>,
     },
     FetchModels { api_key: String },
     ClearHistory,
@@ -79,6 +82,7 @@ pub enum BackendMsg {
         openrouter_api_key: String,
         openrouter_model: String,
         temperature: Option<f32>,
+        compact_percent: u8,
     },
     ConfigSaved,
     HistoryCleared,
@@ -188,13 +192,18 @@ async fn handle_connection(
         });
     }
 
-    // Verdichtungsschwelle an die echte Kontextgröße des lokalen Servers koppeln.
+    // Verdichtungsschwelle an die echte Kontextgröße des lokalen Servers koppeln
+    // (Prozentsatz ist Nutzer-Einstellung). n_ctx wird gemerkt, damit ein geänderter
+    // Prozentsatz beim Speichern der Einstellungen sofort neu angewendet werden kann.
     // Wechselt der Nutzer später auf OpenRouter, bleibt die lokale Schwelle stehen —
     // dort sind die Kontexte meist größer, früheres Verdichten schadet nicht.
-    if let Some(n_ctx) = crate::openrouter::fetch_server_context_size(&base_config.api_base).await {
-        let threshold = crate::conversation::threshold_for_context(n_ctx);
+    let server_ctx: Option<usize> =
+        crate::openrouter::fetch_server_context_size(&base_config.api_base).await;
+    if let Some(n_ctx) = server_ctx {
+        let percent = live_config.lock().unwrap().compact_percent;
+        let threshold = crate::conversation::threshold_for_context(n_ctx, percent);
         conversation.lock().unwrap().set_compact_threshold(threshold);
-        info!("Kontextgröße des Servers: {n_ctx} Tokens → Verdichtung ab ~{threshold} Tokens");
+        info!("Kontextgröße des Servers: {n_ctx} Tokens → Verdichtung ab ~{threshold} Tokens ({percent} %)");
     } else {
         info!(
             "Kontextgröße nicht abfragbar — Verdichtungs-Fallback bleibt bei {} Tokens",
@@ -252,11 +261,12 @@ async fn handle_connection(
                     openrouter_api_key: cfg.openrouter_api_key,
                     openrouter_model: cfg.openrouter_model,
                     temperature: cfg.temperature,
+                    compact_percent: cfg.compact_percent,
                 }).await;
             }
 
-            ElectronMsg::SaveConfig { mode, local_api_base, local_model, openrouter_api_key, openrouter_model, temperature } => {
-                {
+            ElectronMsg::SaveConfig { mode, local_api_base, local_model, openrouter_api_key, openrouter_model, temperature, compact_percent } => {
+                let effective_percent = {
                     let mut cfg = live_config.lock().unwrap();
                     cfg.mode = mode;
                     cfg.local_api_base = local_api_base;
@@ -264,9 +274,20 @@ async fn handle_connection(
                     cfg.openrouter_api_key = openrouter_api_key;
                     cfg.openrouter_model = openrouter_model;
                     cfg.temperature = temperature;
+                    if let Some(p) = compact_percent {
+                        cfg.compact_percent = p.clamp(30, 95);
+                    }
                     if let Err(e) = cfg.save() {
                         warn!("Konfiguration konnte nicht gespeichert werden: {e}");
                     }
+                    cfg.compact_percent
+                };
+                // Geänderten Prozentsatz sofort anwenden (n_ctx vom Verbindungsstart).
+                if let Some(n_ctx) = server_ctx {
+                    let threshold =
+                        crate::conversation::threshold_for_context(n_ctx, effective_percent);
+                    conversation.lock().unwrap().set_compact_threshold(threshold);
+                    info!("Verdichtungsschwelle aktualisiert: ~{threshold} Tokens ({effective_percent} % von {n_ctx})");
                 }
                 let _ = msg_tx.send(BackendMsg::ConfigSaved).await;
             }

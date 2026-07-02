@@ -514,6 +514,13 @@ tempField.addEventListener('input', () => {
     tempOverride = parseFloat(tempField.value);
     tempValue.textContent = tempOverride.toFixed(1);
 });
+
+// Verdichtungsschwelle (% des Kontextfensters)
+const compactField = document.getElementById('field-compact');
+const compactValue = document.getElementById('compact-value');
+compactField.addEventListener('input', () => {
+    compactValue.textContent = `${compactField.value} %`;
+});
 document.getElementById('btn-temp-reset').addEventListener('click', () => {
     tempOverride = null;
     applyTempToUI();
@@ -603,6 +610,7 @@ document.getElementById('btn-save-settings').addEventListener('click', () => {
         openrouter_api_key: apiKeyField.value.trim(),
         openrouter_model: openrouterModel,
         temperature: tempOverride, // null = Server entscheidet
+        compact_percent: parseInt(compactField.value, 10),
     });
 });
 
@@ -625,6 +633,9 @@ function applyConfigToPanel(cfg) {
     setMode(cfg.mode || 'local'); // setzt modelField.value passend zum geladenen Modus
     tempOverride = (cfg.temperature === null || cfg.temperature === undefined) ? null : cfg.temperature;
     applyTempToUI();
+    const percent = cfg.compact_percent || 75;
+    compactField.value = String(percent);
+    compactValue.textContent = `${percent} %`;
 }
 
 // Modellliste füllen
