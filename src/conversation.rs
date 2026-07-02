@@ -11,10 +11,18 @@ use std::path::{Path, PathBuf};
 
 use crate::api::types::WireMessage;
 
-/// Ab dieser geschätzten Token-Menge wird verdichtet (erst bei echtem Kontext-Druck,
-/// nicht künstlich früh). Mangels echtem Tokenizer über Zeichen ÷ 4 geschätzt.
+/// Fallback-Schwelle, wenn die echte Kontextgröße des Servers nicht abfragbar ist
+/// (z.B. OpenRouter). Mangels echtem Tokenizer über Zeichen ÷ 4 geschätzt.
 pub const COMPACT_THRESHOLD_TOKENS: usize = 120_000;
 const CHARS_PER_TOKEN: usize = 4;
+
+/// Verdichtungsschwelle aus der echten Kontextgröße des Servers: 60 % von n_ctx.
+/// Der Rest des Fensters bleibt frei für System-Prompt, Tool-Definitionen und die
+/// Tool-Ergebnisse des laufenden Tasks. Untergrenze 4.000 Tokens, damit winzige
+/// Kontexte nicht in eine Dauer-Verdichtungsschleife laufen.
+pub fn threshold_for_context(n_ctx_tokens: usize) -> usize {
+    (n_ctx_tokens * 6 / 10).max(4_000)
+}
 
 /// Der Speicherpfad für eine gegebene Workspace: `<workspace>/sessions/current.json`.
 /// Jedes Verzeichnis hat damit automatisch seine eigene History — wie in Sancho.
@@ -31,11 +39,24 @@ pub struct Conversation {
     /// Pfad der Datei — wird nicht serialisiert, nur zur Laufzeit genutzt.
     #[serde(skip)]
     path: PathBuf,
+    /// Verdichtungsschwelle in Tokens — zur Laufzeit aus der echten Kontextgröße des
+    /// Servers gesetzt (siehe `threshold_for_context`), sonst der Fallback.
+    #[serde(skip, default = "default_threshold")]
+    compact_threshold_tokens: usize,
+}
+
+fn default_threshold() -> usize {
+    COMPACT_THRESHOLD_TOKENS
 }
 
 impl Default for Conversation {
     fn default() -> Self {
-        Self { summary: String::new(), turns: Vec::new(), path: PathBuf::new() }
+        Self {
+            summary: String::new(),
+            turns: Vec::new(),
+            path: PathBuf::new(),
+            compact_threshold_tokens: COMPACT_THRESHOLD_TOKENS,
+        }
     }
 }
 
@@ -94,9 +115,16 @@ impl Conversation {
         chars / CHARS_PER_TOKEN
     }
 
-    /// Muss verdichtet werden? Erst bei echtem Kontext-Druck (~120k Tokens).
+    /// Muss verdichtet werden? Erst bei echtem Kontext-Druck (Schwelle siehe
+    /// `set_compact_threshold` bzw. Fallback `COMPACT_THRESHOLD_TOKENS`).
     pub fn needs_compaction(&self) -> bool {
-        self.estimated_tokens() > COMPACT_THRESHOLD_TOKENS
+        self.estimated_tokens() > self.compact_threshold_tokens
+    }
+
+    /// Setzt die Verdichtungsschwelle (in Tokens) — z.B. aus der per /props
+    /// abgefragten Kontextgröße des lokalen llama.cpp-Servers.
+    pub fn set_compact_threshold(&mut self, tokens: usize) {
+        self.compact_threshold_tokens = tokens;
     }
 
     /// Entfernt die älteste Hälfte der Turns und gibt sie zurück (zum Falten in die
@@ -141,6 +169,31 @@ mod tests {
         // Ein Turn mit > 120k Tokens (≈ > 480k Zeichen) löst Verdichtung aus.
         c.push_user(&"x".repeat(CHARS_PER_TOKEN * COMPACT_THRESHOLD_TOKENS + 100));
         assert!(c.needs_compaction());
+    }
+
+    #[test]
+    fn threshold_is_sixty_percent_of_context() {
+        assert_eq!(threshold_for_context(225_280), 135_168);
+        assert_eq!(threshold_for_context(32_000), 19_200);
+        assert_eq!(threshold_for_context(8_000), 4_800);
+    }
+
+    #[test]
+    fn threshold_has_a_floor_for_tiny_contexts() {
+        assert_eq!(threshold_for_context(2_048), 4_000);
+        assert_eq!(threshold_for_context(0), 4_000);
+    }
+
+    #[test]
+    fn custom_threshold_changes_compaction_trigger() {
+        let mut c = Conversation::default();
+        c.set_compact_threshold(threshold_for_context(8_000)); // → 4.800 Tokens
+        // ~5.000 Tokens Verlauf: unter dem 120k-Fallback, über der Server-Schwelle.
+        c.push_user(&"x".repeat(CHARS_PER_TOKEN * 5_000));
+        assert!(c.needs_compaction(), "kleine Server-Kontexte müssen früher verdichten");
+
+        c.set_compact_threshold(COMPACT_THRESHOLD_TOKENS);
+        assert!(!c.needs_compaction(), "mit Fallback-Schwelle noch kein Druck");
     }
 
     #[test]
