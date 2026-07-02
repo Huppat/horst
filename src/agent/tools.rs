@@ -487,8 +487,28 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
 /// einzelner ausufernder Eintrag nicht den System-Prompt flutet.
 const AUTO_RECALL_ENTRY_MAX_CHARS: usize = 1000;
 
-pub fn system_prompt(memory_titles: &[String], recalled: &[crate::memory::MemoryEntry]) -> String {
+pub fn system_prompt(
+    memory_titles: &[String],
+    recalled: &[crate::memory::MemoryEntry],
+    action_notes: &[String],
+) -> String {
     let datum = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    // Tatsächlich ausgeführte Aktionen früherer Aufgaben — als Systemwissen, bewusst
+    // NICHT als Teil früherer Assistenten-Antworten (Nachahmungs-Gefahr, siehe
+    // Conversation::turns_for_model).
+    let actions_block = if action_notes.is_empty() {
+        String::new()
+    } else {
+        let mut block = String::from(
+            "In früheren Aufgaben tatsächlich ausgeführte Aktionen (zur Orientierung):\n",
+        );
+        for note in action_notes {
+            block.push_str(&format!("- {note}\n"));
+        }
+        block.push('\n');
+        block
+    };
 
     // Stichwort-Index des Langzeit-Gedächtnisses (nur Titel; Details per erinnere_dich).
     let memory_block = if memory_titles.is_empty() {
@@ -530,6 +550,7 @@ pub fn system_prompt(memory_titles: &[String], recalled: &[crate::memory::Memory
     \n\
     {memory_block}\
     {recalled_block}\
+    {actions_block}\
     Regeln:\n\
     - Sagt der Nutzer 'merke dir', 'präge dir ein', 'vergiss nie' o.ä.: rufe merke_dir auf. \
     Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
@@ -573,6 +594,7 @@ mod tests {
         let prompt = system_prompt(
             &["Drucker".to_string()],
             &[entry("Drucker", "HP LaserJet im Arbeitszimmer")],
+            &[],
         );
         assert!(prompt.contains("Relevante gemerkte Informationen"));
         assert!(prompt.contains("Drucker: HP LaserJet im Arbeitszimmer"));
@@ -580,14 +602,26 @@ mod tests {
 
     #[test]
     fn no_recall_block_without_entries() {
-        let prompt = system_prompt(&["Drucker".to_string()], &[]);
+        let prompt = system_prompt(&["Drucker".to_string()], &[], &[]);
         assert!(!prompt.contains("Relevante gemerkte Informationen"));
+    }
+
+    #[test]
+    fn action_notes_appear_without_copyable_marker() {
+        let prompt = system_prompt(
+            &[],
+            &[],
+            &["Befehle ausgeführt: cargo build".to_string()],
+        );
+        assert!(prompt.contains("tatsächlich ausgeführte Aktionen"));
+        assert!(prompt.contains("- Befehle ausgeführt: cargo build"));
+        assert!(!prompt.contains("[Aktionen dieses Tasks"));
     }
 
     #[test]
     fn oversized_entry_content_is_capped() {
         let long = "x".repeat(5000);
-        let prompt = system_prompt(&[], &[entry("Monster", &long)]);
+        let prompt = system_prompt(&[], &[entry("Monster", &long)], &[]);
         assert!(!prompt.contains(&long), "voller Inhalt darf nicht durchrutschen");
         assert!(prompt.contains(&"x".repeat(1000)), "gekappter Anfang bleibt erhalten");
     }

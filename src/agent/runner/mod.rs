@@ -264,9 +264,11 @@ impl Runner {
 
         // Verlauf + Gedächtnis-Index aus dem geteilten Zustand lesen. Der aktuelle
         // User-Turn wurde von ipc.rs bereits an die Conversation angehängt.
-        let (summary, turns) = {
+        let (summary, turns, action_notes) = {
             let c = conv.lock().unwrap();
-            (c.summary.clone(), c.recent_turns())
+            // Turns ohne Aktions-Protokolle (Nachahmungs-Gefahr); die Aktionen selbst
+            // gehen als Notizen in den System-Prompt.
+            (c.summary.clone(), c.turns_for_model(), c.recent_action_notes(5))
         };
 
         // Auto-Recall: zur aktuellen Nutzernachricht passende Gedächtnis-Einträge im
@@ -304,7 +306,7 @@ impl Runner {
             }
         }
 
-        let system = tools::system_prompt(&titles, &recalled);
+        let system = tools::system_prompt(&titles, &recalled, &action_notes);
         let history = ModelHistory::with_history(system, &summary, turns);
 
         Ok(Self {
