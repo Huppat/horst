@@ -219,9 +219,15 @@ pub struct Runner {
     current_plan: Option<plan::TaskPlan>,
 }
 
+/// Schwellen für den semantischen Gedächtnis-Abruf: Chat-Modell-Embeddings sind
+/// verrauscht, deshalb konservativ. Maximal 3 Zusatz-Treffer, Gesamt-Deckel 5.
+const SEMANTIC_RECALL_K: usize = 3;
+const SEMANTIC_MIN_SIMILARITY: f32 = 0.5;
+const RECALL_TOTAL_CAP: usize = 5;
+
 impl Runner {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub async fn new(
         task_id: String,
         config: AppConfig,
         workspace: &Path,
@@ -262,10 +268,32 @@ impl Runner {
             .find(|t| t.role == "user")
             .and_then(|t| t.content.clone())
             .unwrap_or_default();
-        let (titles, recalled) = {
+        let (titles, mut recalled) = {
             let m = memory.lock().unwrap();
             (m.titles(), m.recall_for_task(&current_user_text))
         };
+
+        // Semantischer Zusatz-Abruf über Embeddings (Mutex nie über await halten).
+        // Liefert der Server keine Embeddings (kein --embeddings-Flag, OpenRouter),
+        // bleibt es still beim Stichwort-Abruf.
+        if let Some(query_emb) =
+            crate::api::embeddings::embed(&config.api_base, &current_user_text).await
+        {
+            let semantic = memory.lock().unwrap().recall_semantic(
+                &query_emb,
+                SEMANTIC_RECALL_K,
+                SEMANTIC_MIN_SIMILARITY,
+            );
+            for entry in semantic {
+                if recalled.len() >= RECALL_TOTAL_CAP {
+                    break;
+                }
+                if !recalled.iter().any(|r| r.title == entry.title) {
+                    recalled.push(entry);
+                }
+            }
+        }
+
         let system = tools::system_prompt(&titles, &recalled);
         let history = ModelHistory::with_history(system, &summary, turns);
 
@@ -728,7 +756,7 @@ impl Runner {
             "dbus_call" => self.execute_dbus_call(args).await,
             "dbus_introspect" => self.execute_dbus_introspect(args),
             "setze_plan" => self.execute_setze_plan(args),
-            "merke_dir" => self.execute_merke_dir(args),
+            "merke_dir" => self.execute_merke_dir(args).await,
             "erinnere_dich" => self.execute_erinnere_dich(args),
             "frage_nutzer" => self.execute_frage_nutzer(args).await,
             other => format!("FEHLER: Unbekanntes Tool '{other}'"),
