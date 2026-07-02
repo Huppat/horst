@@ -543,6 +543,19 @@ body {
   40% { transform: translateY(-6px); opacity: 1; }
 }
 
+/* ── Token-Statuszeile: aktueller Task + Gesamtsumme der Sitzung ─────────── */
+#token-bar {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 11px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
 /* ── Eingabe ─────────────────────────────────────────────────────────────── */
 #input-area {
   display: flex;

@@ -151,6 +151,8 @@ impl LlmClient {
 
         // Streaming accumulation state
         let mut content_buf = String::new();
+        // Echte Token-Zählung des Servers (kommt im letzten Chunk).
+        let mut last_usage: Option<crate::api::types::UsageInfo> = None;
         // Nur Diagnose: wie viel Denk-Text kam, falls die Antwort sonst leer bleibt.
         let mut reasoning_chars: usize = 0;
         // tool_slots[index] = (id, name, accumulated_args)
@@ -214,6 +216,10 @@ impl LlmClient {
                     let Ok(sc) = serde_json::from_str::<StreamChunk>(json_str) else {
                         continue;
                     };
+
+                    if let Some(u) = sc.usage {
+                        last_usage = Some(u);
+                    }
 
                     for choice in sc.choices {
                         if let Some(fr) = choice.finish_reason {
@@ -304,6 +310,7 @@ impl LlmClient {
             content,
             tool_calls,
             finish_reason,
+            usage: last_usage,
         })
     }
 }

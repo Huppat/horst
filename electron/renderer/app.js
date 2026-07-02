@@ -240,6 +240,30 @@ function scrollToBottom() {
     messages.scrollTop = messages.scrollHeight;
 }
 
+// ── Token-Anzeige (Statuszeile) ──────────────────────────────────────────────
+// Task-Zähler tickt live pro Stream-Häppchen (Näherung: 1 Häppchen ≈ 1 Token, wie
+// Sanchos Zähler) und rastet nach jeder Modell-Runde auf die echte Server-Zählung
+// (usage-Nachricht) ein. Die Gesamtsumme akkumuliert nur echte Werte über die
+// Laufzeit des Fensters.
+const tokenTaskEl = document.getElementById('token-task');
+const tokenTotalEl = document.getElementById('token-total');
+let taskTokensApprox = 0;     // live hochgezählt (Näherung)
+let totalTokens = 0;          // Summe echter Werte über die Sitzung
+let lastTaskContribution = 0; // was der laufende Task schon zur Summe beitrug
+
+function formatTokens(n) {
+    return n.toLocaleString('de-DE');
+}
+function renderTokenBar() {
+    tokenTaskEl.textContent = `Task: ${formatTokens(taskTokensApprox)} Tokens`;
+    tokenTotalEl.textContent = `Gesamt: ${formatTokens(totalTokens)}`;
+}
+function resetTaskTokens() {
+    taskTokensApprox = 0;
+    lastTaskContribution = 0;
+    renderTokenBar();
+}
+
 // ── Backend-Nachrichten empfangen ────────────────────────────────────────────
 
 window.horst.onMessage((msg) => {
@@ -248,7 +272,18 @@ window.horst.onMessage((msg) => {
             removeTyping();
             if (!currentHorstBubble) currentHorstBubble = addHorstBubble();
             currentHorstBubble.textContent += msg.text;
+            taskTokensApprox += 1;
+            renderTokenBar();
             scrollToBottom();
+            break;
+
+        case 'usage':
+            // Echte Zählung der bisherigen Task-Runden: Task-Anzeige einrasten,
+            // Differenz zur letzten Meldung in die Gesamtsumme übernehmen.
+            taskTokensApprox = msg.task_tokens;
+            totalTokens += msg.task_tokens - lastTaskContribution;
+            lastTaskContribution = msg.task_tokens;
+            renderTokenBar();
             break;
 
         case 'tool_request':
@@ -381,6 +416,7 @@ function sendMessage() {
     showTyping();
     currentHorstBubble = null;
     currentTaskId = newId();
+    resetTaskTokens();
     window.horst.send({ type: 'chat', id: currentTaskId, text });
 }
 
