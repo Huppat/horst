@@ -82,9 +82,11 @@ impl LlmClient {
             },
             // Reasoning-Modelle (v.a. über OpenRouter, z.B. openrouter/free) streamen ihren
             // Text sonst ins Feld delta.reasoning statt delta.content — Horst sähe nur
-            // leere Antworten. Der einheitliche OpenRouter-Parameter schaltet Reasoning ab;
-            // llama.cpp ignoriert das unbekannte Feld (beides live verifiziert 2026-07-02).
-            "reasoning": { "enabled": false }
+            // leere Antworten. WICHTIG: "exclude", nicht "enabled: false" — manche Modelle
+            // antworten auf das Abschalten mit 400 "Reasoning is mandatory". exclude lässt
+            // sie denken, hält das Denken aber aus der Antwort raus. llama.cpp ignoriert
+            // das unbekannte Feld (alles live verifiziert 2026-07-02).
+            "reasoning": { "exclude": true }
         });
 
         // Temperatur nur senden, wenn gesetzt — sonst entscheidet der LLM-Server selbst.

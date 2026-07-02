@@ -305,7 +305,9 @@ window.horst.onMessage((msg) => {
             if (currentHorstBubble) {
                 if (msg.text) currentHorstBubble.textContent = msg.text;
             } else {
-                addHorstBubble(msg.text);
+                // Nie eine leere Sprechblase erzeugen — wenn das Backend ohne Text
+                // fertig meldet, ehrlich sagen statt stumm bleiben.
+                addHorstBubble(msg.text || '(Keine Antwort erhalten — bitte erneut versuchen.)');
             }
             currentHorstBubble = null;
             setSending(false);
