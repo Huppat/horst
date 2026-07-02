@@ -30,6 +30,21 @@ pub fn conversation_path(workspace: &Path) -> PathBuf {
     workspace.join("sessions").join("current.json")
 }
 
+/// Marker des Aktions-Protokolls, das `finish_task` an gespeicherte Antworten anhängt.
+pub const ACTION_BLOCK_MARKER: &str = "[Aktionen dieses Tasks";
+
+/// Trennt eine gespeicherte Antwort in (Antworttext, Aktions-Block). Der Block ist
+/// `None`, wenn keiner angehängt wurde.
+pub fn split_action_block(content: &str) -> (&str, Option<&str>) {
+    match content.find(ACTION_BLOCK_MARKER) {
+        Some(idx) => {
+            let (text, block) = content.split_at(idx);
+            (text.trim_end(), Some(block.trim_end()))
+        }
+        None => (content, None),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
     #[serde(default)]
@@ -87,20 +102,71 @@ impl Conversation {
         self.turns.push(WireMessage::text("assistant", text));
     }
 
-    /// Die jüngsten Turns für das Seeding der ModelHistory.
-    pub fn recent_turns(&self) -> Vec<WireMessage> {
-        self.turns.clone()
+    /// Die jüngsten Turns für das Seeding der ModelHistory — mit HERAUSGEFILTERTEN
+    /// Aktions-Protokollen. Die Blöcke bleiben in der Datei erhalten, aber das Modell
+    /// bekommt sie nicht als Teil seiner eigenen früheren Antworten vorgesetzt: live
+    /// beobachtet (2026-07-02) hat ein Modell das Format sonst nachgeahmt und
+    /// Ausführungen nur noch vorgetäuscht. Die Information wandert stattdessen in den
+    /// System-Prompt (siehe `recent_action_notes`).
+    pub fn turns_for_model(&self) -> Vec<WireMessage> {
+        self.turns
+            .iter()
+            .map(|t| {
+                if t.role == "assistant" {
+                    if let Some(c) = t.content.as_deref() {
+                        let (text, block) = split_action_block(c);
+                        if block.is_some() {
+                            let mut cleaned = t.clone();
+                            cleaned.content = Some(if text.is_empty() {
+                                "(ohne Textantwort beendet)".to_string()
+                            } else {
+                                text.to_string()
+                            });
+                            return cleaned;
+                        }
+                    }
+                }
+                t.clone()
+            })
+            .collect()
     }
 
-    /// Der Text der zuletzt gespeicherten Assistenten-Antwort (die vorige Antwort).
-    /// Der aktuelle User-Turn wurde von ipc.rs bereits angehängt, liegt also danach.
-    /// Wird genutzt, um eine Ankündigungs-Schleife über Task-Grenzen zu erkennen.
+    /// Die jüngsten Aktions-Protokolle (älteste zuerst, höchstens `max`) — ohne den
+    /// kopierbaren Marker, aufbereitet für den System-Prompt.
+    pub fn recent_action_notes(&self, max: usize) -> Vec<String> {
+        let mut notes: Vec<String> = self
+            .turns
+            .iter()
+            .rev()
+            .filter(|t| t.role == "assistant")
+            .filter_map(|t| t.content.as_deref())
+            .filter_map(|c| split_action_block(c).1)
+            .take(max)
+            .map(|block| {
+                // "[Aktionen dieses Tasks — <Inhalt>]" → "<Inhalt>"
+                block
+                    .trim_start_matches(ACTION_BLOCK_MARKER)
+                    .trim_start_matches([' ', '—', '-'])
+                    .trim_end_matches(']')
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        notes.reverse();
+        notes
+    }
+
+    /// Der Text der zuletzt gespeicherten Assistenten-Antwort (die vorige Antwort),
+    /// OHNE angehängtes Aktions-Protokoll — verglichen wird gegen frische Modell-
+    /// Antworten, die den Block nie enthalten. Der aktuelle User-Turn wurde von
+    /// ipc.rs bereits angehängt, liegt also danach.
     pub fn last_assistant_text(&self) -> Option<String> {
         self.turns
             .iter()
             .rev()
             .find(|t| t.role == "assistant")
-            .and_then(|t| t.content.clone())
+            .and_then(|t| t.content.as_deref())
+            .map(|c| split_action_block(c).0.to_string())
     }
 
     /// Grobe Token-Schätzung über die Zeichenzahl von Zusammenfassung + Turns.
@@ -210,6 +276,47 @@ mod tests {
         let mut c = Conversation::default();
         c.push_user("nur eine frage");
         assert_eq!(c.last_assistant_text(), None);
+    }
+
+    #[test]
+    fn turns_for_model_strips_action_blocks() {
+        let mut c = Conversation::default();
+        c.push_user("starte den server");
+        c.push_assistant("Erledigt!\n\n[Aktionen dieses Tasks — Befehle ausgeführt: ./server &]");
+        let turns = c.turns_for_model();
+        assert_eq!(turns[1].content.as_deref(), Some("Erledigt!"));
+        // Original in der Datei bleibt unverändert.
+        assert!(c.turns[1].content.as_deref().unwrap().contains("[Aktionen dieses Tasks"));
+    }
+
+    #[test]
+    fn turns_for_model_replaces_block_only_content() {
+        let mut c = Conversation::default();
+        c.push_assistant("[Aktionen dieses Tasks — Befehle ausgeführt: ls]");
+        let turns = c.turns_for_model();
+        assert_eq!(turns[0].content.as_deref(), Some("(ohne Textantwort beendet)"));
+    }
+
+    #[test]
+    fn recent_action_notes_collects_latest_without_marker() {
+        let mut c = Conversation::default();
+        for i in 0..7 {
+            c.push_assistant(&format!(
+                "Antwort {i}\n\n[Aktionen dieses Tasks — Befehle ausgeführt: cmd{i}]"
+            ));
+        }
+        let notes = c.recent_action_notes(5);
+        assert_eq!(notes.len(), 5);
+        assert_eq!(notes[0], "Befehle ausgeführt: cmd2", "älteste der letzten 5 zuerst");
+        assert_eq!(notes[4], "Befehle ausgeführt: cmd6");
+        assert!(notes.iter().all(|n| !n.contains("[Aktionen")));
+    }
+
+    #[test]
+    fn last_assistant_text_strips_action_block() {
+        let mut c = Conversation::default();
+        c.push_assistant("Fertig.\n\n[Aktionen dieses Tasks — Befehle ausgeführt: make]");
+        assert_eq!(c.last_assistant_text().as_deref(), Some("Fertig."));
     }
 
     #[test]
