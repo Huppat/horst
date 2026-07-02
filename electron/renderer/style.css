@@ -543,6 +543,33 @@ body {
   40% { transform: translateY(-6px); opacity: 1; }
 }
 
+/* ── Skills-Untermenü im Einstellungs-Panel ──────────────────────────────── */
+#skills-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  user-select: none;
+}
+#skills-list details {
+  margin: 6px 0 0 12px;
+}
+#skills-list summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+}
+#skills-list pre {
+  margin: 4px 0 8px 0;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
 /* ── Token-Statuszeile: aktueller Task + Gesamtsumme der Sitzung ─────────── */
 #token-bar {
   display: flex;
