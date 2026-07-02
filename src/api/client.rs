@@ -79,7 +79,12 @@ impl LlmClient {
             "stream_options": { "include_usage": true },
             "chat_template_kwargs": {
                 "enable_thinking": false
-            }
+            },
+            // Reasoning-Modelle (v.a. über OpenRouter, z.B. openrouter/free) streamen ihren
+            // Text sonst ins Feld delta.reasoning statt delta.content — Horst sähe nur
+            // leere Antworten. Der einheitliche OpenRouter-Parameter schaltet Reasoning ab;
+            // llama.cpp ignoriert das unbekannte Feld (beides live verifiziert 2026-07-02).
+            "reasoning": { "enabled": false }
         });
 
         // Temperatur nur senden, wenn gesetzt — sonst entscheidet der LLM-Server selbst.
@@ -133,6 +138,8 @@ impl LlmClient {
 
         // Streaming accumulation state
         let mut content_buf = String::new();
+        // Nur Diagnose: wie viel Denk-Text kam, falls die Antwort sonst leer bleibt.
+        let mut reasoning_chars: usize = 0;
         // tool_slots[index] = (id, name, accumulated_args)
         let mut tool_slots: Vec<(String, String, String)> = Vec::new();
         let mut finish_reason: Option<String> = None;
@@ -207,6 +214,9 @@ impl LlmClient {
                             }
                             content_buf.push_str(&text);
                         }
+                        if let Some(r) = choice.delta.reasoning {
+                            reasoning_chars += r.chars().count();
+                        }
                         if let Some(tc_deltas) = choice.delta.tool_calls {
                             for tc in tc_deltas {
                                 while tool_slots.len() <= tc.index {
@@ -260,6 +270,16 @@ impl LlmClient {
                 }
             })
             .collect();
+
+        // Diagnose-Netz: Antwort leer, aber das Modell hat gedacht → das Modell hat seinen
+        // Text ins Reasoning-Feld gesteckt (sollte durch "reasoning: enabled=false" im
+        // Request nicht mehr passieren — falls doch, hier sichtbar machen).
+        if content_buf.is_empty() && tool_calls.is_empty() && reasoning_chars > 0 {
+            tracing::warn!(
+                "Modellantwort ohne Text/Tool-Calls, aber mit {reasoning_chars} Zeichen \
+                Reasoning — Modell ignoriert die Reasoning-Abschaltung"
+            );
+        }
 
         let content = if content_buf.is_empty() {
             None
