@@ -132,6 +132,48 @@ const VERIFY_NUDGE: &str = "Du hast Code geschrieben, aber nichts davon ausgefü
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
     nicht weiter. Versuch es bitte nochmal oder sag mir, wie ich weitermachen soll.";
 
+/// Obergrenzen für die Aktions-Zusammenfassung am Task-Ende.
+const ACTION_SUMMARY_MAX_ITEMS: usize = 6;
+const ACTION_COMMAND_MAX_CHARS: usize = 100;
+
+/// Baut die kompakte Aktions-Zusammenfassung, die ans Task-Ende in die persistente
+/// Conversation geschrieben wird (NICHT an die UI). Damit weiß der nächste Task, welche
+/// Dateien angefasst und welche Befehle ausgeführt wurden — der finale Antworttext
+/// allein verliert diese Information. `None`, wenn nichts protokolliert wurde.
+fn action_summary(files: &[String], commands: &[String]) -> Option<String> {
+    if files.is_empty() && commands.is_empty() {
+        return None;
+    }
+
+    fn list(items: &[String], max_item_chars: usize) -> String {
+        let shown: Vec<String> = items
+            .iter()
+            .take(ACTION_SUMMARY_MAX_ITEMS)
+            .map(|s| {
+                let mut s: String = s.chars().take(max_item_chars).collect();
+                if s.chars().count() == max_item_chars {
+                    s.push('…');
+                }
+                s
+            })
+            .collect();
+        let mut out = shown.join(", ");
+        if items.len() > ACTION_SUMMARY_MAX_ITEMS {
+            out.push_str(&format!(" (+{} weitere)", items.len() - ACTION_SUMMARY_MAX_ITEMS));
+        }
+        out
+    }
+
+    let mut parts = Vec::new();
+    if !files.is_empty() {
+        parts.push(format!("Dateien geschrieben/geändert: {}", list(files, 120)));
+    }
+    if !commands.is_empty() {
+        parts.push(format!("Befehle ausgeführt: {}", list(commands, ACTION_COMMAND_MAX_CHARS)));
+    }
+    Some(format!("[Aktionen dieses Tasks — {}]", parts.join("; ")))
+}
+
 /// Normalisiert Text für den Wiederholungs-Vergleich: klein, Whitespace zusammengefasst.
 fn normalize_for_compare(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
@@ -402,6 +444,10 @@ impl Runner {
         let mut shell_ran = false;
         let mut verify_nudged = false;
 
+        // Aktions-Protokoll für die Conversation: was wurde angefasst, was lief.
+        let mut files_touched: Vec<String> = Vec::new();
+        let mut commands_run: Vec<String> = Vec::new();
+
         loop {
             let response = self.chat_with_recovery(&tools).await?;
 
@@ -460,8 +506,14 @@ impl Runner {
                     text.clone()
                 };
                 // Immer den Originaltext in die Conversation (nie STUCK_MESSAGE), damit der
-                // Cross-Task-Detektor beim nächsten Task korrekt vergleichen kann.
-                self.finish_task(final_text, &text).await?;
+                // Cross-Task-Detektor beim nächsten Task korrekt vergleichen kann — plus
+                // das Aktions-Protokoll, damit der nächste Task weiß, was getan wurde.
+                let conv_text = match action_summary(&files_touched, &commands_run) {
+                    Some(a) if text.trim().is_empty() => a,
+                    Some(a) => format!("{text}\n\n{a}"),
+                    None => text.clone(),
+                };
+                self.finish_task(final_text, &conv_text).await?;
                 return Ok(());
             }
 
@@ -481,13 +533,27 @@ impl Runner {
                 };
                 let ok = !result_content.starts_with("FEHLER:");
 
-                // Buchführung für den Verifikations-Nudge: Code geschrieben? Etwas ausgeführt?
+                // Buchführung für Verifikations-Nudge und Aktions-Protokoll.
                 match tool_call.function.name.as_str() {
-                    "run_shell" => shell_ran = true,
+                    "run_shell" => {
+                        shell_ran = true;
+                        if ok {
+                            if let Some(c) = tool_call.function.arguments["command"].as_str() {
+                                let c = c.trim().to_string();
+                                if !c.is_empty() && !commands_run.contains(&c) {
+                                    commands_run.push(c);
+                                }
+                            }
+                        }
+                    }
                     "write_file" | "edit_file" if ok => {
                         if let Some(p) = tool_call.function.arguments["path"].as_str() {
                             if syntax_check::is_runnable_code_file(p) {
                                 code_written = true;
+                            }
+                            let p = p.trim().to_string();
+                            if !p.is_empty() && !files_touched.contains(&p) {
+                                files_touched.push(p);
                             }
                         }
                     }
@@ -563,7 +629,13 @@ impl Runner {
                         bei mir immer wieder, auch nach mehrfachem Hinweis. Sag mir, wie ich \
                         weitermachen soll, oder versuch es in kleineren Schritten."
                     );
-                    self.finish_task(message.clone(), &message).await?;
+                    // Auch beim Abbruch das Aktions-Protokoll sichern — gerade dann ist
+                    // wichtig, was bis dahin schon passiert ist.
+                    let conv_text = match action_summary(&files_touched, &commands_run) {
+                        Some(a) => format!("{message}\n\n{a}"),
+                        None => message.clone(),
+                    };
+                    self.finish_task(message.clone(), &conv_text).await?;
                     return Ok(());
                 }
             }
@@ -687,7 +759,45 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_near_repeat, is_repeated_tool_failure, is_repeating_loop};
+    use super::{action_summary, is_near_repeat, is_repeated_tool_failure, is_repeating_loop};
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn action_summary_none_without_actions() {
+        assert_eq!(action_summary(&[], &[]), None);
+    }
+
+    #[test]
+    fn action_summary_lists_files_and_commands() {
+        let s = action_summary(
+            &strings(&["spiel.py", "assets/level1.json"]),
+            &strings(&["python3 spiel.py"]),
+        )
+        .unwrap();
+        assert!(s.contains("spiel.py"));
+        assert!(s.contains("assets/level1.json"));
+        assert!(s.contains("python3 spiel.py"));
+        assert!(s.starts_with("[Aktionen dieses Tasks"));
+    }
+
+    #[test]
+    fn action_summary_caps_long_lists() {
+        let files: Vec<String> = (0..10).map(|i| format!("datei{i}.py")).collect();
+        let s = action_summary(&files, &[]).unwrap();
+        assert!(s.contains("(+4 weitere)"));
+        assert!(!s.contains("datei9.py"), "über der Obergrenze wird nicht mehr aufgezählt");
+    }
+
+    #[test]
+    fn action_summary_truncates_long_commands() {
+        let long_cmd = format!("bash -c '{}'", "x".repeat(300));
+        let s = action_summary(&[], &[long_cmd]).unwrap();
+        assert!(s.contains('…'));
+        assert!(s.chars().count() < 250);
+    }
 
     #[test]
     fn near_repeat_detects_identical_announcement() {
