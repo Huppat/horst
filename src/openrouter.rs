@@ -36,6 +36,10 @@ pub struct HorstConfig {
     #[serde(default)]
     pub temperature: Option<f32>,
 
+    /// Ab wie viel Prozent des Server-Kontextfensters der Verlauf verdichtet wird.
+    #[serde(default = "default_compact_percent")]
+    pub compact_percent: u8,
+
     // ── Alte Feldnamen (vor der Trennung von lokal/OpenRouter) — nur zum Einlesen
     // bestehender config.json-Dateien, werden beim Speichern nicht mehr geschrieben. ──
     #[serde(rename = "api_key", default, skip_serializing)]
@@ -48,6 +52,7 @@ pub struct HorstConfig {
 
 fn default_mode() -> String { "local".to_string() }
 fn default_api_base() -> String { "http://127.0.0.1:8080".to_string() }
+fn default_compact_percent() -> u8 { 75 }
 
 impl Default for HorstConfig {
     fn default() -> Self {
@@ -58,6 +63,7 @@ impl Default for HorstConfig {
             openrouter_api_key: String::new(),
             openrouter_model: String::new(),
             temperature: None,
+            compact_percent: default_compact_percent(),
             legacy_api_key: String::new(),
             legacy_model: String::new(),
             legacy_api_base: String::new(),

@@ -16,12 +16,14 @@ use crate::api::types::WireMessage;
 pub const COMPACT_THRESHOLD_TOKENS: usize = 120_000;
 const CHARS_PER_TOKEN: usize = 4;
 
-/// Verdichtungsschwelle aus der echten Kontextgröße des Servers: 60 % von n_ctx.
-/// Der Rest des Fensters bleibt frei für System-Prompt, Tool-Definitionen und die
-/// Tool-Ergebnisse des laufenden Tasks. Untergrenze 4.000 Tokens, damit winzige
-/// Kontexte nicht in eine Dauer-Verdichtungsschleife laufen.
-pub fn threshold_for_context(n_ctx_tokens: usize) -> usize {
-    (n_ctx_tokens * 6 / 10).max(4_000)
+/// Verdichtungsschwelle aus der echten Kontextgröße des Servers: `percent` % von n_ctx
+/// (Nutzer-Einstellung, Standard 75). Der Rest des Fensters bleibt frei für
+/// System-Prompt, Tool-Definitionen und die Tool-Ergebnisse des laufenden Tasks.
+/// Prozent wird auf 30–95 geklemmt; Untergrenze 4.000 Tokens, damit winzige Kontexte
+/// nicht in eine Dauer-Verdichtungsschleife laufen.
+pub fn threshold_for_context(n_ctx_tokens: usize, percent: u8) -> usize {
+    let percent = percent.clamp(30, 95) as usize;
+    (n_ctx_tokens * percent / 100).max(4_000)
 }
 
 /// Der Speicherpfad für eine gegebene Workspace: `<workspace>/sessions/current.json`.
@@ -238,22 +240,28 @@ mod tests {
     }
 
     #[test]
-    fn threshold_is_sixty_percent_of_context() {
-        assert_eq!(threshold_for_context(225_280), 135_168);
-        assert_eq!(threshold_for_context(32_000), 19_200);
-        assert_eq!(threshold_for_context(8_000), 4_800);
+    fn threshold_follows_configured_percent() {
+        assert_eq!(threshold_for_context(225_280, 75), 168_960);
+        assert_eq!(threshold_for_context(225_280, 80), 180_224);
+        assert_eq!(threshold_for_context(32_000, 60), 19_200);
+    }
+
+    #[test]
+    fn threshold_clamps_unreasonable_percent() {
+        assert_eq!(threshold_for_context(100_000, 5), 30_000, "unter 30 % → 30 %");
+        assert_eq!(threshold_for_context(100_000, 99), 95_000, "über 95 % → 95 %");
     }
 
     #[test]
     fn threshold_has_a_floor_for_tiny_contexts() {
-        assert_eq!(threshold_for_context(2_048), 4_000);
-        assert_eq!(threshold_for_context(0), 4_000);
+        assert_eq!(threshold_for_context(2_048, 75), 4_000);
+        assert_eq!(threshold_for_context(0, 75), 4_000);
     }
 
     #[test]
     fn custom_threshold_changes_compaction_trigger() {
         let mut c = Conversation::default();
-        c.set_compact_threshold(threshold_for_context(8_000)); // → 4.800 Tokens
+        c.set_compact_threshold(threshold_for_context(8_000, 60)); // → 4.800 Tokens
         // ~5.000 Tokens Verlauf: unter dem 120k-Fallback, über der Server-Schwelle.
         c.push_user(&"x".repeat(CHARS_PER_TOKEN * 5_000));
         assert!(c.needs_compaction(), "kleine Server-Kontexte müssen früher verdichten");

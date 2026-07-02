@@ -70,6 +70,15 @@
       </div>
 
       <div class="settings-group">
+        <label for="field-compact">Verlauf verdichten ab</label>
+        <div class="temp-row">
+          <input type="range" id="field-compact" min="30" max="95" step="5" />
+          <span id="compact-value">75 %</span>
+        </div>
+        <div class="status-text">Ab so viel Prozent des Kontextfensters wird der Gesprächsverlauf zusammengefasst. Höher = mehr Verlauf bleibt erhalten, aber weniger Luft für laufende Aufgaben.</div>
+      </div>
+
+      <div class="settings-group">
         <label>Gesprächsverlauf</label>
         <button id="btn-clear-history" class="secondary-btn danger-btn">Verlauf löschen</button>
         <div class="status-text">Löscht den gespeicherten Gesprächsverlauf unwiderruflich. Der laufende Task ist davon nicht betroffen.</div>
