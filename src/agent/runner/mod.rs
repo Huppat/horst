@@ -492,20 +492,17 @@ impl Runner {
         let mut files_touched: Vec<String> = Vec::new();
         let mut commands_run: Vec<String> = Vec::new();
 
-        // In diesem Task produzierte Tokens (completion_tokens laut Server) — geht nach
-        // jeder Modell-Runde an die UI. Der Verdichtungs-Aufruf (summarize) zählt
-        // bewusst nicht mit: kein Task-Bezug, selten.
-        let mut task_tokens: u64 = 0;
+        // Hinweis: Der Verdichtungs-Aufruf (summarize) meldet bewusst keine Usage —
+        // kein Task-Bezug, selten.
 
         loop {
             let response = self.chat_with_recovery(&tools).await?;
 
-            // Echte Token-Zählung der Runde an die UI melden (akkumuliert pro Task).
+            // Echte Token-Zählung der soeben beendeten Runde an die UI melden.
             if let Some(usage) = &response.usage {
-                task_tokens += usage.completion_tokens;
                 let _ = self.tx.send(BackendMsg::Usage {
                     id: self.task_id.clone(),
-                    task_tokens,
+                    round_tokens: usage.completion_tokens,
                 }).await;
             }
 
