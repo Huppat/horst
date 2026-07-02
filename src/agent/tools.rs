@@ -438,6 +438,26 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
+                name: "lies_anleitung".to_string(),
+                description: "Lädt eine Anleitung für besondere Aufgaben in den Kontext. \
+                    Die verfügbaren Namen stehen im Systemkontext. Nutze dies, BEVOR du \
+                    eine solche Aufgabe beginnst, und folge dann der Anleitung."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Name der Anleitung, z.B. 'planen'"
+                        }
+                    },
+                    "required": ["name"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
                 name: "merke_dir".to_string(),
                 description: "Speichert eine Information dauerhaft im Langzeit-Gedächtnis. \
                     Nutze dies, wenn der Nutzer sagt 'merke dir', 'merke dir für die Zukunft', \
@@ -491,8 +511,27 @@ pub fn system_prompt(
     memory_titles: &[String],
     recalled: &[crate::memory::MemoryEntry],
     action_notes: &[String],
+    skill_names: &[String],
 ) -> String {
     let datum = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    // Skill-Index: nur die Namen dauerhaft im Kontext, Volltext per lies_anleitung.
+    let skills_block = if skill_names.is_empty() {
+        String::new()
+    } else {
+        let mut block = format!(
+            "Verfügbare Anleitungen (Volltext bei Bedarf mit lies_anleitung laden): {}.\n",
+            skill_names.join(", ")
+        );
+        if skill_names.iter().any(|n| n == "planen") {
+            block.push_str(
+                "Bei großen Aufgaben (mehrere Dateien oder viele Schritte): lade ZUERST \
+                die Anleitung 'planen' und folge ihr.\n",
+            );
+        }
+        block.push('\n');
+        block
+    };
 
     // Tatsächlich ausgeführte Aktionen früherer Aufgaben — als Systemwissen, bewusst
     // NICHT als Teil früherer Assistenten-Antworten (Nachahmungs-Gefahr, siehe
@@ -551,6 +590,7 @@ pub fn system_prompt(
     {memory_block}\
     {recalled_block}\
     {actions_block}\
+    {skills_block}\
     Regeln:\n\
     - Sagt der Nutzer 'merke dir', 'präge dir ein', 'vergiss nie' o.ä.: rufe merke_dir auf. \
     Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
@@ -595,6 +635,7 @@ mod tests {
             &["Drucker".to_string()],
             &[entry("Drucker", "HP LaserJet im Arbeitszimmer")],
             &[],
+            &[],
         );
         assert!(prompt.contains("Relevante gemerkte Informationen"));
         assert!(prompt.contains("Drucker: HP LaserJet im Arbeitszimmer"));
@@ -602,8 +643,22 @@ mod tests {
 
     #[test]
     fn no_recall_block_without_entries() {
-        let prompt = system_prompt(&["Drucker".to_string()], &[], &[]);
+        let prompt = system_prompt(&["Drucker".to_string()], &[], &[], &[]);
         assert!(!prompt.contains("Relevante gemerkte Informationen"));
+    }
+
+    #[test]
+    fn skill_index_lists_names_and_plan_rule() {
+        let prompt = system_prompt(&[], &[], &[], &["planen".to_string(), "debuggen".to_string()]);
+        assert!(prompt.contains("Verfügbare Anleitungen"));
+        assert!(prompt.contains("planen, debuggen"));
+        assert!(prompt.contains("lade ZUERST"), "Plan-Regel muss erscheinen, wenn 'planen' existiert");
+
+        let prompt = system_prompt(&[], &[], &[], &["debuggen".to_string()]);
+        assert!(!prompt.contains("lade ZUERST"), "ohne 'planen' keine Plan-Regel");
+
+        let prompt = system_prompt(&[], &[], &[], &[]);
+        assert!(!prompt.contains("Verfügbare Anleitungen"));
     }
 
     #[test]
@@ -612,6 +667,7 @@ mod tests {
             &[],
             &[],
             &["Befehle ausgeführt: cargo build".to_string()],
+            &[],
         );
         assert!(prompt.contains("tatsächlich ausgeführte Aktionen"));
         assert!(prompt.contains("- Befehle ausgeführt: cargo build"));
@@ -621,7 +677,7 @@ mod tests {
     #[test]
     fn oversized_entry_content_is_capped() {
         let long = "x".repeat(5000);
-        let prompt = system_prompt(&[], &[entry("Monster", &long)], &[]);
+        let prompt = system_prompt(&[], &[entry("Monster", &long)], &[], &[]);
         assert!(!prompt.contains(&long), "voller Inhalt darf nicht durchrutschen");
         assert!(prompt.contains(&"x".repeat(1000)), "gekappter Anfang bleibt erhalten");
     }

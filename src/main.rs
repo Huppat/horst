@@ -10,6 +10,7 @@ mod net;
 mod openrouter;
 mod safety;
 mod shell;
+mod skills;
 mod web;
 
 use anyhow::Result;
@@ -30,6 +31,9 @@ async fn main() -> Result<()> {
         .init();
 
     info!("Horst Backend startet");
+
+    // Skill-Ordner mit Standard-Anleitungen anlegen (überschreibt nie Vorhandenes).
+    skills::ensure_default_skills();
 
     // Persistente Konfiguration laden (aus ~/.config/horst/config.json)
     let horst_cfg = HorstConfig::load();

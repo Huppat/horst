@@ -31,6 +31,21 @@ impl Runner {
         }
     }
 
+    /// Lädt eine Anleitung (Skill) aus ~/.local/share/horst/skills/ in den Kontext.
+    pub(super) fn execute_lies_anleitung(&self, args: &Value) -> String {
+        // Pflichtfeld "name" ist bereits durch den Validierungs-Funnel geprüft.
+        let name = args["name"].as_str().unwrap_or("").trim();
+        match crate::skills::read_skill(name) {
+            Some(content) => format!(
+                "Anleitung '{name}' — folge ihr jetzt Schritt für Schritt:\n\n{content}"
+            ),
+            None => {
+                let available = crate::skills::list_skills().join(", ");
+                format!("FEHLER: Anleitung '{name}' nicht gefunden. Verfügbar: {available}")
+            }
+        }
+    }
+
     /// Holt gemerkte Informationen aus dem Langzeit-Gedächtnis.
     pub(super) fn execute_erinnere_dich(&self, args: &Value) -> String {
         // Pflichtfeld "thema" ist bereits durch den Validierungs-Funnel geprüft.

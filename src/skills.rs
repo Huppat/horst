@@ -1,0 +1,101 @@
+//! Mini-Skill-System: Anleitungen, die NUR BEI BEDARF in den Kontext geladen werden.
+//!
+//! Markdown-Dateien in ~/.local/share/horst/skills/ — im System-Prompt steht dauerhaft
+//! nur die Namensliste (eine Zeile), den Volltext holt das Modell über das Werkzeug
+//! `lies_anleitung`. Der Nutzer kann die Dateien frei editieren und eigene dazulegen;
+//! Horst legt nur fehlende Standard-Anleitungen an und überschreibt nie.
+
+use std::path::PathBuf;
+use tracing::info;
+
+/// Zeichen-Obergrenze pro Anleitung (schützt den Kontext vor versehentlichen Monstern).
+const SKILL_MAX_CHARS: usize = 8_000;
+
+fn skills_dir() -> PathBuf {
+    crate::config::data_dir().join("skills")
+}
+
+/// Die mitgelieferte Plan-Anleitung — die abgespeckte Essenz eines
+/// "Implementierungsplan schreiben"-Workflows, zugeschnitten auf Horsts Werkzeuge.
+const DEFAULT_PLANEN: &str = "\
+# Anleitung: Große Aufgaben planen
+
+Bei Aufgaben mit mehreren Dateien oder vielen Schritten:
+
+1. Schreibe ZUERST eine Datei `plan.md` in den Projektordner mit:
+   - **Ziel:** Ein Satz — was soll am Ende funktionieren?
+   - **Schritte:** 2–8 nummerierte Schritte. Pro Schritt: welche Datei(en) angelegt
+     oder geändert werden und mit welchem Befehl du prüfst, dass der Schritt
+     funktioniert (ausführen, kompilieren, Testlauf).
+2. Übernimm die Schritte mit setze_plan (gleiche Reihenfolge).
+3. Arbeite Schritt für Schritt: erst die Dateien, dann SOFORT den Prüf-Befehl aus
+   dem Plan ausführen. Fehler beheben, bevor du weitergehst.
+4. Nach jedem erledigten Schritt: in plan.md ein \u{2714} vor den Schritt setzen
+   (edit_file) und setze_plan mit dem nächsten aktueller_schritt aufrufen.
+5. Am Ende: alle Prüf-Befehle noch einmal laufen lassen und dem Nutzer kurz melden,
+   was entstanden ist.
+
+Regeln:
+- Kein Schritt ohne Prüf-Befehl.
+- Wirkt ein Schritt zu groß, teile ihn in kleinere.
+- plan.md ist die Wahrheit — bei Abweichungen zuerst plan.md anpassen.
+";
+
+/// Legt den Skill-Ordner und fehlende Standard-Anleitungen an. Vorhandene Dateien
+/// werden NIE überschrieben — Nutzer-Änderungen bleiben erhalten.
+pub fn ensure_default_skills() {
+    let dir = skills_dir();
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        info!("Skill-Ordner konnte nicht angelegt werden: {e}");
+        return;
+    }
+    let planen = dir.join("planen.md");
+    if !planen.exists() {
+        if std::fs::write(&planen, DEFAULT_PLANEN).is_ok() {
+            info!("Standard-Anleitung angelegt: {}", planen.display());
+        }
+    }
+}
+
+/// Namen aller verfügbaren Anleitungen (Dateistämme der .md-Dateien, sortiert).
+pub fn list_skills() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(skills_dir())
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+                .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Liest eine Anleitung. Der Name wird streng geprüft (kein Pfad-Ausbruch möglich).
+pub fn read_skill(name: &str) -> Option<String> {
+    let name = name.trim().trim_end_matches(".md");
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let content = std::fs::read_to_string(skills_dir().join(format!("{name}.md"))).ok()?;
+    Some(content.chars().take(SKILL_MAX_CHARS).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_skill;
+
+    #[test]
+    fn rejects_path_traversal_names() {
+        assert!(read_skill("../memory").is_none());
+        assert!(read_skill("a/b").is_none());
+        assert!(read_skill("").is_none());
+        assert!(read_skill("..").is_none());
+    }
+}
