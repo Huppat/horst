@@ -199,8 +199,21 @@ impl Runner {
             let c = conv.lock().unwrap();
             (c.summary.clone(), c.recent_turns())
         };
-        let titles = memory.lock().unwrap().titles();
-        let system = tools::system_prompt(&titles);
+
+        // Auto-Recall: zur aktuellen Nutzernachricht passende Gedächtnis-Einträge im
+        // Volltext in den System-Prompt injizieren — das Modell muss nicht selbst an
+        // erinnere_dich denken (kleine Modelle tun das praktisch nie).
+        let current_user_text = turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "user")
+            .and_then(|t| t.content.clone())
+            .unwrap_or_default();
+        let (titles, recalled) = {
+            let m = memory.lock().unwrap();
+            (m.titles(), m.recall_for_task(&current_user_text))
+        };
+        let system = tools::system_prompt(&titles, &recalled);
         let history = ModelHistory::with_history(system, &summary, turns);
 
         Ok(Self {

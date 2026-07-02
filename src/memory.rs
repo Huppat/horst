@@ -69,6 +69,44 @@ impl Memory {
             .collect()
     }
 
+    /// Automatischer Abruf für den Task-Start: findet Einträge, die zur aktuellen
+    /// Nutzernachricht passen, ohne dass das Modell aktiv nachfragen muss.
+    ///
+    /// Bewusst konservativer als `recall` (das für das explizite Werkzeug
+    /// `erinnere_dich` mit kurzen Suchbegriffen gedacht ist): eine ganze
+    /// Nutzernachricht enthält viele Füllwörter, deshalb werden Stoppwörter und
+    /// Kurzwörter gefiltert. Titel matchen ab 4 Zeichen Wortlänge, Inhalte erst ab 5
+    /// (Inhalts-Treffer über kurze Fragmente wären zu rauschig). Maximal
+    /// `MAX_AUTO_RECALL` Einträge, neueste zuerst.
+    pub fn recall_for_task(&self, user_text: &str) -> Vec<MemoryEntry> {
+        const MAX_AUTO_RECALL: usize = 5;
+
+        let words: Vec<String> = user_text
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '-')
+            .filter(|w| w.chars().count() >= 4 && !is_stopword(w))
+            .map(str::to_string)
+            .collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+
+        self.entries
+            .iter()
+            .rev() // neueste zuerst — die aktuellsten Fakten zählen am meisten
+            .filter(|e| {
+                let title = e.title.to_lowercase();
+                let content = e.content.to_lowercase();
+                words.iter().any(|w| {
+                    title.contains(w.as_str())
+                        || (w.chars().count() >= 5 && content.contains(w.as_str()))
+                })
+            })
+            .take(MAX_AUTO_RECALL)
+            .cloned()
+            .collect()
+    }
+
     /// Findet Einträge, die zur Anfrage passen (Substring auf Titel/Inhalt oder
     /// ein Wort der Anfrage im Titel). Case-insensitive.
     pub fn recall(&self, query: &str) -> Vec<MemoryEntry> {
@@ -90,6 +128,24 @@ impl Memory {
             .collect()
     }
 
+}
+
+/// Häufige deutsche Füllwörter ab 4 Zeichen (kürzere fallen schon am Längenfilter).
+/// Verhindert, dass z.B. "eine" oder "nicht" als Suchwort gegen das Gedächtnis läuft.
+fn is_stopword(word: &str) -> bool {
+    const STOPWORDS: &[&str] = &[
+        "aber", "alle", "allem", "allen", "aller", "alles", "also", "auch", "bist",
+        "bitte", "brauche", "dann", "dass", "dein", "deine", "denn", "dich", "diese",
+        "diesem", "diesen", "dieser", "dieses", "doch", "dort", "eine", "einem",
+        "einen", "einer", "eines", "einfach", "etwas", "genau", "gerne", "habe",
+        "haben", "hast", "heute", "hier", "immer", "jetzt", "kann", "kannst",
+        "keine", "machen", "mache", "mein", "meine", "meinem", "meinen", "meiner",
+        "mich", "morgen", "nach", "nein", "nicht", "noch", "nochmal", "oder",
+        "schon", "sein", "seine", "sind", "soll", "sollst", "sollte", "viel",
+        "wann", "waren", "warum", "weil", "welche", "welchen", "welcher", "wenn",
+        "werden", "wieder", "wird", "wirklich", "woher", "wohin", "wurde", "würde",
+    ];
+    STOPWORDS.contains(&word)
 }
 
 fn memory_path() -> PathBuf {
@@ -132,4 +188,54 @@ mod tests {
         assert_eq!(titles[0], "B");
     }
 
+    #[test]
+    fn auto_recall_matches_word_in_title() {
+        let mut m = Memory::default();
+        m.add("Drucker", "HP LaserJet im Arbeitszimmer, per USB angeschlossen.");
+        m.add("Antwortstil", "Mag knappe, direkte Antworten.");
+
+        let hits = m.recall_for_task("Warum funktioniert mein Drucker nicht mehr?");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Drucker");
+    }
+
+    #[test]
+    fn auto_recall_matches_longer_word_in_content() {
+        let mut m = Memory::default();
+        m.add("Drucker", "HP LaserJet im Arbeitszimmer, per USB angeschlossen.");
+
+        // "laserjet" (8 Zeichen) steht nur im Inhalt, nicht im Titel.
+        let hits = m.recall_for_task("Wie richte ich den LaserJet neu ein?");
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn auto_recall_ignores_stopwords_and_short_words() {
+        let mut m = Memory::default();
+        // "ist" steckt in "Distribution", "eine" in "Alleine-Einstellung" — ohne
+        // Filter würden Füllwörter solche Einträge fälschlich hochspülen.
+        m.add("Linux-Distribution", "Linux Mint 22.3 mit Cinnamon.");
+
+        let hits = m.recall_for_task("Das ist doch nicht so schwer, oder?");
+        assert!(hits.is_empty(), "Füllwörter dürfen keine Treffer erzeugen: {hits:?}");
+    }
+
+    #[test]
+    fn auto_recall_caps_at_five_newest() {
+        let mut m = Memory::default();
+        for i in 0..8 {
+            m.add(&format!("Projekt {i}"), &format!("Notizen zum Projekt Nummer {i}"));
+        }
+        let hits = m.recall_for_task("Was war noch mal mit dem Projekt?");
+        assert_eq!(hits.len(), 5);
+        assert_eq!(hits[0].title, "Projekt 7", "neueste zuerst");
+    }
+
+    #[test]
+    fn auto_recall_empty_for_short_message() {
+        let mut m = Memory::default();
+        m.add("Drucker", "HP LaserJet");
+        assert!(m.recall_for_task("ja").is_empty());
+        assert!(m.recall_for_task("").is_empty());
+    }
 }
