@@ -61,6 +61,7 @@ pub enum ElectronMsg {
         compact_percent: Option<u8>,
     },
     FetchModels { api_key: String },
+    GetSkills,
     ClearHistory,
     Ping,
 }
@@ -90,7 +91,15 @@ pub enum BackendMsg {
     ConfigSaved,
     HistoryCleared,
     Models { models: Vec<ModelInfo> },
+    /// Verfügbare Anleitungen (Skills) mit Inhalt — für das Einstellungs-Panel.
+    Skills { skills: Vec<SkillEntry> },
     Pong,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SkillEntry {
+    pub name: String,
+    pub content: String,
 }
 
 impl BackendMsg {
@@ -293,6 +302,16 @@ async fn handle_connection(
                     info!("Verdichtungsschwelle aktualisiert: ~{threshold} Tokens ({effective_percent} % von {n_ctx})");
                 }
                 let _ = msg_tx.send(BackendMsg::ConfigSaved).await;
+            }
+
+            ElectronMsg::GetSkills => {
+                let skills = crate::skills::list_skills()
+                    .into_iter()
+                    .filter_map(|name| {
+                        crate::skills::read_skill(&name).map(|content| SkillEntry { name, content })
+                    })
+                    .collect();
+                let _ = msg_tx.send(BackendMsg::Skills { skills }).await;
             }
 
             ElectronMsg::FetchModels { api_key } => {

@@ -366,6 +366,10 @@ window.horst.onMessage((msg) => {
             }
             break;
 
+        case 'skills':
+            renderSkillsList(msg.skills);
+            break;
+
         case 'pong':
             break;
 
@@ -573,6 +577,35 @@ document.getElementById('btn-settings').addEventListener('click', () => {
     document.getElementById('save-status').textContent = '';
     window.horst.send({ type: 'get_config' });
 });
+
+// Skills-Untermenü: Liste beim Aufklappen frisch vom Backend holen
+// (so erscheinen neu abgelegte .md-Dateien ohne Neustart).
+document.getElementById('skills-details').addEventListener('toggle', (e) => {
+    if (e.target.open) {
+        document.getElementById('skills-list').textContent = 'Lade…';
+        window.horst.send({ type: 'get_skills' });
+    }
+});
+
+// Skill-Liste rendern: pro Anleitung ein aufklappbarer Eintrag mit Inhalt.
+function renderSkillsList(skills) {
+    const list = document.getElementById('skills-list');
+    list.textContent = '';
+    if (!skills || skills.length === 0) {
+        list.textContent = 'Keine Anleitungen gefunden.';
+        return;
+    }
+    skills.forEach((s) => {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = `📖 ${s.name}`;
+        const pre = document.createElement('pre');
+        pre.textContent = s.content;
+        details.appendChild(summary);
+        details.appendChild(pre);
+        list.appendChild(details);
+    });
+}
 
 // Einstellungen schließen
 document.getElementById('btn-settings-close').addEventListener('click', closeSettings);
