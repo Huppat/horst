@@ -455,7 +455,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
     ]
 }
 
-pub fn system_prompt(memory_titles: &[String]) -> String {
+/// Zeichen-Obergrenze pro automatisch injiziertem Gedächtnis-Eintrag, damit ein
+/// einzelner ausufernder Eintrag nicht den System-Prompt flutet.
+const AUTO_RECALL_ENTRY_MAX_CHARS: usize = 1000;
+
+pub fn system_prompt(memory_titles: &[String], recalled: &[crate::memory::MemoryEntry]) -> String {
     let datum = chrono::Local::now().format("%Y-%m-%d").to_string();
 
     // Stichwort-Index des Langzeit-Gedächtnisses (nur Titel; Details per erinnere_dich).
@@ -466,6 +470,23 @@ pub fn system_prompt(memory_titles: &[String]) -> String {
             "Gemerkte Themen (Volltext per erinnere_dich abrufen): {}.\n\n",
             memory_titles.join(", ")
         )
+    };
+
+    // Automatisch abgerufene Einträge, die zur aktuellen Nutzernachricht passen —
+    // direkt im Volltext, damit das Modell sie nutzt, ohne aktiv nachschlagen zu müssen.
+    let recalled_block = if recalled.is_empty() {
+        String::new()
+    } else {
+        let mut block = String::from(
+            "Relevante gemerkte Informationen zu dieser Aufgabe (automatisch abgerufen — \
+            nutze sie direkt, ohne erneut nachzuschlagen):\n",
+        );
+        for e in recalled {
+            let content: String = e.content.chars().take(AUTO_RECALL_ENTRY_MAX_CHARS).collect();
+            block.push_str(&format!("- {}: {}\n", e.title, content));
+        }
+        block.push('\n');
+        block
     };
 
     format!(
@@ -480,6 +501,7 @@ pub fn system_prompt(memory_titles: &[String]) -> String {
     Versionen oder Neuigkeiten suchst, verwende das aktuelle Datum.\n\
     \n\
     {memory_block}\
+    {recalled_block}\
     Regeln:\n\
     - Sagt der Nutzer 'merke dir', 'präge dir ein', 'vergiss nie' o.ä.: rufe merke_dir auf. \
     Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
@@ -495,4 +517,42 @@ pub fn system_prompt(memory_titles: &[String]) -> String {
     web_search auf und lies Treffer mit read_url nach. Stütze deine Antwort auf das Gefundene, nicht \
     auf Vermutungen."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_prompt;
+    use crate::memory::MemoryEntry;
+
+    fn entry(title: &str, content: &str) -> MemoryEntry {
+        MemoryEntry {
+            title: title.to_string(),
+            content: content.to_string(),
+            created: "2026-07-02".to_string(),
+        }
+    }
+
+    #[test]
+    fn recalled_entries_appear_in_full() {
+        let prompt = system_prompt(
+            &["Drucker".to_string()],
+            &[entry("Drucker", "HP LaserJet im Arbeitszimmer")],
+        );
+        assert!(prompt.contains("Relevante gemerkte Informationen"));
+        assert!(prompt.contains("Drucker: HP LaserJet im Arbeitszimmer"));
+    }
+
+    #[test]
+    fn no_recall_block_without_entries() {
+        let prompt = system_prompt(&["Drucker".to_string()], &[]);
+        assert!(!prompt.contains("Relevante gemerkte Informationen"));
+    }
+
+    #[test]
+    fn oversized_entry_content_is_capped() {
+        let long = "x".repeat(5000);
+        let prompt = system_prompt(&[], &[entry("Monster", &long)]);
+        assert!(!prompt.contains(&long), "voller Inhalt darf nicht durchrutschen");
+        assert!(prompt.contains(&"x".repeat(1000)), "gekappter Anfang bleibt erhalten");
+    }
 }
