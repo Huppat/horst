@@ -127,6 +127,11 @@ pub struct StreamChoice {
 pub struct StreamDelta {
     pub content: Option<String>,
     pub tool_calls: Option<Vec<StreamToolCallDelta>>,
+    /// Denk-Text von Reasoning-Modellen: OpenRouter nennt das Feld `reasoning`,
+    /// llama.cpp `reasoning_content`. Wird nur für die Diagnose gezählt — geht
+    /// nie als Antwort-Text durch.
+    #[serde(alias = "reasoning_content")]
+    pub reasoning: Option<String>,
 }
 
 #[derive(Deserialize)]
