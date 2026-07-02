@@ -175,6 +175,16 @@ fn action_summary(files: &[String], commands: &[String]) -> Option<String> {
     Some(format!("[Aktionen dieses Tasks — {}]", parts.join("; ")))
 }
 
+/// Erkennt Antworten, die Ausführung nur NACHSPIELEN: Befehlsblöcke im Text oder ein
+/// imitiertes Aktions-Protokoll, obwohl im Task kein einziges Werkzeug lief. Live
+/// beobachtet (2026-07-02): das Modell schrieb dbus-Befehle als ```bash```-Block und
+/// erfand sogar "[Aktionen dieses Tasks — …]"-Zeilen, statt run_shell aufzurufen.
+fn fakes_execution_in_text(text: &str) -> bool {
+    text.contains("```bash")
+        || text.contains("```sh")
+        || text.contains("[Aktionen dieses Tasks")
+}
+
 /// Normalisiert Text für den Wiederholungs-Vergleich: klein, Whitespace zusammengefasst.
 fn normalize_for_compare(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
@@ -503,8 +513,14 @@ impl Runner {
                 // (kein Wiederholungsfall, daher greift `repeats` hier nicht).
                 let cut_off_before_action = !is_empty && text.trim_end().ends_with(':');
 
+                // Ausführung nur nachgespielt: Befehle im Text, aber kein einziger
+                // Werkzeug-Aufruf im ganzen Task.
+                let fakes_execution =
+                    !is_empty && recent_calls.is_empty() && fakes_execution_in_text(&text);
+
                 // Einmal hart anstupsen und im selben Task einen echten Versuch erzwingen.
-                if (repeats || is_empty || cut_off_before_action) && nudge_count < MAX_REPEAT_NUDGES {
+                if (repeats || is_empty || cut_off_before_action || fakes_execution)
+                    && nudge_count < MAX_REPEAT_NUDGES {
                     nudge_count += 1;
                     if is_empty {
                         warn!("Leere Modellantwort ohne Werkzeug-Aufruf — Modell wird angestupst");
@@ -804,6 +820,15 @@ mod tests {
     #[test]
     fn action_summary_none_without_actions() {
         assert_eq!(action_summary(&[], &[]), None);
+    }
+
+    #[test]
+    fn detects_faked_execution_in_text() {
+        use super::fakes_execution_in_text;
+        assert!(fakes_execution_in_text("Ich führe aus:\n```bash\ndbus-send --dest=x\n```"));
+        assert!(fakes_execution_in_text("Fertig. [Aktionen dieses Tasks — Befehle ausgeführt: ls]"));
+        assert!(!fakes_execution_in_text("Dein Drucker heißt HP LaserJet."));
+        assert!(!fakes_execution_in_text("Hier der Code:\n```python\nprint(1)\n```"));
     }
 
     #[test]

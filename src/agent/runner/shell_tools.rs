@@ -68,6 +68,16 @@ impl Runner {
             info!("Befehl ohne Nachfrage ausgeführt: {command}");
         }
 
+        // sudo + Hintergrund (&) verträgt sich nicht: der sudo-Pfad reicht das Passwort
+        // über stdin ein und wartet auf die Ausgabe-Pipes — ein Hintergrund-Daemon hält
+        // die offen oder stirbt still (live beobachtet mit 'sudo ./FirewallGuard &').
+        if uses_sudo && command.trim_end().ends_with('&') {
+            return "FEHLER: Hintergrund-Ausführung (&) zusammen mit sudo wird nicht \
+                unterstützt. Starte den Befehl ohne '&' im Vordergrund — oder ohne sudo, \
+                wenn er im Hintergrund laufen soll."
+                .to_string();
+        }
+
         // sudo: Passwort einmal holen und über stdin einreichen, damit sudo nicht an
         // einer fehlenden Terminal-Eingabe hängt.
         if uses_sudo {
@@ -98,6 +108,15 @@ impl Runner {
                 }
                 if result.is_empty() {
                     result = format!("Befehl abgeschlossen (Exit-Code {})", output.status);
+                }
+                // Exit-Code ≠ 0 klar als Fehler kennzeichnen — sonst sieht das Modell
+                // eine stderr-Meldung als normales Ergebnis und behauptet Erfolg
+                // (live beobachtet: dbus-send scheiterte, galt aber als "ausgeführt").
+                if output.status != 0 {
+                    return cap_shell_output(format!(
+                        "FEHLER: Befehl fehlgeschlagen (Exit-Code {}):\n{result}",
+                        output.status
+                    ));
                 }
                 cap_shell_output(result)
             }
@@ -156,8 +175,14 @@ impl Runner {
             }
             result.push_str(&stderr);
         }
+        let code = output.status.code().unwrap_or(-1);
         if result.is_empty() {
-            result = format!("Befehl abgeschlossen (Exit-Code {})", output.status.code().unwrap_or(-1));
+            result = format!("Befehl abgeschlossen (Exit-Code {code})");
+        }
+        if code != 0 {
+            return cap_shell_output(format!(
+                "FEHLER: Befehl fehlgeschlagen (Exit-Code {code}):\n{result}"
+            ));
         }
         cap_shell_output(result)
     }
