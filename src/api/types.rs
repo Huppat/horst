@@ -90,6 +90,8 @@ pub struct ModelResponse {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
+    /// Echte Token-Zählung des Servers für diese Anfrage (None, wenn nicht geliefert).
+    pub usage: Option<UsageInfo>,
 }
 
 // Used by vision.rs for non-streaming image description responses.
@@ -113,7 +115,22 @@ pub struct ChatResponse {
 
 #[derive(Deserialize)]
 pub struct StreamChunk {
+    /// Der finale usage-Chunk hat leere/fehlende choices — deshalb default.
+    #[serde(default)]
     pub choices: Vec<StreamChoice>,
+    /// Echte Token-Zählung des Servers (kommt im letzten Chunk, wenn der Request
+    /// stream_options.include_usage setzt — tut Horst).
+    #[serde(default)]
+    pub usage: Option<UsageInfo>,
+}
+
+/// Token-Verbrauch einer einzelnen Modell-Anfrage laut Server.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct UsageInfo {
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -145,4 +162,38 @@ pub struct StreamToolCallDelta {
 pub struct StreamFunctionDelta {
     pub name: Option<String>,
     pub arguments: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamChunk;
+
+    #[test]
+    fn parses_final_usage_chunk_with_empty_choices() {
+        let chunk: StreamChunk = serde_json::from_str(
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":42,"total_tokens":52}}"#,
+        )
+        .unwrap();
+        let usage = chunk.usage.expect("usage muss geparst werden");
+        assert_eq!(usage.prompt_tokens, 10);
+        assert_eq!(usage.completion_tokens, 42);
+        assert!(chunk.choices.is_empty());
+    }
+
+    #[test]
+    fn parses_usage_chunk_without_choices_field() {
+        let chunk: StreamChunk =
+            serde_json::from_str(r#"{"usage":{"prompt_tokens":1,"completion_tokens":2}}"#).unwrap();
+        assert_eq!(chunk.usage.unwrap().completion_tokens, 2);
+    }
+
+    #[test]
+    fn normal_content_chunk_has_no_usage() {
+        let chunk: StreamChunk = serde_json::from_str(
+            r#"{"choices":[{"delta":{"content":"Hallo"},"finish_reason":null}]}"#,
+        )
+        .unwrap();
+        assert!(chunk.usage.is_none());
+        assert_eq!(chunk.choices.len(), 1);
+    }
 }
