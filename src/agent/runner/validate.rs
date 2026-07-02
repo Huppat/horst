@@ -44,6 +44,7 @@ fn required_string_fields(name: &str) -> Option<&'static [&'static str]> {
         "setze_plan" => &[], // "schritte" ist ein Array, siehe unten
         "merke_dir" => &["titel", "inhalt"],
         "erinnere_dich" => &["thema"],
+        "lies_anleitung" => &["name"],
         _ => return None,
     })
 }

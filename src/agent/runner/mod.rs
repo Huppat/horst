@@ -306,7 +306,8 @@ impl Runner {
             }
         }
 
-        let system = tools::system_prompt(&titles, &recalled, &action_notes);
+        let skill_names = crate::skills::list_skills();
+        let system = tools::system_prompt(&titles, &recalled, &action_notes, &skill_names);
         let history = ModelHistory::with_history(system, &summary, turns);
 
         Ok(Self {
@@ -787,6 +788,7 @@ impl Runner {
             "setze_plan" => self.execute_setze_plan(args),
             "merke_dir" => self.execute_merke_dir(args).await,
             "erinnere_dich" => self.execute_erinnere_dich(args),
+            "lies_anleitung" => self.execute_lies_anleitung(args),
             "frage_nutzer" => self.execute_frage_nutzer(args).await,
             other => format!("FEHLER: Unbekanntes Tool '{other}'"),
         }
