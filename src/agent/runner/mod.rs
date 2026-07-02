@@ -9,6 +9,7 @@ mod fs_tools;
 mod interaction_tools;
 mod memory_tools;
 mod shell_tools;
+mod syntax_check;
 mod system_tools;
 mod validate;
 mod vision_tools;
@@ -119,6 +120,13 @@ const STUCK_MESSAGE: &str = "Ich drehe mich hier im Kreis und bekomme die Aufgab
 const EMPTY_NUDGE: &str = "Deine letzte Antwort kam leer zurück — ohne Text und ohne \
     Werkzeug-Aufruf. Mach mit der Aufgabe direkt weiter: rufe das nötige Werkzeug auf \
     oder schreib eine echte Antwort.";
+
+/// Laufzeit-Anstups, wenn Code geschrieben, aber nie ausgeführt/kompiliert wurde.
+/// Wird höchstens einmal pro Task ausgelöst — danach gilt die Antwort des Modells.
+const VERIFY_NUDGE: &str = "Du hast Code geschrieben, aber nichts davon ausgeführt oder \
+    kompiliert. Prüfe dein Ergebnis JETZT mit run_shell (Programm starten, kompilieren \
+    oder einen kurzen Testlauf machen) und behebe auftretende Fehler, bevor du fertig \
+    meldest.";
 
 /// Ehrliche Meldung, wenn die Antwort trotz Anstups weiter leer bleibt.
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
@@ -388,6 +396,12 @@ impl Runner {
         let mut last_final: Option<String> = self.conv.lock().unwrap().last_assistant_text();
         let mut nudge_count: usize = 0;
 
+        // Verifikations-Nudge: Wurde in diesem Task Code geschrieben, aber nie etwas
+        // per run_shell ausgeführt, wird das Modell einmal zum Prüfen angestupst.
+        let mut code_written = false;
+        let mut shell_ran = false;
+        let mut verify_nudged = false;
+
         loop {
             let response = self.chat_with_recovery(&tools).await?;
 
@@ -425,6 +439,17 @@ impl Runner {
                     continue;
                 }
 
+                // Code geschrieben, aber nie ausgeführt/kompiliert? Einmal zum
+                // Verifizieren anstupsen — danach zählt die Antwort des Modells
+                // (kein endloses Nachbohren, der Nutzer kann selbst nachfassen).
+                if !is_empty && !repeats && code_written && !shell_ran && !verify_nudged {
+                    verify_nudged = true;
+                    warn!("Code geschrieben, aber nie ausgeführt — Modell wird zur Verifikation gestupst");
+                    last_final = Some(text);
+                    self.history.commit_user_message(VERIFY_NUDGE.to_string());
+                    continue;
+                }
+
                 // Bei anhaltender Wiederholung/Leere: ehrliche Meldung statt eines
                 // stillen "fertig". Sonst die normale Antwort.
                 let final_text = if is_empty {
@@ -455,6 +480,20 @@ impl Runner {
                     Err(msg) => msg.clone(),
                 };
                 let ok = !result_content.starts_with("FEHLER:");
+
+                // Buchführung für den Verifikations-Nudge: Code geschrieben? Etwas ausgeführt?
+                match tool_call.function.name.as_str() {
+                    "run_shell" => shell_ran = true,
+                    "write_file" | "edit_file" if ok => {
+                        if let Some(p) = tool_call.function.arguments["path"].as_str() {
+                            if syntax_check::is_runnable_code_file(p) {
+                                code_written = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
                 let label = if ok {
                     tool_display_label(&tool_call.function.name, &tool_call.function.arguments)
                 } else {
