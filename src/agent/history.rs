@@ -31,7 +31,7 @@ impl ModelHistory {
         if let Some(instruction) = temporary_instruction {
             if let Some(system_message) = messages.first_mut() {
                 let content = system_message.content.get_or_insert_with(String::new);
-                content.push_str("\n\nTemporary recovery instruction for this request only: ");
+                content.push_str("\n\n");
                 content.push_str(instruction);
             }
         }

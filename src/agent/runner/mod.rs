@@ -8,6 +8,7 @@
 mod fs_tools;
 mod interaction_tools;
 mod memory_tools;
+mod plan;
 mod shell_tools;
 mod syntax_check;
 mod system_tools;
@@ -214,6 +215,8 @@ pub struct Runner {
     passwords: PasswordMap,
     sudo_password: SudoPassword,
     questions: QuestionMap,
+    /// Aktueller Arbeitsplan (per setze_plan gesetzt), task-gebunden.
+    current_plan: Option<plan::TaskPlan>,
 }
 
 impl Runner {
@@ -279,6 +282,7 @@ impl Runner {
             passwords,
             sudo_password,
             questions,
+            current_plan: None,
         })
     }
 
@@ -659,7 +663,10 @@ impl Runner {
             });
         };
 
-        let messages = self.history.request_messages(None);
+        // Der aktuelle Planstand wird bei JEDER Anfrage mitgegeben (nicht in die
+        // History committet) — so bleibt er im Blick, egal wie lang der Task wird.
+        let plan_reminder = self.current_plan.as_ref().map(|p| p.reminder());
+        let messages = self.history.request_messages(plan_reminder.as_deref());
         let result = self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await;
 
         let response = match result {
@@ -682,7 +689,7 @@ impl Runner {
                 if freed == 0 {
                     return Err(e);
                 }
-                let messages = self.history.request_messages(None);
+                let messages = self.history.request_messages(plan_reminder.as_deref());
                 self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await?
             }
         };
@@ -720,6 +727,7 @@ impl Runner {
             "stop_background" => self.execute_stop_background(args),
             "dbus_call" => self.execute_dbus_call(args).await,
             "dbus_introspect" => self.execute_dbus_introspect(args),
+            "setze_plan" => self.execute_setze_plan(args),
             "merke_dir" => self.execute_merke_dir(args),
             "erinnere_dich" => self.execute_erinnere_dich(args),
             "frage_nutzer" => self.execute_frage_nutzer(args).await,
