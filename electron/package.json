@@ -4,6 +4,7 @@
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
   "author": "Huppat <huppat@yahoo.de>",
+  "homepage": "https://github.com/huppat/horst",
   "scripts": {
     "start": "electron .",
     "dev": "HORST_DEV=1 electron .",
