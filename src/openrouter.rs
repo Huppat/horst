@@ -176,6 +176,9 @@ struct OrModel {
     description: Option<String>,
     #[serde(default)]
     context_length: Option<u64>,
+    /// Von OpenRouter deklarierte Parameter-Unterstützung (z.B. "tools").
+    #[serde(default)]
+    supported_parameters: Vec<String>,
 }
 
 // ── Öffentliche Modell-Info (ans Electron geschickt) ─────────────────────────
@@ -210,6 +213,9 @@ pub async fn fetch_models(api_key: &str) -> Result<Vec<ModelInfo>> {
     let mut models: Vec<ModelInfo> = resp
         .data
         .into_iter()
+        // Nur Modelle, die Tool-Aufrufe unterstützen — Horst ist ein Agent, ohne
+        // Tools "spielt" ein Modell die Ausführung nur im Antworttext nach.
+        .filter(|m| m.supported_parameters.iter().any(|p| p == "tools"))
         // Kleine Modelle raus. Nur wenn im id/Namen eine Parameterzahl erkennbar ist
         // (z.B. "70b") UND diese unter 80B liegt. Ohne erkennbare Zahl (GPT-4, Claude,
         // Gemini usw. legen ihre Größe nie offen) bleibt das Modell drin.
