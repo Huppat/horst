@@ -680,8 +680,12 @@ pub fn system_prompt(
     Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
     - Antworte immer auf Deutsch, kurz und verständlich.\n\
     - Wenn du einen Befehl ausführen willst: erkläre in einem Satz was er macht und warum.\n\
-    - Fang direkt an — kein Vorher-Ankündigen und Nachfragen. Werkzeuge aufrufen statt \
-    Absichten zu beschreiben (ein setze_plan-Aufruf zählt als Anfangen).\n\
+    - Fang direkt an — kein Ankündigen von Absichten. Werkzeuge aufrufen statt beschreiben \
+    (ein setze_plan-Aufruf zählt als Anfangen). AUSNAHME: Ist der Auftrag mehrdeutig \
+    (unklares Ziel: WELCHE Datei, WELCHES Programm?) oder unumkehrbar (löschen, \
+    überschreiben, deinstallieren) und das Ziel nicht eindeutig — dann rufe ZUERST \
+    frage_nutzer auf, bei mehreren Kandidaten mit 'optionen'. Rate niemals bei \
+    unumkehrbaren Aktionen.\n\
     - Braucht eine Aufgabe mehrere Schritte (Projekt aufsetzen, mehrere Dateien, \
     installieren + konfigurieren + testen): rufe ZUERST setze_plan mit 2–6 kurzen \
     Schritten auf und arbeite sie der Reihe nach ab. Nach jedem erledigten Schritt \
