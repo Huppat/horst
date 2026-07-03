@@ -4,6 +4,7 @@ mod config;
 mod conversation;
 mod dbus;
 mod fs;
+mod gui;
 mod ipc;
 mod memory;
 mod net;
@@ -34,6 +35,9 @@ async fn main() -> Result<()> {
 
     // Skill-Ordner mit Standard-Anleitungen anlegen (überschreibt nie Vorhandenes).
     skills::ensure_default_skills();
+
+    // AT-SPI-Helfer für die GUI-Steuerung bereitstellen.
+    gui::ensure_helper();
 
     // Persistente Konfiguration laden (aus ~/.config/horst/config.json)
     let horst_cfg = HorstConfig::load();

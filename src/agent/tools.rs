@@ -438,6 +438,78 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
+                name: "lies_fenster".to_string(),
+                description: "Liest die Bedienelemente eines grafischen Fensters (Knöpfe, \
+                    Textfelder, Auswahlfelder) mit Nummern — für Installations-Assistenten \
+                    und Dialoge. Ohne 'fenster' wird das gerade aktive Fenster gelesen. \
+                    Nutze dies VOR klicke_element/schreibe_in_feld, um die Nummern zu kennen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "fenster": {
+                            "type": "string",
+                            "description": "Teil des Fenstertitels (optional). Ohne Angabe: das aktive Fenster."
+                        }
+                    },
+                    "required": []
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "klicke_element".to_string(),
+                description: "Klickt ein Bedienelement eines grafischen Fensters an, anhand \
+                    seiner Nummer aus lies_fenster (z.B. einen 'Weiter'-Knopf). Lies das \
+                    Fenster danach erneut, um die Wirkung zu sehen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "nummer": {
+                            "type": "integer",
+                            "description": "Nummer des Elements aus lies_fenster"
+                        },
+                        "fenster": {
+                            "type": "string",
+                            "description": "Teil des Fenstertitels (optional, sonst aktives Fenster)"
+                        }
+                    },
+                    "required": ["nummer"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "schreibe_in_feld".to_string(),
+                description: "Schreibt Text in ein Textfeld eines grafischen Fensters, anhand \
+                    seiner Nummer aus lies_fenster."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "nummer": {
+                            "type": "integer",
+                            "description": "Nummer des Textfelds aus lies_fenster"
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "Der einzutragende Text"
+                        },
+                        "fenster": {
+                            "type": "string",
+                            "description": "Teil des Fenstertitels (optional, sonst aktives Fenster)"
+                        }
+                    },
+                    "required": ["nummer", "text"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
                 name: "lies_anleitung".to_string(),
                 description: "Lädt eine Anleitung für besondere Aufgaben in den Kontext. \
                     Die verfügbaren Namen stehen im Systemkontext. Nutze dies, BEVOR du \
@@ -608,6 +680,9 @@ pub fn system_prompt(
     run_shell und behebe auftretende Fehler, BEVOR du fertig meldest. Ungeprüfter Code \
     gilt nicht als erledigt.\n\
     - Nutze notify() um den Nutzer über wichtige Ereignisse zu informieren.\n\
+    - Grafische Installations-Assistenten oder Dialogfenster: mit lies_fenster die \
+    Bedienelemente auslesen, dann per klicke_element/schreibe_in_feld bedienen. Nach \
+    jeder Aktion das Fenster erneut lesen, um die Wirkung zu prüfen.\n\
     - WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und \
     darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, \
     Software-Versionen oder allem, was sich seit deinem Training geändert haben könnte, rufe ZUERST \
