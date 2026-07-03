@@ -21,6 +21,9 @@ echo "Version: $CARGO_VERSION"
 
 echo "==> Baue .deb-Paket mit electron-builder..."
 cd electron
+# Alte Pakete vorher wegräumen — liegen mehrere .deb im Ordner, ist beim
+# Installieren ein Klick auf die falsche Datei vorprogrammiert (real passiert).
+rm -f dist/*.deb
 npm run dist
 
 # Gezielt das Paket DIESER Version nehmen — in dist/ können ältere Builds liegen,
