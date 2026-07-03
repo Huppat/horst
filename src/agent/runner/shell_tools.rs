@@ -31,6 +31,71 @@ fn cap_shell_output(s: String) -> String {
     )
 }
 
+/// Legt einen SUDO_ASKPASS-Helfer in einem privaten Temp-Verzeichnis an und räumt ihn
+/// beim Drop wieder weg. Das Passwort liegt in einer 0600-Datei, das Skript (0700) gibt
+/// sie aus — so belegt sudo weder stdin noch bekommt es das Passwort per Kommandozeile.
+struct AskpassGuard {
+    dir: std::path::PathBuf,
+}
+
+impl AskpassGuard {
+    fn new(password: &str) -> std::io::Result<Self> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        // Eindeutiges Verzeichnis im nutzereigenen Runtime-/Temp-Bereich.
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let unique = format!(
+            "horst-askpass-{}-{}",
+            std::process::id(),
+            crate::web::cdp_search::unique_session_id()
+        );
+        let dir = base.join(unique);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+
+        // Passwort-Datei (0600).
+        let pw_path = dir.join("pw");
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&pw_path)?;
+            std::io::Write::write_all(&mut f, password.as_bytes())?;
+        }
+
+        // Askpass-Skript (0700): gibt genau die Passwort-Datei aus.
+        let script_path = dir.join("askpass.sh");
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o700)
+                .open(&script_path)?;
+            std::io::Write::write_all(
+                &mut f,
+                format!("#!/bin/sh\ncat {}\n", pw_path.display()).as_bytes(),
+            )?;
+        }
+
+        Ok(Self { dir })
+    }
+
+    fn script_path(&self) -> std::path::PathBuf {
+        self.dir.join("askpass.sh")
+    }
+}
+
+impl Drop for AskpassGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 impl Runner {
     pub(super) async fn execute_shell(&mut self, args: &Value) -> String {
         // Pflichtfelder "command"/"reason" sind bereits durch den Validierungs-Funnel geprüft.
@@ -78,14 +143,16 @@ impl Runner {
                 .to_string();
         }
 
-        // sudo: Passwort einmal holen und über stdin einreichen, damit sudo nicht an
-        // einer fehlenden Terminal-Eingabe hängt.
+        // sudo: Passwort holen und über einen SUDO_ASKPASS-Helfer einreichen. Das ist
+        // robuster als stdin — sudo ruft den Helfer bei JEDEM Bedarf auf, auch bei
+        // mehreren sudo-Aufrufen in einem Befehl oder wenn eine Pipe stdin belegt
+        // (genau das scheiterte vorher: "sudo: kein Kennwort angegeben").
         if uses_sudo {
             let pw = match self.ensure_sudo_password().await {
                 Some(p) => p,
                 None => return "FEHLER: Kein Administrator-Passwort eingegeben — Befehl nicht ausgeführt.".to_string(),
             };
-            let sudo_command = command.replace("sudo ", "sudo -S -p '' ");
+            let sudo_command = command.replace("sudo ", "sudo -A ");
             return self.run_with_sudo_password(&sudo_command, &pw);
         }
 
@@ -124,34 +191,35 @@ impl Runner {
         }
     }
 
-    /// Führt einen sudo-Befehl aus und reicht das Passwort über stdin ein (sudo -S).
-    /// Bei falschem Passwort wird das gemerkte verworfen, damit beim nächsten Mal neu
+    /// Führt einen sudo-Befehl aus und reicht das Passwort über einen SUDO_ASKPASS-Helfer
+    /// ein. Bei falschem Passwort wird das gemerkte verworfen, damit beim nächsten Mal neu
     /// gefragt wird.
     fn run_with_sudo_password(&self, command: &str, password: &str) -> String {
-        use std::io::Write;
         use std::process::{Command, Stdio};
 
-        let mut child = match Command::new("/usr/bin/bash")
+        // Askpass-Helfer + Passwort in ein privates, nur für den Nutzer lesbares
+        // Temp-Verzeichnis schreiben. sudo -A ruft das Skript auf, das das Passwort
+        // aus der (0600-)Datei ausgibt. Beides wird nach dem Lauf wieder gelöscht.
+        let askpass = match AskpassGuard::new(password) {
+            Ok(g) => g,
+            Err(e) => return format!("FEHLER: Askpass-Helfer konnte nicht angelegt werden: {e}"),
+        };
+
+        let output = match Command::new("/usr/bin/bash")
             .arg("-c")
             .arg(command)
             .current_dir(&self.workspace)
-            .stdin(Stdio::piped())
+            .env("SUDO_ASKPASS", askpass.script_path())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
+            .and_then(|c| c.wait_with_output())
         {
-            Ok(c) => c,
-            Err(e) => return format!("FEHLER beim Ausführen: {e}"),
-        };
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = writeln!(stdin, "{password}");
-        }
-
-        let output = match child.wait_with_output() {
             Ok(o) => o,
             Err(e) => return format!("FEHLER beim Ausführen: {e}"),
         };
+        drop(askpass); // Passwort-Datei sofort entfernen
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
