@@ -742,6 +742,11 @@ pub(crate) fn build_browser_command(
         .arg("--disable-sync")
         .arg("--disable-extensions")
         .arg("--disable-popup-blocking")
+        // Kein GPU-Speicher fürs Text-Auslesen: auf Systemen, deren VRAM schon vom
+        // LLM-Server belegt ist, trieb der Browser-Start sonst den NVIDIA-Treiber in
+        // ein Out-of-Memory und riss die ganze Desktop-Sitzung mit (Kernel-Log
+        // 2026-07-03, NV_ERR_NO_MEMORY beim Fusion-360-Installations-Task).
+        .arg("--disable-gpu")
         .arg("--new-window");
 
     if headless {
