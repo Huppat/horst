@@ -127,7 +127,11 @@ pub struct StreamChunk {
 /// Token-Verbrauch einer einzelnen Modell-Anfrage laut Server.
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct UsageInfo {
+    /// Eingabe-Tokens laut Server. Wird aktuell nicht angezeigt (die Statuszeile
+    /// zeigt nur completion_tokens), aber bewusst mitgelesen — z.B. für eine spätere
+    /// Kontext-Auslastungsanzeige.
     #[serde(default)]
+    #[allow(dead_code)]
     pub prompt_tokens: u64,
     #[serde(default)]
     pub completion_tokens: u64,
