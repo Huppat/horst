@@ -1,6 +1,6 @@
 {
   "name": "horst",
-  "version": "0.1.64",
+  "version": "0.1.65",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
   "author": "Huppat <huppat@yahoo.de>",
@@ -33,7 +33,8 @@
     "linux": {
       "target": "deb",
       "category": "Utility",
-      "maintainer": "huppat@yahoo.de"
+      "maintainer": "huppat@yahoo.de",
+      "executableName": "horsti"
     },
     "deb": {
       "recommends": [
