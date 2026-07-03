@@ -6,6 +6,7 @@
 /// shell_tools) als weitere `impl Runner`-Blöcke.
 
 mod fs_tools;
+mod gui_tools;
 mod interaction_tools;
 mod memory_tools;
 mod plan;
@@ -789,6 +790,9 @@ impl Runner {
             "merke_dir" => self.execute_merke_dir(args).await,
             "erinnere_dich" => self.execute_erinnere_dich(args),
             "lies_anleitung" => self.execute_lies_anleitung(args),
+            "lies_fenster" => self.execute_lies_fenster(args),
+            "klicke_element" => self.execute_klicke_element(args),
+            "schreibe_in_feld" => self.execute_schreibe_in_feld(args),
             "frage_nutzer" => self.execute_frage_nutzer(args).await,
             other => format!("FEHLER: Unbekanntes Tool '{other}'"),
         }

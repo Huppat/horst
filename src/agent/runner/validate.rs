@@ -45,6 +45,9 @@ fn required_string_fields(name: &str) -> Option<&'static [&'static str]> {
         "merke_dir" => &["titel", "inhalt"],
         "erinnere_dich" => &["thema"],
         "lies_anleitung" => &["name"],
+        "lies_fenster" => &[],
+        "klicke_element" => &[], // "nummer" ist eine Zahl, siehe unten
+        "schreibe_in_feld" => &["text"], // "nummer" ist eine Zahl, siehe unten
         _ => return None,
     })
 }
@@ -72,6 +75,13 @@ pub fn validate_tool_call(name: &str, args: &Value) -> Result<Validated, String>
     // Prüfung (as_u64), die execute_stop_background zum Auslesen verwendet.
     if name == "stop_background" && args.get("id").and_then(Value::as_u64).is_none() {
         return Err("FEHLER: 'stop_background' braucht eine ganze Zahl 'id'.".to_string());
+    }
+
+    // klicke_element/schreibe_in_feld brauchen eine ganze Zahl 'nummer'.
+    if (name == "klicke_element" || name == "schreibe_in_feld")
+        && args.get("nummer").and_then(Value::as_u64).is_none()
+    {
+        return Err(format!("FEHLER: '{name}' braucht eine ganze Zahl 'nummer'."));
     }
 
     // setze_plan braucht eine Liste 'schritte' mit mindestens einem nicht-leeren Eintrag.
