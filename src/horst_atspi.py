@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""AT-SPI-Helfer für Horst: aktives Fenster lesen und Bedienelemente bedienen."""
+"""AT-SPI-Helfer für Horsti: aktives Fenster lesen und Bedienelemente bedienen."""
 import sys
+import time
 import gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
+
+Atspi.init()
+
+# Wie lange auf ein noch nicht registriertes Fenster gewartet wird (frisch gestartete
+# Programme tauchen erst nach kurzer Verzögerung im AT-SPI-Baum auf).
+WINDOW_TIMEOUT = 3.0
 
 ACTIONABLE_ROLES = {
     'push button', 'toggle button', 'check box', 'radio button', 'menu item',
@@ -31,11 +38,14 @@ def is_actionable(node):
     except Exception:
         return False
 
-def active_window(name_filter=None):
-    """Das aktive Fenster — oder, mit name_filter, das erste Fenster, dessen Name
-    (oder App-Name) den Filter enthält (dann unabhängig vom Aktiv-Status)."""
+def _scan_window(name_filter=None):
+    """Ein einzelner Durchlauf durch den AT-SPI-Baum. Mit name_filter das erste Fenster,
+    dessen Name (oder App-Name) den Filter enthält — sonst das aktive Fenster. Wenn kein
+    Fenster ACTIVE ist (kommt bei manchen Fenstermanagern vor), wird das einzige sichtbare
+    Nicht-Horsti-Fenster als plausibles Ziel genommen."""
     d = Atspi.get_desktop(0)
     nf = name_filter.lower() if name_filter else None
+    candidates = []  # (appname, win) sichtbarer Fenster — Fallback, wenn nichts ACTIVE ist
     for i in range(d.get_child_count()):
         app = d.get_child_at_index(i)
         if app is None:
@@ -50,9 +60,65 @@ def active_window(name_filter=None):
             if nf is not None:
                 if nf in (win.get_name() or '').lower() or nf in (app.get_name() or '').lower():
                     return app.get_name(), win
-            elif st(win, 'ACTIVE'):
-                return app.get_name(), win
+            else:
+                if st(win, 'ACTIVE'):
+                    return app.get_name(), win
+                appname = (app.get_name() or '')
+                if st(win, 'SHOWING') and 'horst' not in appname.lower():
+                    candidates.append((appname, win))
+    # Kein ACTIVE-Fenster: wenn genau ein anderes sichtbar ist, das nehmen.
+    if nf is None and len(candidates) == 1:
+        return candidates[0]
     return None, None
+
+
+def active_window(name_filter=None, timeout=WINDOW_TIMEOUT):
+    """Wie _scan_window, wartet aber bis zu `timeout` Sekunden, falls das Fenster noch
+    nicht registriert ist (frisch gestartete Programme brauchen einen Moment)."""
+    deadline = time.time() + timeout
+    while True:
+        appname, win = _scan_window(name_filter)
+        if win is not None:
+            return appname, win
+        if time.time() >= deadline:
+            return None, None
+        time.sleep(0.3)
+
+
+def list_windows():
+    """Alle sichtbaren Fenster mit Namen — für hilfreiche Fehlermeldungen."""
+    out = []
+    try:
+        d = Atspi.get_desktop(0)
+        for i in range(d.get_child_count()):
+            app = d.get_child_at_index(i)
+            if app is None:
+                continue
+            for j in range(app.get_child_count()):
+                try:
+                    win = app.get_child_at_index(j)
+                except Exception:
+                    continue
+                if win is None or not st(win, 'SHOWING'):
+                    continue
+                nm = (win.get_name() or '').strip()
+                if nm:
+                    out.append(f'"{nm}" ({app.get_name()})')
+    except Exception:
+        pass
+    return out
+
+
+def no_window_error():
+    """Aussagekräftige Meldung statt bloß 'kein aktives Fenster'."""
+    wins = list_windows()
+    if wins:
+        liste = '; '.join(wins[:15])
+        return ("FEHLER: Zielfenster nicht gefunden. Sichtbare Fenster: " + liste +
+                ". Gib den passenden Titel als 'fenster' mit.")
+    return ("FEHLER: AT-SPI sieht kein einziges Fenster. Entweder ist noch keins offen, "
+            "oder die Accessibility-Bridge greift noch nicht — dann das Zielprogramm einmal "
+            "neu starten.")
 
 def walk(node, out, depth=0):
     """DFS in stabiler Reihenfolge — identisch bei read und click."""
@@ -82,7 +148,7 @@ def enumerate_actionables(win):
 def cmd_read(name_filter=None):
     appname, win = active_window(name_filter)
     if win is None:
-        return "FEHLER: Kein aktives Fenster mit Accessibility gefunden. Klicke das gewünschte Fenster einmal an, damit es aktiv ist."
+        return no_window_error()
     flat = []
     walk(win, flat)
     lines = [f'Aktives Fenster: "{win.get_name()}" ({appname})', 'Bedienelemente:']
@@ -114,7 +180,7 @@ def cmd_read(name_filter=None):
 def cmd_click(n, name_filter=None):
     _, win = active_window(name_filter)
     if win is None:
-        return "FEHLER: Kein aktives Fenster gefunden."
+        return no_window_error()
     items = enumerate_actionables(win)
     if n < 1 or n > len(items):
         return f"FEHLER: Element {n} gibt es nicht (Fenster hat {len(items)} bedienbare Elemente). Lies das Fenster neu."
@@ -128,7 +194,7 @@ def cmd_click(n, name_filter=None):
 def cmd_type(n, text, name_filter=None):
     _, win = active_window(name_filter)
     if win is None:
-        return "FEHLER: Kein aktives Fenster gefunden."
+        return no_window_error()
     items = enumerate_actionables(win)
     if n < 1 or n > len(items):
         return f"FEHLER: Element {n} gibt es nicht. Lies das Fenster neu."

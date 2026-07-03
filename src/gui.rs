@@ -19,13 +19,38 @@ fn helper_path() -> PathBuf {
     crate::config::data_dir().join("horst_atspi.py")
 }
 
-/// Schreibt den Helfer bei jedem Start neu (damit Updates ankommen). Best effort.
+/// Schreibt den Helfer bei jedem Start neu (damit Updates ankommen) und stellt sicher,
+/// dass die Accessibility-Bridge aktiv ist. Best effort.
 pub fn ensure_helper() {
     let path = helper_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(&path, HELPER_SCRIPT);
+    ensure_accessibility_enabled();
+}
+
+/// Aktiviert die GTK-Accessibility-Bridge (`toolkit-accessibility`). Ohne sie registrieren
+/// sich GTK-Programme gar nicht erst im AT-SPI-Baum — GUI-Steuerung wäre dann prinzipiell
+/// unmöglich, weil die Fenster für Horsti unsichtbar bleiben. Auf den meisten Desktops
+/// (und bei fast jedem Linux-Neuling) ist die Einstellung standardmäßig aus.
+///
+/// Wirkt für ab jetzt gestartete Programme. Best effort: setzt beide gebräuchlichen
+/// Schemata (GNOME + Cinnamon); ein fehlendes Schema schlägt still fehl.
+fn ensure_accessibility_enabled() {
+    for schema in ["org.gnome.desktop.interface", "org.cinnamon.desktop.interface"] {
+        let already_on = Command::new("gsettings")
+            .args(["get", schema, "toolkit-accessibility"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+            .unwrap_or(false);
+        if !already_on {
+            let _ = Command::new("gsettings")
+                .args(["set", schema, "toolkit-accessibility", "true"])
+                .output();
+        }
+    }
 }
 
 /// Ruft den Helfer mit einem Unterbefehl auf und gibt seine Ausgabe zurück.

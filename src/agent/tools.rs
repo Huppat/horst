@@ -441,15 +441,18 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 name: "lies_fenster".to_string(),
                 description: "Liest die Bedienelemente eines grafischen Fensters (Knöpfe, \
                     Textfelder, Auswahlfelder) mit Nummern — für Installations-Assistenten \
-                    und Dialoge. Ohne 'fenster' wird das gerade aktive Fenster gelesen. \
-                    Nutze dies VOR klicke_element/schreibe_in_feld, um die Nummern zu kennen."
+                    und Dialoge. Nutze dies VOR klicke_element/schreibe_in_feld, um die \
+                    Nummern zu kennen. WICHTIG: Grafische Programme mit run_shell OHNE '&' \
+                    starten (kein Hintergrund-Task) und danach 'fenster' mit einem Teil des \
+                    Fenstertitels angeben (z.B. \"Taschenrechner\") — dann wird kurz auf das \
+                    Fenster gewartet. Ohne 'fenster' wird das aktive Fenster genommen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "fenster": {
                             "type": "string",
-                            "description": "Teil des Fenstertitels (optional). Ohne Angabe: das aktive Fenster."
+                            "description": "Teil des Fenstertitels (empfohlen, z.B. \"Taschenrechner\"). Ohne Angabe: das aktive Fenster."
                         }
                     },
                     "required": []
