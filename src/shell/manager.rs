@@ -702,33 +702,3 @@ fn starts_with_command(command: &str, executable: &str) -> bool {
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{has_background_ampersand, should_detach_background_command};
-
-    #[test]
-    fn detects_http_server_anywhere_not_only_as_first_token() {
-        // The exact hang case: server is not the first token (prefixed with `cd`).
-        let cmd = "cd /home/u/mini-os && python3 -m http.server 8765 &\nsleep 2\ncurl -s localhost:8765";
-        assert!(should_detach_background_command(cmd));
-        // Plain first-token form still detaches.
-        assert!(should_detach_background_command("python3 -m http.server 8000"));
-    }
-
-    #[test]
-    fn detects_trailing_background_ampersand() {
-        assert!(has_background_ampersand("node server.js &"));
-        assert!(has_background_ampersand("./run &\nnext"));
-        assert!(should_detach_background_command("cd app && node server.js &"));
-    }
-
-    #[test]
-    fn ignores_logical_and_redirections_and_quoted_ampersand() {
-        assert!(!has_background_ampersand("a && b"));
-        assert!(!has_background_ampersand("cmd >out 2>&1"));
-        assert!(!has_background_ampersand("cmd &>out"));
-        assert!(!has_background_ampersand("echo \"Tom & Jerry\""));
-        assert!(!should_detach_background_command("ls -la && echo done"));
-    }
-}

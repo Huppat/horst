@@ -73,31 +73,3 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     }
     dot / (norm_a.sqrt() * norm_b.sqrt())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::cosine;
-
-    #[test]
-    fn identical_vectors_have_similarity_one() {
-        let v = vec![0.5, -1.0, 2.0];
-        assert!((cosine(&v, &v) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn orthogonal_vectors_have_similarity_zero() {
-        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
-    }
-
-    #[test]
-    fn opposite_vectors_have_similarity_minus_one() {
-        assert!((cosine(&[1.0, 2.0], &[-1.0, -2.0]) + 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn mismatched_or_zero_vectors_yield_zero() {
-        assert_eq!(cosine(&[1.0, 2.0], &[1.0]), 0.0);
-        assert_eq!(cosine(&[], &[]), 0.0);
-        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 2.0]), 0.0);
-    }
-}

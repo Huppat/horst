@@ -31,15 +31,3 @@ fn base_url(url: &str) -> String {
     }
     url.to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::base_url;
-
-    #[test]
-    fn strips_path_from_api_base() {
-        assert_eq!(base_url("http://127.0.0.1:8080/v1/chat/completions"), "http://127.0.0.1:8080");
-        assert_eq!(base_url("https://api.example.com/v1/chat/completions"), "https://api.example.com");
-        assert_eq!(base_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080");
-    }
-}

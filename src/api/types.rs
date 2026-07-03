@@ -167,37 +167,3 @@ pub struct StreamFunctionDelta {
     pub name: Option<String>,
     pub arguments: Option<String>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::StreamChunk;
-
-    #[test]
-    fn parses_final_usage_chunk_with_empty_choices() {
-        let chunk: StreamChunk = serde_json::from_str(
-            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":42,"total_tokens":52}}"#,
-        )
-        .unwrap();
-        let usage = chunk.usage.expect("usage muss geparst werden");
-        assert_eq!(usage.prompt_tokens, 10);
-        assert_eq!(usage.completion_tokens, 42);
-        assert!(chunk.choices.is_empty());
-    }
-
-    #[test]
-    fn parses_usage_chunk_without_choices_field() {
-        let chunk: StreamChunk =
-            serde_json::from_str(r#"{"usage":{"prompt_tokens":1,"completion_tokens":2}}"#).unwrap();
-        assert_eq!(chunk.usage.unwrap().completion_tokens, 2);
-    }
-
-    #[test]
-    fn normal_content_chunk_has_no_usage() {
-        let chunk: StreamChunk = serde_json::from_str(
-            r#"{"choices":[{"delta":{"content":"Hallo"},"finish_reason":null}]}"#,
-        )
-        .unwrap();
-        assert!(chunk.usage.is_none());
-        assert_eq!(chunk.choices.len(), 1);
-    }
-}

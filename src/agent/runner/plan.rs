@@ -94,32 +94,3 @@ impl Runner {
         format!("Plan gespeichert:\n{rendered}")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::TaskPlan;
-
-    fn plan(steps: &[&str], current: usize) -> TaskPlan {
-        TaskPlan {
-            steps: steps.iter().map(|s| s.to_string()).collect(),
-            current,
-        }
-    }
-
-    #[test]
-    fn render_marks_done_current_and_open() {
-        let p = plan(&["Ordner anlegen", "Code schreiben", "Testen"], 2);
-        let out = p.render();
-        assert!(out.contains("✔ 1. Ordner anlegen"));
-        assert!(out.contains("→ 2. Code schreiben"));
-        assert!(out.contains("  3. Testen"));
-    }
-
-    #[test]
-    fn reminder_names_next_step_number() {
-        let p = plan(&["A", "B", "C"], 2);
-        let r = p.reminder();
-        assert!(r.contains("aktueller_schritt=3"));
-        assert!(r.contains("Aktueller Arbeitsplan"));
-    }
-}

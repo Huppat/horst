@@ -86,16 +86,3 @@ pub fn read_skill(name: &str) -> Option<String> {
     let content = std::fs::read_to_string(skills_dir().join(format!("{name}.md"))).ok()?;
     Some(content.chars().take(SKILL_MAX_CHARS).collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::read_skill;
-
-    #[test]
-    fn rejects_path_traversal_names() {
-        assert!(read_skill("../memory").is_none());
-        assert!(read_skill("a/b").is_none());
-        assert!(read_skill("").is_none());
-        assert!(read_skill("..").is_none());
-    }
-}

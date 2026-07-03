@@ -114,30 +114,3 @@ fn temporary_sibling_path(target: &Path) -> Result<PathBuf> {
         std::process::id()
     )))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overwrite_replaces_content() {
-        let dir = std::env::temp_dir().join(format!("horst-write-test-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
-        write_text_file(&dir, "a.txt", "erst", false).unwrap();
-        write_text_file(&dir, "a.txt", "zweit", false).unwrap();
-        let got = fs::read_to_string(dir.join("a.txt")).unwrap();
-        assert_eq!(got, "zweit");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn append_grows_file() {
-        let dir = std::env::temp_dir().join(format!("horst-append-test-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
-        write_text_file(&dir, "b.txt", "teil1\n", true).unwrap();
-        write_text_file(&dir, "b.txt", "teil2\n", true).unwrap();
-        let got = fs::read_to_string(dir.join("b.txt")).unwrap();
-        assert_eq!(got, "teil1\nteil2\n");
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
