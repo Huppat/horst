@@ -122,12 +122,67 @@ function showToolRequest(id, command, reason) {
     pendingApproval = id;
 }
 
-function showQuestionDialog(id, question) {
+function showQuestionDialog(id, question, options = []) {
     const overlay = document.createElement('div');
     overlay.id = 'question-overlay';
+
+    // Auswahl-Modus: nummerierte Liste, bedienbar per Klick, Zahltaste oder Pfeil+Enter.
+    if (Array.isArray(options) && options.length > 0) {
+        const rows = options.map((opt, i) =>
+            `<div class="question-option" data-idx="${i}">` +
+            `<span class="opt-num">${i + 1}</span>` +
+            `<span class="opt-label">${escapeHtml(opt)}</span></div>`).join('');
+        overlay.innerHTML = `
+            <div id="question-box">
+                <div id="question-title">Horsti fragt:</div>
+                <div id="question-text">${escapeHtml(question)}</div>
+                <div id="question-options">${rows}</div>
+                <div id="question-buttons">
+                    <button id="question-cancel">Abbrechen</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+
+        const rowEls = Array.from(overlay.querySelectorAll('.question-option'));
+        let sel = 0;
+        const mark = (i) => {
+            sel = (i + rowEls.length) % rowEls.length;
+            rowEls.forEach((o, k) => o.classList.toggle('selected', k === sel));
+            rowEls[sel].scrollIntoView({ block: 'nearest' });
+        };
+        const finish = (value) => {
+            document.removeEventListener('keydown', onKey);
+            overlay.remove();
+            window.horst.send({ type: 'answer', id, value });
+        };
+        const choose = (i) => finish(options[i]);
+        const cancel = () => finish('');
+
+        rowEls.forEach((o, i) => {
+            o.onclick = () => choose(i);
+            o.onmousemove = () => mark(i);
+        });
+        overlay.querySelector('#question-cancel').onclick = cancel;
+
+        const onKey = (e) => {
+            if (e.key === 'ArrowDown') { e.preventDefault(); mark(sel + 1); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); mark(sel - 1); }
+            else if (e.key === 'Enter') { e.preventDefault(); choose(sel); }
+            else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+            else if (/^[1-9]$/.test(e.key)) {
+                const i = parseInt(e.key, 10) - 1;
+                if (i < rowEls.length) { e.preventDefault(); choose(i); }
+            }
+        };
+        document.addEventListener('keydown', onKey);
+        mark(0);
+        return;
+    }
+
+    // Freitext-Modus.
     overlay.innerHTML = `
         <div id="question-box">
-            <div id="question-title">Horst fragt:</div>
+            <div id="question-title">Horsti fragt:</div>
             <div id="question-text">${escapeHtml(question)}</div>
             <input type="text" id="question-field" placeholder="Deine Antwort…" autocomplete="off" />
             <div id="question-buttons">
@@ -299,7 +354,7 @@ window.horst.onMessage((msg) => {
         case 'question_request':
             removeTyping();
             currentHorstBubble = null;
-            showQuestionDialog(msg.id, msg.question);
+            showQuestionDialog(msg.id, msg.question, msg.options || []);
             break;
 
         case 'password_request':

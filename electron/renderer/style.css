@@ -472,6 +472,48 @@ body {
   box-sizing: border-box;
 }
 #question-field:focus { border-color: var(--accent); }
+
+/* Auswahl-Liste (klickbar + per Zahl/Pfeil bedienbar) */
+#question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+}
+.question-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--text);
+}
+.question-option.selected {
+  border-color: var(--accent);
+  background: var(--user-bg);
+}
+.question-option .opt-num {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+.question-option.selected .opt-num { background: var(--accent); color: #1a1a2e; }
+.question-option .opt-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 #question-buttons {
   display: flex;
   gap: 8px;

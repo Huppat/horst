@@ -421,7 +421,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                     seine Antwort, bevor die Arbeit weitergeht. Nutze dies, wenn eine \
                     wichtige Information fehlt, ohne die du nicht sinnvoll weitermachen \
                     kannst — z.B. welche Variante gewünscht ist, welchen Namen etwas haben \
-                    soll, oder ob eine bestimmte Aktion wirklich gewollt ist."
+                    soll, oder ob eine bestimmte Aktion wirklich gewollt ist. Gib bei einer \
+                    Auswahl 'optionen' an — der Nutzer wählt dann bequem per Klick, Zahl oder \
+                    Pfeiltasten, und du bekommst den gewählten Text als Antwort. Genau so \
+                    lässt du den Nutzer das richtige Fenster wählen, wenn lies_fenster mehrere \
+                    sichtbare Fenster meldet."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -429,6 +433,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "frage": {
                             "type": "string",
                             "description": "Die Frage an den Nutzer, klar und knapp formuliert"
+                        },
+                        "optionen": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optionale Auswahlmöglichkeiten (z.B. Fenstertitel). Ohne Angabe: freie Texteingabe."
                         }
                     },
                     "required": ["frage"]

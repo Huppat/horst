@@ -72,7 +72,9 @@ pub enum BackendMsg {
     Token { id: String, text: String },
     ToolRequest { id: String, command: String, reason: String },
     PasswordRequest { id: String },
-    QuestionRequest { id: String, question: String },
+    /// `options` leer = Freitext-Antwort; sonst zeigt die UI eine wählbare Liste
+    /// (klickbar, per Zahl oder Pfeil+Enter), deren gewählter Text als Antwort zurückkommt.
+    QuestionRequest { id: String, question: String, options: Vec<String> },
     ToolResult { id: String, ok: bool, tool: String, label: Option<String>, output: String },
     Done { id: String, text: String },
     Error { id: String, message: String },

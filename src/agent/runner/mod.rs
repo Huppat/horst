@@ -392,7 +392,9 @@ impl Runner {
 
     /// Stellt dem Nutzer eine Frage und wartet auf seine Antwort (max. 10 Min.).
     /// Gibt `None` zurück, wenn der Nutzer abbricht oder die Zeit abläuft.
-    pub(super) async fn ask_user(&self, question: &str) -> Option<String> {
+    /// Fragt den Nutzer und wartet auf die Antwort. Leere `options` = Freitext,
+    /// sonst zeigt die UI eine wählbare Liste und liefert den gewählten Text.
+    pub(super) async fn ask_user_choice(&self, question: &str, options: Vec<String>) -> Option<String> {
         let (tx, rx) = oneshot::channel::<String>();
         {
             let mut map = self.questions.lock().unwrap();
@@ -401,6 +403,7 @@ impl Runner {
         if self.tx.send(BackendMsg::QuestionRequest {
             id: self.task_id.clone(),
             question: question.to_string(),
+            options,
         }).await.is_err() {
             return None;
         }

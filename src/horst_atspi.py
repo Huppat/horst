@@ -115,7 +115,9 @@ def no_window_error():
     if wins:
         liste = '; '.join(wins[:15])
         return ("FEHLER: Zielfenster nicht gefunden. Sichtbare Fenster: " + liste +
-                ". Gib den passenden Titel als 'fenster' mit.")
+                ". Gib den passenden Titel als 'fenster' mit. Wenn unklar ist, welches "
+                "gemeint ist, frage den Nutzer mit frage_nutzer und diesen Fenstertiteln "
+                "als 'optionen'.")
     return ("FEHLER: AT-SPI sieht kein einziges Fenster. Entweder ist noch keins offen, "
             "oder die Accessibility-Bridge greift noch nicht — dann das Zielprogramm einmal "
             "neu starten.")
