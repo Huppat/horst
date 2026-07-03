@@ -43,6 +43,11 @@
         "gir1.2-atspi-2.0",
         "xdotool",
         "wmctrl"
+      ],
+      "fpm": [
+        "--name", "horsti",
+        "--replaces", "horst",
+        "--conflicts", "horst"
       ]
     }
   }
