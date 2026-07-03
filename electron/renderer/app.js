@@ -644,6 +644,11 @@ function setMode(mode) {
     }
 }
 
+// OpenRouter-Key im Browser holen (öffnet extern, nicht im App-Fenster)
+document.getElementById('btn-get-key').addEventListener('click', () => {
+    window.horst.openExternal('https://openrouter.ai/keys');
+});
+
 // API-Key anzeigen/verbergen
 document.getElementById('btn-show-key').addEventListener('click', () => {
     const isPassword = apiKeyField.type === 'password';
@@ -712,18 +717,35 @@ function applyConfigToPanel(cfg) {
     compactValue.textContent = `${percent} %`;
 }
 
-// Modellliste füllen
+// Modellliste füllen — in drei Gruppen (gratis+Tools, günstig+Tools, Rest), mit
+// Text-Badges. In <option> ist kein HTML möglich, deshalb Badges als Text-Suffix.
 function populateModelList(models) {
     modelsLoading.classList.add('hidden');
     document.getElementById('btn-fetch-models').disabled = false;
 
     modelSelect.innerHTML = '<option value="">— Modell wählen —</option>';
-    models.forEach(m => {
-        const opt = document.createElement('option');
-        opt.value = m.id;
-        opt.textContent = `${m.name || m.id} (${m.context})`;
-        opt.title = m.description;
-        modelSelect.appendChild(opt);
+
+    const groups = [
+        { id: 0, label: '🆓 Gratis · Tool-fähig' },
+        { id: 1, label: '💰 Günstig · Tool-fähig' },
+        { id: 2, label: 'Übrige (teurer oder ohne Tools)' },
+    ];
+
+    groups.forEach(g => {
+        const inGroup = models.filter(m => m.group === g.id);
+        if (inGroup.length === 0) return;
+        const og = document.createElement('optgroup');
+        og.label = g.label;
+        inGroup.forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m.id;
+            const price = m.free ? 'GRATIS' : m.price_label;
+            const warn = m.tools ? '' : '⚠ ohne Tools · ';
+            opt.textContent = `${m.name || m.id} (${m.context}) — ${warn}${price}`;
+            opt.title = m.description;
+            og.appendChild(opt);
+        });
+        modelSelect.appendChild(og);
     });
 }
 

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, screen, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -109,6 +109,13 @@ ipcMain.handle('get-thinking-lines', () => {
 
 // Versionsnummer aus package.json (mit Cargo.toml gekoppelt) für die Titelleiste.
 ipcMain.handle('get-version', () => app.getVersion());
+
+// Link im Standard-Browser des Systems öffnen (nur https, nie im App-Fenster).
+ipcMain.on('open-external', (_event, url) => {
+    if (typeof url === 'string' && url.startsWith('https://')) {
+        shell.openExternal(url);
+    }
+});
 
 // Datei-Dialog (beliebige Datei) — gibt den gewählten Pfad zurück (oder null)
 ipcMain.handle('pick-file', async () => {

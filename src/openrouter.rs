@@ -179,6 +179,63 @@ struct OrModel {
     /// Von OpenRouter deklarierte Parameter-Unterstützung (z.B. "tools").
     #[serde(default)]
     supported_parameters: Vec<String>,
+    #[serde(default)]
+    pricing: Option<OrPricing>,
+    #[serde(default)]
+    top_provider: Option<OrTopProvider>,
+}
+
+/// Preise als Strings pro Token (z.B. "0.00000003"). "0" bzw. fehlend = kostenlos.
+#[derive(Debug, Deserialize, Clone, Default)]
+struct OrPricing {
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    completion: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone, Default)]
+struct OrTopProvider {
+    /// Maximale Ausgabelänge pro Anfrage. Bester verfügbarer Näherungswert dafür,
+    /// wie weit ein Gratis-Modell in einem Rutsch kommt (OpenRouter legt kein echtes
+    /// Token-Tageskontingent pro Modell offen).
+    #[serde(default)]
+    max_completion_tokens: Option<u64>,
+}
+
+impl OrModel {
+    fn supports_tools(&self) -> bool {
+        self.supported_parameters.iter().any(|p| p == "tools")
+    }
+
+    /// Preis pro 1M Ausgabe-Tokens in US-Dollar. `None`, wenn kein Preis bekannt ist
+    /// (z.B. der variabel bepreiste Auto-Router `openrouter/auto`).
+    fn price_per_million(&self) -> Option<f64> {
+        let p = self.pricing.as_ref()?;
+        let prompt = p.prompt.as_deref().and_then(|s| s.parse::<f64>().ok());
+        let completion = p.completion.as_deref().and_then(|s| s.parse::<f64>().ok());
+        match (prompt, completion) {
+            (Some(pr), Some(co)) if pr >= 0.0 && co >= 0.0 => Some(co * 1_000_000.0),
+            _ => None, // negativer/fehlender Preis = variabel (Auto-Router)
+        }
+    }
+
+    fn is_free(&self) -> bool {
+        matches!(self.price_per_million(), Some(v) if v == 0.0)
+            && self
+                .pricing
+                .as_ref()
+                .and_then(|p| p.prompt.as_deref())
+                .and_then(|s| s.parse::<f64>().ok())
+                == Some(0.0)
+    }
+
+    fn max_out(&self) -> u64 {
+        self.top_provider
+            .as_ref()
+            .and_then(|t| t.max_completion_tokens)
+            .unwrap_or(0)
+    }
 }
 
 // ── Öffentliche Modell-Info (ans Electron geschickt) ─────────────────────────
@@ -189,6 +246,16 @@ pub struct ModelInfo {
     pub name: String,
     pub description: String,
     pub context: String,
+    /// Gruppe fürs Dropdown: 0 = gratis + tool-fähig, 1 = günstig bezahlt + tool-fähig,
+    /// 2 = übrige (teurer oder ohne Tool-Unterstützung).
+    pub group: u8,
+    /// Kostenlos nutzbar.
+    pub free: bool,
+    /// Unterstützt Tool-Aufrufe (Horst braucht das, um wirklich zu handeln statt die
+    /// Ausführung nur im Text nachzuspielen).
+    pub tools: bool,
+    /// Kurzes Preisschild fürs Badge: "GRATIS", "$0,03/1M" oder "variabel".
+    pub price_label: String,
 }
 
 /// Lädt die Liste der verfügbaren Modelle von OpenRouter.
@@ -210,108 +277,88 @@ pub async fn fetch_models(api_key: &str) -> Result<Vec<ModelInfo>> {
         .json::<OrModelsResponse>()
         .await?;
 
-    let mut models: Vec<ModelInfo> = resp
-        .data
-        .into_iter()
-        // Nur Modelle, die Tool-Aufrufe unterstützen — Horst ist ein Agent, ohne
-        // Tools "spielt" ein Modell die Ausführung nur im Antworttext nach.
-        .filter(|m| m.supported_parameters.iter().any(|p| p == "tools"))
-        // Kleine Modelle raus. Nur wenn im id/Namen eine Parameterzahl erkennbar ist
-        // (z.B. "70b") UND diese unter 80B liegt. Ohne erkennbare Zahl (GPT-4, Claude,
-        // Gemini usw. legen ihre Größe nie offen) bleibt das Modell drin.
-        .filter(|m| match model_param_billions(&m.id) {
-            Some(b) => b >= 80.0,
-            None => true,
-        })
-        .map(|m| {
-            let context = m
-                .context_length
-                .map(|c| {
-                    if c >= 1_000_000 {
-                        format!("{}M", c / 1_000_000)
-                    } else if c >= 1_000 {
-                        format!("{}K", c / 1_000)
-                    } else {
-                        c.to_string()
-                    }
-                })
-                .unwrap_or_else(|| "-".to_string());
+    let mut raw = resp.data;
 
-            ModelInfo {
-                id: m.id,
-                name: m.name.unwrap_or_default(),
-                description: m
-                    .description
-                    .unwrap_or_default()
-                    .chars()
-                    .take(100)
-                    .collect(),
-                context,
-            }
-        })
-        .collect();
+    // Sortierung: erst nach Gruppe (gratis+Tools → günstig+Tools → Rest), dann innerhalb.
+    raw.sort_by(|a, b| group_of(a).cmp(&group_of(b)).then_with(|| within_group_cmp(a, b)));
 
-    // Reihenfolge: openrouter/ → nvidia/ → qwen/ → google/ → Rest alphabetisch nach Name.
-    models.sort_by(|a, b| {
-        provider_rank(&a.id)
-            .cmp(&provider_rank(&b.id))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
+    let models = raw.into_iter().map(build_model_info).collect();
     Ok(models)
 }
 
-/// Rang für die Sortierreihenfolge nach Anbieter-Präfix der Modell-id.
-fn provider_rank(id: &str) -> u8 {
-    let id = id.to_lowercase();
-    if id.starts_with("openrouter/") {
-        0
-    } else if id.starts_with("nvidia/") {
-        1
-    } else if id.starts_with("qwen/") {
-        2
-    } else if id.starts_with("google/") {
-        3
-    } else {
-        4
+/// Gruppe eines Modells fürs Dropdown (siehe ModelInfo::group).
+fn group_of(m: &OrModel) -> u8 {
+    match (m.supports_tools(), m.is_free()) {
+        (true, true) => 0,
+        (true, false) => 1,
+        (false, _) => 2,
     }
 }
 
-/// Sucht im Modell-id nach einer Parameterzahl wie "70b" oder "8x7b" und gibt sie in
-/// Milliarden zurück. `None`, wenn keine Zahl erkennbar ist (z.B. bei geschlossenen
-/// Modellen, die ihre Größe nicht offenlegen).
-fn model_param_billions(id: &str) -> Option<f64> {
-    let lower = id.to_lowercase();
-    let bytes = lower.as_bytes();
-    for (i, _) in lower.match_indices('b') {
-        // "b" muss direkt nach einer Ziffer stehen und darf nicht Teil eines
-        // anderen Worts sein (z.B. "base", "beta").
-        if i == 0 || !bytes[i - 1].is_ascii_digit() {
-            continue;
+/// Sortierung innerhalb einer Gruppe. Setzt voraus, dass a und b in derselben Gruppe liegen.
+fn within_group_cmp(a: &OrModel, b: &OrModel) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match group_of(a) {
+        // Gratis + Tools: nach "Durchhaltevermögen" (max Ausgabe) absteigend. Der
+        // Auto-Router openrouter/free wandert ans Ende der Gruppe (wählt mal Nicht-Tool-
+        // Modelle), bleibt aber drin.
+        0 => {
+            let a_last = a.id == "openrouter/free";
+            let b_last = b.id == "openrouter/free";
+            a_last
+                .cmp(&b_last)
+                .then_with(|| b.max_out().cmp(&a.max_out()))
+                .then_with(|| a.id.cmp(&b.id))
         }
-        let is_word_boundary = bytes.get(i + 1).map_or(true, |c| !c.is_ascii_alphabetic());
-        if !is_word_boundary {
-            continue;
+        // Günstig bezahlt + Tools: nach Preis aufsteigend; variabel bepreiste (Auto-Router)
+        // ans Ende.
+        1 => {
+            let pa = a.price_per_million().unwrap_or(f64::MAX);
+            let pb = b.price_per_million().unwrap_or(f64::MAX);
+            pa.partial_cmp(&pb)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.id.cmp(&b.id))
         }
-        // Zahl (inkl. Dezimalpunkt) rückwärts vom "b" einsammeln.
-        let start = lower[..i]
-            .rfind(|c: char| !c.is_ascii_digit() && c != '.')
-            .map_or(0, |p| p + 1);
-        if let Ok(num) = lower[start..i].parse::<f64>() {
-            // "8x7b" (Mixture-of-Experts) → Gesamtgröße = Faktor * Einzelgröße.
-            if start > 0 && bytes[start - 1] == b'x' {
-                let factor_end = start - 1;
-                let factor_start = lower[..factor_end]
-                    .rfind(|c: char| !c.is_ascii_digit())
-                    .map_or(0, |p| p + 1);
-                if let Ok(factor) = lower[factor_start..factor_end].parse::<f64>() {
-                    return Some(factor * num);
-                }
-            }
-            return Some(num);
-        }
+        // Rest: alphabetisch.
+        _ => a.id.to_lowercase().cmp(&b.id.to_lowercase()),
     }
-    None
+}
+
+/// Baut die ans Frontend geschickte Modell-Info aus einem rohen OpenRouter-Modell.
+fn build_model_info(m: OrModel) -> ModelInfo {
+    let free = m.is_free();
+    let tools = m.supports_tools();
+    let group = group_of(&m);
+    let price_label = if free {
+        "GRATIS".to_string()
+    } else {
+        match m.price_per_million() {
+            Some(v) if v < 1.0 => format!("${:.3}/1M", v).replace('.', ","),
+            Some(v) => format!("${:.2}/1M", v).replace('.', ","),
+            None => "variabel".to_string(),
+        }
+    };
+    let context = fmt_context(m.context_length);
+    ModelInfo {
+        id: m.id,
+        name: m.name.unwrap_or_default(),
+        description: m.description.unwrap_or_default().chars().take(100).collect(),
+        context,
+        group,
+        free,
+        tools,
+        price_label,
+    }
+}
+
+/// Kontextlänge menschenlesbar: 1048576 → "1M", 131072 → "131K".
+fn fmt_context(len: Option<u64>) -> String {
+    match len {
+        Some(c) if c >= 1_000_000 => format!("{}M", c / 1_000_000),
+        Some(c) if c >= 1_000 => format!("{}K", c / 1_000),
+        Some(c) => c.to_string(),
+        None => "-".to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -355,34 +402,64 @@ mod tests {
         assert_eq!(cfg.openrouter_model, "qwen/qwen-2.5-72b-instruct");
     }
 
-    #[test]
-    fn parses_plain_billion_size() {
-        assert_eq!(model_param_billions("meta-llama/llama-3.1-70b-instruct"), Some(70.0));
-        assert_eq!(model_param_billions("meta-llama/llama-3.1-8b-instruct"), Some(8.0));
+    fn model(id: &str, tools: bool, prompt: Option<&str>, completion: Option<&str>, max_out: Option<u64>) -> OrModel {
+        OrModel {
+            id: id.to_string(),
+            name: Some(id.to_string()),
+            description: None,
+            context_length: Some(131072),
+            supported_parameters: if tools { vec!["tools".to_string()] } else { vec![] },
+            pricing: Some(OrPricing {
+                prompt: prompt.map(str::to_string),
+                completion: completion.map(str::to_string),
+            }),
+            top_provider: Some(OrTopProvider { max_completion_tokens: max_out }),
+        }
     }
 
     #[test]
-    fn parses_moe_factor_size() {
-        assert_eq!(model_param_billions("mistralai/mixtral-8x7b-instruct"), Some(56.0));
+    fn groups_free_tool_paid_tool_and_rest() {
+        // gratis + tools
+        assert_eq!(group_of(&model("a/free", true, Some("0"), Some("0"), None)), 0);
+        // bezahlt + tools
+        assert_eq!(group_of(&model("a/paid", true, Some("0.00000001"), Some("0.00000003"), None)), 1);
+        // ohne tools → Rest (egal ob gratis)
+        assert_eq!(group_of(&model("a/notools-free", false, Some("0"), Some("0"), None)), 2);
+        assert_eq!(group_of(&model("a/notools-paid", false, Some("0.001"), Some("0.001"), None)), 2);
     }
 
     #[test]
-    fn ignores_words_ending_in_b() {
-        assert_eq!(model_param_billions("openai/gpt-4-base"), None);
-        assert_eq!(model_param_billions("anthropic/claude-3-beta"), None);
+    fn free_group_sorts_by_max_out_desc_with_autorouter_last() {
+        let big = model("a/big", true, Some("0"), Some("0"), Some(262144));
+        let small = model("a/small", true, Some("0"), Some("0"), Some(32768));
+        let router = model("openrouter/free", true, Some("0"), Some("0"), Some(999999));
+        // größeres max_out zuerst
+        assert_eq!(within_group_cmp(&big, &small), std::cmp::Ordering::Less);
+        // Auto-Router trotz riesigem max_out ans Ende
+        assert_eq!(within_group_cmp(&router, &big), std::cmp::Ordering::Greater);
     }
 
     #[test]
-    fn returns_none_for_undisclosed_size() {
-        assert_eq!(model_param_billions("google/gemini-pro-1.5"), None);
-        assert_eq!(model_param_billions("anthropic/claude-3.5-sonnet"), None);
+    fn paid_group_sorts_by_price_asc_with_variable_last() {
+        let cheap = model("a/cheap", true, Some("0.00000001"), Some("0.00000003"), None);
+        let pricey = model("a/pricey", true, Some("0.000001"), Some("0.000003"), None);
+        let variable = model("openrouter/auto", true, Some("-1"), Some("-1"), None);
+        assert_eq!(within_group_cmp(&cheap, &pricey), std::cmp::Ordering::Less);
+        // variabel bepreist ans Ende
+        assert_eq!(within_group_cmp(&variable, &pricey), std::cmp::Ordering::Greater);
     }
 
     #[test]
-    fn provider_rank_orders_correctly() {
-        assert!(provider_rank("openrouter/auto") < provider_rank("nvidia/foo"));
-        assert!(provider_rank("nvidia/foo") < provider_rank("qwen/bar"));
-        assert!(provider_rank("qwen/bar") < provider_rank("google/baz"));
-        assert!(provider_rank("google/baz") < provider_rank("meta-llama/other"));
+    fn build_info_labels_free_and_paid() {
+        let free = build_model_info(model("a/free", true, Some("0"), Some("0"), None));
+        assert!(free.free && free.tools && free.group == 0);
+        assert_eq!(free.price_label, "GRATIS");
+
+        let paid = build_model_info(model("a/paid", true, Some("0.00000001"), Some("0.00000003"), None));
+        assert!(!paid.free && paid.tools && paid.group == 1);
+        assert_eq!(paid.price_label, "$0,030/1M"); // 0.00000003 * 1e6 = 0.03
+
+        let notool = build_model_info(model("a/x", false, Some("0.001"), Some("0.001"), None));
+        assert!(!notool.tools && notool.group == 2);
     }
 }

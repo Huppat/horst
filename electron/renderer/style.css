@@ -197,6 +197,40 @@ body {
 }
 #btn-show-key:hover { color: var(--text); }
 
+/* OpenRouter-Werbe-/Hinweiskasten */
+#openrouter-promo {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+#openrouter-promo .promo-head {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+#openrouter-promo .promo-text {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+.promo-btn {
+  width: 100%;
+  background: var(--accent);
+  color: #1a1a2e;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+.promo-btn:hover { filter: brightness(1.1); }
+
 /* Modell-Zeile */
 .model-row {
   display: flex;

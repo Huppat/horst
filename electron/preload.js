@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('horst', {
     getThinkingLines: () => ipcRenderer.invoke('get-thinking-lines'),
     loadInputHistory: () => ipcRenderer.invoke('load-input-history'),
     saveInputHistory: (history) => ipcRenderer.send('save-input-history', history),
+    openExternal: (url) => ipcRenderer.send('open-external', url),
 });
