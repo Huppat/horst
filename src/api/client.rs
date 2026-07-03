@@ -292,6 +292,24 @@ impl LlmClient {
             })
             .collect();
 
+        // Rettungsanker: Tool-Call als roher Text (<tool_call>…</tool_call>) statt über
+        // die API-Struktur — typisch für lokales Qwen. Herausfischen und als echten
+        // Tool-Call behandeln, der Tag-Müll verschwindet aus dem Antworttext.
+        let mut content_buf = content_buf;
+        let mut tool_calls = tool_calls;
+        if tool_calls.is_empty() && content_buf.contains("tool_call>") {
+            if let Some((cleaned, call)) =
+                crate::api::native_tool::extract_native_tool_call(&content_buf)
+            {
+                tracing::info!(
+                    "Nativer <tool_call> im Antworttext erkannt und übernommen: {}",
+                    call.function.name
+                );
+                content_buf = cleaned;
+                tool_calls.push(call);
+            }
+        }
+
         // Diagnose-Netz: Antwort leer, aber das Modell hat gedacht → das Modell hat seinen
         // Text ins Reasoning-Feld gesteckt (sollte durch "reasoning: enabled=false" im
         // Request nicht mehr passieren — falls doch, hier sichtbar machen).

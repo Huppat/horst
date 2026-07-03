@@ -5,6 +5,7 @@
 /// Untermodulen (web_tools, fs_tools, memory_tools, system_tools, vision_tools,
 /// shell_tools) als weitere `impl Runner`-Blöcke.
 
+mod action_tracker;
 mod fs_tools;
 mod gui_tools;
 mod interaction_tools;
@@ -57,31 +58,11 @@ fn tool_display_label(name: &str, args: &serde_json::Value) -> Option<String> {
     args[field].as_str().map(|s| s.to_string())
 }
 
-/// Erkennt, ob sich Horst in einer Schleife wiederholt. Geprüft werden Zyklen der
-/// Länge 1–3 am Ende der Aufruf-Folge:
-///   Länge 1 (immer dasselbe):   5 Wiederholungen
-///   Länge 2 (Doppelschleife):   3 Durchläufe
-///   Länge 3:                    3 Durchläufe
-fn is_repeating_loop(recent: &[String]) -> bool {
-    for (cycle_len, min_reps) in [(1usize, 5usize), (2, 3), (3, 3)] {
-        let needed = cycle_len * min_reps;
-        if recent.len() < needed {
-            continue;
-        }
-        let tail = &recent[recent.len() - needed..];
-        let pattern = &tail[..cycle_len];
-        if tail.chunks(cycle_len).all(|chunk| chunk == pattern) {
-            return true;
-        }
-    }
-    false
-}
-
 /// Erkennt, ob ein Werkzeug innerhalb der letzten Aufrufe wiederholt gescheitert ist —
-/// unabhängig von exakter Aufeinanderfolge (im Gegensatz zu `is_repeating_loop`). Das ist der
+/// unabhängig von exakter Aufeinanderfolge (im Gegensatz zum ActionTracker). Das ist der
 /// eigentliche Fix für den Kontextüberlauf vom 2026-07-01: `run_shell` scheiterte immer
 /// wieder mit leeren Argumenten, aber zwischendurch lagen echte, unterschiedliche Aufrufe —
-/// ein rein konsekutiver Zähler (wie `is_repeating_loop` oder das alte Sancho2-Projekt es
+/// ein rein konsekutiver Zähler (wie das alte Sancho2-Projekt es
 /// machen) setzt sich dabei jedes Mal zurück und greift nie. Gibt den Namen des betroffenen
 /// Werkzeugs zurück, wenn die Schwelle im Fenster erreicht ist.
 fn is_repeated_tool_failure(recent_failed: &[String]) -> Option<&str> {
@@ -470,9 +451,12 @@ impl Runner {
     async fn run_inner(&mut self) -> Result<()> {
         let tools = tools::tool_definitions();
 
-        // Fingerabdrücke der letzten Werkzeug-Aufrufe für die Schleifen-Erkennung.
-        // Keine feste Schrittgrenze — Horst läuft, bis er eine echte Antwort hat.
-        let mut recent_calls: Vec<String> = Vec::new();
+        // Wiederholungs-Schutz (aus Sancho portiert): identische Aktionen in Folge
+        // werden erst gebremst, dann abgebrochen. Keine feste Schrittgrenze — Horst
+        // läuft, bis er eine echte Antwort hat oder ehrlich aufgibt.
+        let mut tracker = action_tracker::ActionTracker::default();
+        // Wie viele Werkzeuge in diesem Task tatsächlich ausgeführt wurden.
+        let mut tools_executed: usize = 0;
 
         // Namen der Werkzeuge, deren letzte Aufrufe fehlschlugen (Validierung oder
         // Ausführung) — Häufigkeits-Fenster für `is_repeated_tool_failure`.
@@ -531,7 +515,7 @@ impl Runner {
                 // Ausführung nur nachgespielt: Befehle im Text, aber kein einziger
                 // Werkzeug-Aufruf im ganzen Task.
                 let fakes_execution =
-                    !is_empty && recent_calls.is_empty() && fakes_execution_in_text(&text);
+                    !is_empty && tools_executed == 0 && fakes_execution_in_text(&text);
 
                 // Einmal hart anstupsen und im selben Task einen echten Versuch erzwingen.
                 if (repeats || is_empty || cut_off_before_action || fakes_execution)
@@ -590,10 +574,50 @@ impl Runner {
                     &tool_call.function.name,
                     &tool_call.function.arguments,
                 );
+                let fingerprint = match &validation {
+                    Ok(v) => v.fingerprint.clone(),
+                    Err(_) => format!("{}::invalid", tool_call.function.name),
+                };
+
+                // Wiederholungs-Schutz (Sancho-Mechanik): exakt dieselbe Aktion wird nach
+                // zu vielen Durchläufen NICHT mehr ausgeführt — erst Anstupser, dann
+                // ehrliches Aufgeben. Jede andere Aktion setzt alles zurück.
+                match tracker.register(fingerprint) {
+                    action_tracker::RepeatCheck::Proceed => {}
+                    action_tracker::RepeatCheck::Nudge => {
+                        warn!("Identische Aktion zu oft wiederholt — Ausführung blockiert, Modell wird angestupst");
+                        self.history.commit_tool_result(
+                            &tool_call.id,
+                            &tool_call.function.name,
+                            "FEHLER: Du hast exakt dieselbe Aktion mehrfach ohne neues \
+                            Ergebnis wiederholt — sie wurde jetzt NICHT erneut ausgeführt. \
+                            Wähle einen klar anderen Weg, oder gib eine endgültige Antwort, \
+                            wenn du genug weißt oder feststeckst. Diesen identischen Aufruf \
+                            nicht noch einmal senden."
+                                .to_string(),
+                        );
+                        continue;
+                    }
+                    action_tracker::RepeatCheck::GiveUp => {
+                        let message = "Ich hänge in einer Wiederholungsschleife fest \
+                            (dieselbe Aktion mehrfach ohne Fortschritt) und komme so nicht \
+                            weiter. Formulier die Aufgabe gern anders oder gib mir einen \
+                            Hinweis, was als Nächstes sinnvoll ist."
+                            .to_string();
+                        let conv_text = match action_summary(&files_touched, &commands_run) {
+                            Some(a) => format!("{message}\n\n{a}"),
+                            None => message.clone(),
+                        };
+                        self.finish_task(message, &conv_text).await?;
+                        return Ok(());
+                    }
+                }
+
                 let result_content = match &validation {
                     Ok(_) => self.execute_tool(&tool_call).await,
                     Err(msg) => msg.clone(),
                 };
+                tools_executed += 1;
                 let ok = !result_content.starts_with("FEHLER:");
 
                 // Buchführung für Verifikations-Nudge und Aktions-Protokoll.
@@ -643,32 +667,12 @@ impl Runner {
                     result_content,
                 );
 
-                let fingerprint = match &validation {
-                    Ok(v) => v.fingerprint.clone(),
-                    Err(_) => format!("{}::invalid", tool_call.function.name),
-                };
-                recent_calls.push(fingerprint);
-                if recent_calls.len() > 16 {
-                    recent_calls.remove(0);
-                }
-
                 if !ok {
                     recent_failures.push(tool_call.function.name.clone());
                     if recent_failures.len() > FAILURE_WINDOW {
                         recent_failures.remove(0);
                     }
                 }
-            }
-
-            // ── Schleifen-Erkennung: exakt wiederholte Aufruf-Ketten ──
-            if is_repeating_loop(&recent_calls) {
-                warn!("Wiederholungs-Schleife erkannt — Modell wird angestupst");
-                self.history.commit_user_message(
-                    "Du wiederholst denselben Ablauf immer wieder. Überdenke deinen Ansatz — \
-                    versuche einen anderen Weg oder antworte direkt, falls du genug Informationen hast."
-                        .to_string(),
-                );
-                recent_calls.clear();
             }
 
             // ── Häufigkeits-basierte Fehlschlag-Erkennung: dasselbe Werkzeug scheitert
@@ -830,7 +834,7 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{action_summary, is_near_repeat, is_repeated_tool_failure, is_repeating_loop};
+    use super::{action_summary, is_near_repeat, is_repeated_tool_failure};
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -908,64 +912,18 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn detects_five_identical_in_a_row() {
-        assert!(is_repeating_loop(&seq(&["A", "A", "A", "A", "A"])));
-    }
 
-    #[test]
-    fn four_identical_is_not_yet_a_loop() {
-        assert!(!is_repeating_loop(&seq(&["A", "A", "A", "A"])));
-    }
 
-    #[test]
-    fn detects_alternating_double_loop() {
-        assert!(is_repeating_loop(&seq(&["A", "B", "A", "B", "A", "B"])));
-    }
 
-    #[test]
-    fn two_alternations_are_not_yet_a_loop() {
-        assert!(!is_repeating_loop(&seq(&["A", "B", "A", "B"])));
-    }
 
-    #[test]
-    fn detects_triple_cycle() {
-        assert!(is_repeating_loop(&seq(&["A", "B", "C", "A", "B", "C", "A", "B", "C"])));
-    }
 
-    #[test]
-    fn varied_work_is_not_a_loop() {
-        assert!(!is_repeating_loop(&seq(&["A", "B", "C", "D", "E", "A", "F"])));
-    }
 
-    #[test]
-    fn loop_detected_only_at_the_end() {
-        assert!(!is_repeating_loop(&seq(&["A", "A", "A", "A", "A", "B", "C"])));
-    }
 
     /// Regressionstest für den echten Vorfall vom 2026-07-01: `run_shell` scheiterte
     /// wiederholt mit leeren Argumenten, aber zwischendurch liefen echte, unterschiedliche
     /// Aufrufe — die exakte Konsekutiv-Erkennung (auch im alten Sancho2-Projekt so gebaut)
     /// wird davon getäuscht und feuert nie. Der neue Häufigkeits-Detektor lässt sich davon
     /// nicht täuschen, weil nur fehlgeschlagene Aufrufe überhaupt ins Fenster kommen.
-    #[test]
-    fn alternating_failures_dodge_exact_repeat_detector_but_not_frequency_detector() {
-        // Exakte Aufruf-Fingerabdrücke wie im echten Log: leere Aufrufe sind identisch,
-        // die "gültigen" Aufrufe dazwischen sind jeweils unterschiedlich.
-        let exact_calls = seq(&[
-            "run_shell::empty", "run_shell::empty", "run_shell::empty", "run_shell::empty",
-            "run_shell::cmdK", "run_shell::empty", "run_shell::cmdL", "run_shell::empty",
-        ]);
-        assert!(
-            !is_repeating_loop(&exact_calls),
-            "der alte, rein konsekutive Detektor müsste hier eigentlich (fälschlich) still bleiben"
-        );
-
-        // Nur die fehlgeschlagenen Versuche laufen ins Häufigkeits-Fenster ein (Erfolge
-        // werden gar nicht erst hinzugefügt) — genau deshalb täuscht die Abwechslung nicht.
-        let failures = seq(&["run_shell", "run_shell", "run_shell", "run_shell"]);
-        assert_eq!(is_repeated_tool_failure(&failures), Some("run_shell"));
-    }
 
     #[test]
     fn three_failures_are_not_yet_a_pattern() {
