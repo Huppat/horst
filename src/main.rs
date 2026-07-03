@@ -24,6 +24,12 @@ use crate::openrouter::HorstConfig;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Electron startet das Backend mit NO_AT_BRIDGE=1 — jedes von Horsti gestartete
+    // GUI-Programm erbt das und lädt die Accessibility-Bridge NIE, egal was gsettings
+    // sagt. Die Fenster wären dann für die GUI-Steuerung (AT-SPI) unsichtbar. Hier
+    // ganz am Anfang entfernen, bevor irgendein Kindprozess entsteht.
+    std::env::remove_var("NO_AT_BRIDGE");
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()
