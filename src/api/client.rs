@@ -282,8 +282,17 @@ impl LlmClient {
             .into_iter()
             .filter(|(_, name, _)| !name.is_empty())
             .map(|(id, name, args)| {
-                let arguments = serde_json::from_str(&args)
+                let parsed = serde_json::from_str(&args)
                     .unwrap_or(serde_json::Value::Object(Default::default()));
+                // Kanonisieren: manche Modelle liefern die Argumente doppelt
+                // JSON-kodiert (als String) oder null — beides reparieren, sonst
+                // findet die Validierung keine Felder und der Aufruf scheitert.
+                let arguments = match parsed {
+                    serde_json::Value::String(s) => serde_json::from_str(&s)
+                        .unwrap_or(serde_json::Value::Object(Default::default())),
+                    serde_json::Value::Null => serde_json::Value::Object(Default::default()),
+                    other => other,
+                };
                 ToolCall {
                     id,
                     kind: "function".to_string(),

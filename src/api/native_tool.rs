@@ -1,4 +1,4 @@
-//! Nativer Qwen-Tool-Call-Rettungsanker (portiert aus Sanchos qwen3.rs).
+//! Nativer Qwen-Tool-Call-Rettungsanker .
 //!
 //! Lokale Modelle (v.a. Qwen) geben Tool-Aufrufe manchmal nicht über die API-Struktur
 //! aus, sondern als rohen Text: `<tool_call>{"name":…,"arguments":…}</tool_call>`.

@@ -1,6 +1,6 @@
 //! Hard-coded safety rules for the local system agent.
 //!
-//! Sancho does not use allow/deny permission files. Commands are allowed by
+//! Horst does not use allow/deny permission files. Commands are allowed by
 //! default. The only command-policy block here is catastrophic recursive
 //! deletion of the root filesystem. Sudo detection is kept separately so the
 //! task can authenticate once through the real local terminal prompt.
@@ -299,7 +299,7 @@ fn segment_uses_process_killer(tokens: &[String], command_index: usize) -> bool 
 
 /// True if the command tries to kill the llama-server or "free" port 8080, e.g.
 /// `kill $(lsof -t -i:8080)`, `fuser -k 8080/tcp`, `lsof -ti:8080 | xargs kill` or
-/// `pkill -f llama-server`. Killing port 8080 takes down Sancho's own backend, so
+/// `pkill -f llama-server`. Killing port 8080 takes down the local LLM backend, so
 /// it is hard-blocked. Merely talking to the port (`curl localhost:8080`) or
 /// listing it (`lsof -i:8080`) stays allowed.
 pub fn is_forbidden_llama_kill(command: &str) -> bool {

@@ -27,7 +27,7 @@ pub fn threshold_for_context(n_ctx_tokens: usize, percent: u8) -> usize {
 }
 
 /// Der Speicherpfad für eine gegebene Workspace: `<workspace>/sessions/current.json`.
-/// Jedes Verzeichnis hat damit automatisch seine eigene History — wie in Sancho.
+/// Jedes Verzeichnis hat damit automatisch seine eigene History .
 pub fn conversation_path(workspace: &Path) -> PathBuf {
     workspace.join("sessions").join("current.json")
 }
