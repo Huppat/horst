@@ -1,4 +1,4 @@
-//! Wiederholungs-Zustandsmaschine für Werkzeug-Aktionen (portiert aus Sanchos state.rs).
+//! Wiederholungs-Zustandsmaschine für Werkzeug-Aktionen (konsekutive Fingerprint-Zählung).
 //!
 //! Zählt AUFEINANDERFOLGENDE identische Aktionen (gleicher Fingerabdruck). Jede
 //! andersartige Aktion gilt als Fortschritt und setzt Streak UND Nudge-Budget zurück.

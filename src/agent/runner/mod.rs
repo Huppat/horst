@@ -62,8 +62,8 @@ fn tool_display_label(name: &str, args: &serde_json::Value) -> Option<String> {
 /// unabhängig von exakter Aufeinanderfolge (im Gegensatz zum ActionTracker). Das ist der
 /// eigentliche Fix für den Kontextüberlauf vom 2026-07-01: `run_shell` scheiterte immer
 /// wieder mit leeren Argumenten, aber zwischendurch lagen echte, unterschiedliche Aufrufe —
-/// ein rein konsekutiver Zähler (wie das alte Sancho2-Projekt es
-/// machen) setzt sich dabei jedes Mal zurück und greift nie. Gibt den Namen des betroffenen
+/// ein rein konsekutiver Zähler setzt sich dabei jedes Mal zurück und greift nie.
+/// Gibt den Namen des betroffenen
 /// Werkzeugs zurück, wenn die Schwelle im Fenster erreicht ist.
 fn is_repeated_tool_failure(recent_failed: &[String]) -> Option<&str> {
     let tail_start = recent_failed.len().saturating_sub(FAILURE_WINDOW);
@@ -451,7 +451,7 @@ impl Runner {
     async fn run_inner(&mut self) -> Result<()> {
         let tools = tools::tool_definitions();
 
-        // Wiederholungs-Schutz (aus Sancho portiert): identische Aktionen in Folge
+        // Wiederholungs-Schutz : identische Aktionen in Folge
         // werden erst gebremst, dann abgebrochen. Keine feste Schrittgrenze — Horst
         // läuft, bis er eine echte Antwort hat oder ehrlich aufgibt.
         let mut tracker = action_tracker::ActionTracker::default();
@@ -564,9 +564,26 @@ impl Runner {
                 return Ok(());
             }
 
-            // ── Tool-Calls abarbeiten ─────────────────────────────────────
+            // ── Tool-Calls abarbeiten: genau EINER pro Runde ─────────────────────
+            // Lokale Modelle produzieren in Folge-Calls derselben Runde oft Müll
+            // (halbe Argumente, Wiederholungen). Der erste Call läuft; weitere werden
+            // mit klarer Ansage zurückgestellt — das Modell wiederholt sie bei Bedarf
+            // in der nächsten Runde mit frischem Zwischenstand.
+            let mut executed_in_round = false;
             for tool_call in response.tool_calls {
                 self.history.commit_tool_call(tool_call.clone());
+
+                if executed_in_round {
+                    self.history.commit_tool_result(
+                        &tool_call.id,
+                        &tool_call.function.name,
+                        "Zurückgestellt: Es wird genau ein Werkzeug-Aufruf pro Runde \
+                        ausgeführt. Wiederhole diesen Aufruf in deiner nächsten Antwort, \
+                        falls er nach dem Ergebnis des ersten noch nötig ist."
+                            .to_string(),
+                    );
+                    continue;
+                }
 
                 // Pflichtfelder VOR der Ausführung prüfen — ein ungültiger Aufruf (fehlendes/
                 // leeres Pflichtfeld) wird nie ausgeführt.
@@ -579,7 +596,7 @@ impl Runner {
                     Err(_) => format!("{}::invalid", tool_call.function.name),
                 };
 
-                // Wiederholungs-Schutz (Sancho-Mechanik): exakt dieselbe Aktion wird nach
+                // Wiederholungs-Schutz: exakt dieselbe Aktion wird nach
                 // zu vielen Durchläufen NICHT mehr ausgeführt — erst Anstupser, dann
                 // ehrliches Aufgeben. Jede andere Aktion setzt alles zurück.
                 match tracker.register(fingerprint) {
@@ -617,6 +634,7 @@ impl Runner {
                     Ok(_) => self.execute_tool(&tool_call).await,
                     Err(msg) => msg.clone(),
                 };
+                executed_in_round = true;
                 tools_executed += 1;
                 let ok = !result_content.starts_with("FEHLER:");
 
@@ -921,7 +939,7 @@ mod tests {
 
     /// Regressionstest für den echten Vorfall vom 2026-07-01: `run_shell` scheiterte
     /// wiederholt mit leeren Argumenten, aber zwischendurch liefen echte, unterschiedliche
-    /// Aufrufe — die exakte Konsekutiv-Erkennung (auch im alten Sancho2-Projekt so gebaut)
+    /// Aufrufe — die exakte Konsekutiv-Erkennung
     /// wird davon getäuscht und feuert nie. Der neue Häufigkeits-Detektor lässt sich davon
     /// nicht täuschen, weil nur fehlgeschlagene Aufrufe überhaupt ins Fenster kommen.
 

@@ -175,7 +175,7 @@ impl ShellManager {
                     stdout_reader,
                     stderr_reader,
                     143,
-                    Some("[Sancho] Shell command interrupted by Ctrl+X task abort."),
+                    Some("[Horst] Shell command interrupted by Ctrl+X task abort."),
                 ));
             }
 
@@ -186,7 +186,7 @@ impl ShellManager {
                     stdout_reader,
                     stderr_reader,
                     130,
-                    Some("[Sancho] Shell command skipped by Ctrl+C."),
+                    Some("[Horst] Shell command skipped by Ctrl+C."),
                 ));
             }
 
@@ -194,7 +194,7 @@ impl ShellManager {
                 terminate_child_process_group(pid, &mut child);
                 let _ = child.wait();
                 let suffix = format!(
-                    "[Sancho] Shell command timed out after {} seconds.",
+                    "[Horst] Shell command timed out after {} seconds.",
                     timeout_secs.max(1)
                 );
                 return Ok(collect_command_output(
@@ -227,7 +227,7 @@ impl ShellManager {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let log_path = tmp_dir.join(format!("sancho-bg-{}.log", stamp));
+        let log_path = tmp_dir.join(format!("horst-bg-{}.log", stamp));
 
         let wrapped = format!(
             "setsid /usr/bin/bash -lc {} > {} 2>&1 < /dev/null & echo $!",
@@ -290,7 +290,7 @@ impl ShellManager {
                 }
 
                 stdout.push_str(&format!(
-                    "[Sancho] Background Task #{} gestartet: kind={} pid={}\n[Sancho] Command: {}\n[Sancho] Log: {}\n",
+                    "[Horst] Background Task #{} gestartet: kind={} pid={}\n[Horst] Command: {}\n[Horst] Log: {}\n",
                     id,
                     kind,
                     pid,
@@ -299,7 +299,7 @@ impl ShellManager {
                 ));
             } else {
                 stdout.push_str(&format!(
-                    "[Sancho] Background command gestartet, aber PID nicht erkannt.\n[Sancho] Command: {}\n[Sancho] Log: {}\nRaw stdout:\n{}\n",
+                    "[Horst] Background command gestartet, aber PID nicht erkannt.\n[Horst] Command: {}\n[Horst] Log: {}\nRaw stdout:\n{}\n",
                     rewritten_command,
                     log_path.display(),
                     stdout_raw
@@ -456,19 +456,19 @@ fn shell_single_quote_path(path: &Path) -> String {
 fn normalize_project_tmp_paths(command: &str, tmp_dir: &Path) -> String {
     // Only rewrite standalone legacy temp paths. Do NOT do blind substring
     // replacement: an absolute workspace path like
-    // /home/.../project/tmp/sancho-browser.log contains "/tmp/sancho-browser.log"
+    // /home/.../project/tmp/horst-browser.log contains "/tmp/horst-browser.log"
     // as a suffix and would otherwise become project/project/tmp/...
     let tmp = tmp_dir.display().to_string();
     let replacements = [
         ("/tmp/brave_output.txt", format!("{}/brave_output.txt", tmp)),
         ("./tmp/brave_output.txt", format!("{}/brave_output.txt", tmp)),
         ("../tmp/brave_output.txt", format!("{}/brave_output.txt", tmp)),
-        ("/tmp/sancho-browser.log", format!("{}/sancho-browser.log", tmp)),
-        ("./tmp/sancho-browser.log", format!("{}/sancho-browser.log", tmp)),
-        ("../tmp/sancho-browser.log", format!("{}/sancho-browser.log", tmp)),
-        ("/tmp/sancho-brave.log", format!("{}/sancho-brave.log", tmp)),
-        ("./tmp/sancho-brave.log", format!("{}/sancho-brave.log", tmp)),
-        ("../tmp/sancho-brave.log", format!("{}/sancho-brave.log", tmp)),
+        ("/tmp/horst-browser.log", format!("{}/horst-browser.log", tmp)),
+        ("./tmp/horst-browser.log", format!("{}/horst-browser.log", tmp)),
+        ("../tmp/horst-browser.log", format!("{}/horst-browser.log", tmp)),
+        ("/tmp/horst-brave.log", format!("{}/horst-brave.log", tmp)),
+        ("./tmp/horst-brave.log", format!("{}/horst-brave.log", tmp)),
+        ("../tmp/horst-brave.log", format!("{}/horst-brave.log", tmp)),
     ];
 
     let mut out = command.to_string();

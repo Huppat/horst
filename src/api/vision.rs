@@ -77,7 +77,7 @@ pub async fn describe_image(
             match convert_to_png(path).await {
                 Ok(png) => {
                     eprintln!(
-                        "[Sancho] 🔄 Vision: {name} ist kein direkt ladbares Bild — als {kind} erkannt, via ImageMagick nach PNG konvertiert und erneut gesendet."
+                        "[Horst] 🔄 Vision: {name} ist kein direkt ladbares Bild — als {kind} erkannt, via ImageMagick nach PNG konvertiert und erneut gesendet."
                     );
                     let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
                     let data_url = format!("data:image/png;base64,{encoded}");
@@ -198,7 +198,7 @@ async fn send_vision_request(
             Err(error) => {
                 let reason = describe_transport_error(&error, timeout_secs);
                 if attempt < 2 {
-                    eprintln!("[Sancho] ⏳ Vision: {reason} — neuer Versuch …");
+                    eprintln!("[Horst] ⏳ Vision: {reason} — neuer Versuch …");
                     continue;
                 }
                 return VisionAttempt::Failed(format!("vision request failed: {reason}"));

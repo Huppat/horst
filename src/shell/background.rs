@@ -160,7 +160,7 @@ pub fn cleanup_background_tasks() {
         }
 
         eprintln!(
-            "[Sancho] Background Task #{} wird beendet: kind={} pid={} age={}s cwd={} log={} command={}",
+            "[Horst] Background Task #{} wird beendet: kind={} pid={} age={}s cwd={} log={} command={}",
             task.id,
             task.kind,
             task.pid,

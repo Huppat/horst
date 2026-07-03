@@ -31,6 +31,37 @@ fn cap_shell_output(s: String) -> String {
     )
 }
 
+/// Schreibt jeden sudo-Aufruf im Befehl auf `sudo -A` um — an Befehlspositionen
+/// (Anfang, nach &&/||/;/|), nicht blind per Textersetzung (sonst würden auch
+/// sudo-Erwähnungen in Argumenten oder Strings verändert). Idempotent.
+fn force_askpass_sudo(command: &str) -> String {
+    fn replace_token(input: &str, from: &str, to: &str) -> String {
+        if from == "sudo " {
+            if input.starts_with("sudo ") && !input.starts_with("sudo -A ") {
+                return input.replacen(from, to, 1);
+            }
+            return input.to_string();
+        }
+        let already = from.replace("sudo ", "sudo -A ");
+        if input.contains(&already) {
+            return input.to_string();
+        }
+        input.replace(from, to)
+    }
+
+    let mut output = command.to_string();
+    for (from, to) in [
+        ("sudo ", "sudo -A "),
+        ("&& sudo ", "&& sudo -A "),
+        ("|| sudo ", "|| sudo -A "),
+        ("; sudo ", "; sudo -A "),
+        ("| sudo ", "| sudo -A "),
+    ] {
+        output = replace_token(&output, from, to);
+    }
+    output
+}
+
 /// Legt einen SUDO_ASKPASS-Helfer in einem privaten Temp-Verzeichnis an und räumt ihn
 /// beim Drop wieder weg. Das Passwort liegt in einer 0600-Datei, das Skript (0700) gibt
 /// sie aus — so belegt sudo weder stdin noch bekommt es das Passwort per Kommandozeile.
@@ -152,7 +183,7 @@ impl Runner {
                 Some(p) => p,
                 None => return "FEHLER: Kein Administrator-Passwort eingegeben — Befehl nicht ausgeführt.".to_string(),
             };
-            let sudo_command = command.replace("sudo ", "sudo -A ");
+            let sudo_command = force_askpass_sudo(&command);
             return self.run_with_sudo_password(&sudo_command, &pw);
         }
 
@@ -205,9 +236,18 @@ impl Runner {
             Err(e) => return format!("FEHLER: Askpass-Helfer konnte nicht angelegt werden: {e}"),
         };
 
+        // Drei Stufen in einem Lauf:
+        // 1. `sudo -A -v` validiert das Passwort SOFORT — ein falsches fliegt auf,
+        //    bevor der eigentliche (womöglich lange) Befehl überhaupt startet.
+        // 2. Der Befehl selbst (alle sudo bereits auf -A umgeschrieben).
+        // 3. `sudo -K` invalidiert den Timestamp — kein nachwirkendes Root-Fenster.
+        let script = format!(
+            "sudo -A -v || exit 97\n{command}\nrc=$?\nsudo -K 2>/dev/null\nexit $rc"
+        );
+
         let output = match Command::new("/usr/bin/bash")
             .arg("-c")
-            .arg(command)
+            .arg(&script)
             .current_dir(&self.workspace)
             .env("SUDO_ASKPASS", askpass.script_path())
             .stdin(Stdio::null())
@@ -220,6 +260,12 @@ impl Runner {
             Err(e) => return format!("FEHLER beim Ausführen: {e}"),
         };
         drop(askpass); // Passwort-Datei sofort entfernen
+
+        // Exit 97 = die Vorab-Validierung selbst schlug fehl (Passwort falsch).
+        if output.status.code() == Some(97) {
+            *self.sudo_password.lock().unwrap() = None;
+            return "FEHLER: Das Administrator-Passwort war falsch. Bitte erneut versuchen.".to_string();
+        }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -258,7 +304,27 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap_shell_output, SHELL_OUTPUT_HEAD_CHARS, SHELL_OUTPUT_TAIL_CHARS};
+    use super::{cap_shell_output, force_askpass_sudo, SHELL_OUTPUT_HEAD_CHARS, SHELL_OUTPUT_TAIL_CHARS};
+
+    #[test]
+    fn rewrites_sudo_at_command_positions() {
+        assert_eq!(force_askpass_sudo("sudo apt update"), "sudo -A apt update");
+        assert_eq!(
+            force_askpass_sudo("sudo apt update && sudo apt install -y x"),
+            "sudo -A apt update && sudo -A apt install -y x"
+        );
+        assert_eq!(
+            force_askpass_sudo("echo a | sudo tee /etc/x; sudo systemctl daemon-reload"),
+            "echo a | sudo -A tee /etc/x; sudo -A systemctl daemon-reload"
+        );
+    }
+
+    #[test]
+    fn rewrite_is_idempotent_and_leaves_mentions_alone() {
+        assert_eq!(force_askpass_sudo("sudo -A apt update"), "sudo -A apt update");
+        // "sudo" als Argument/Erwähnung mitten im Text bleibt unangetastet.
+        assert_eq!(force_askpass_sudo("echo 'nutze sudo apt'"), "echo 'nutze sudo apt'");
+    }
 
     #[test]
     fn short_output_passes_through_untouched() {

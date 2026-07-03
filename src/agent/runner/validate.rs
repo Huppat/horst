@@ -107,7 +107,7 @@ pub fn validate_tool_call(name: &str, args: &Value) -> Result<Validated, String>
 
 /// Ersetzt lange String-Werte durch einen kurzen Hash, damit der Fingerabdruck klein und
 /// billig vergleichbar bleibt — einheitlich für jedes Feld jedes Werkzeugs (im Gegensatz zum
-/// uneinheitlichen Ansatz im alten Sancho2-Projekt, wo nur zwei von vielen Tools ihre großen
+/// uneinheitlichen Ansatz in einem früheren Ansatz, wo nur zwei von vielen Tools ihre großen
 /// Felder hashten und der Rest sie roh einbettete).
 fn normalize_for_fingerprint(value: &Value) -> Value {
     const MAX_INLINE: usize = 200;

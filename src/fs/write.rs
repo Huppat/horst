@@ -104,13 +104,13 @@ fn temporary_sibling_path(target: &Path) -> Result<PathBuf> {
     let name = target
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("sancho-file");
+        .unwrap_or("horst-file");
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     Ok(parent.join(format!(
-        ".{name}.sancho-{}-{nanos:x}.tmp",
+        ".{name}.horst-{}-{nanos:x}.tmp",
         std::process::id()
     )))
 }

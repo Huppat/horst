@@ -206,7 +206,7 @@ pub async fn download_image(workspace: &Path, source: &str, output_path: &str, d
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(cdp_config.timeout_secs))
-        .user_agent("Mozilla/5.0 SanchoBot/1.0")
+        .user_agent("Mozilla/5.0 HorstBot/1.0")
         .build()?;
 
     let resp = client.get(&url).send().await?;
@@ -395,7 +395,7 @@ impl BrowserSession {
         // running browser instance; then the requested remote-debugging port has
         // no page targets and the user only sees extra about:blank tabs.
         let profile_dir = workspace.join("tmp").join(format!(
-            "sancho-cdp-profile-{}-{}",
+            "horst-cdp-profile-{}-{}",
             port,
             unique_session_id()
         ));

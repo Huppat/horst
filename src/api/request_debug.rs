@@ -18,9 +18,9 @@ const ENABLED: bool = true;
 
 // Es wird NUR bei Fehlern geloggt (HTTP-/Transportfehler + vom Parser abgelehnte
 // Modellantworten). Erfolgreiche/„korrekte" Anfragen werden bewusst NICHT geschrieben.
-const LAST_ERROR_REQUEST: &str = "sancho_llm_request_last_error.json";
-const LAST_ERROR: &str = "sancho_llm_error_last.txt";
-const LAST_INVALID_RESPONSE: &str = "sancho_llm_response_last_invalid.txt";
+const LAST_ERROR_REQUEST: &str = "horst_llm_request_last_error.json";
+const LAST_ERROR: &str = "horst_llm_error_last.txt";
+const LAST_INVALID_RESPONSE: &str = "horst_llm_response_last_invalid.txt";
 
 /// Text-Dumps (Antwort-/Fehlertexte) auf die letzten N Zeichen kürzen.
 const MAX_DUMP_CHARS: usize = 2000;
@@ -138,7 +138,7 @@ impl RequestDebugLogger {
 
     fn print_error_location(&self) {
         eprintln!(
-            "[Sancho DEBUG] LLM request debug written to {}",
+            "[Horst DEBUG] LLM request debug written to {}",
             self.workspace.display()
         );
     }
@@ -158,7 +158,7 @@ impl RequestDebugLogger {
         match serde_json::to_string_pretty(value) {
             Ok(text) => self.write_text(filename, &text),
             Err(error) => eprintln!(
-                "[Sancho DEBUG] request debug JSON could not be serialized: {error}"
+                "[Horst DEBUG] request debug JSON could not be serialized: {error}"
             ),
         }
     }
@@ -166,7 +166,7 @@ impl RequestDebugLogger {
     fn write_text(&self, filename: &str, content: &str) {
         if let Err(error) = atomic_write(&self.workspace.join(filename), content.as_bytes()) {
             eprintln!(
-                "[Sancho DEBUG] could not write {} in workspace {}: {}",
+                "[Horst DEBUG] could not write {} in workspace {}: {}",
                 filename,
                 self.workspace.display(),
                 error
