@@ -89,14 +89,16 @@ impl LlmClient {
             "reasoning": { "exclude": true }
         });
 
-        // OpenRouter-spezifisch (live-debuggt 2026-07-02):
-        // 1. Nur Provider zulassen, die Tool-Definitionen wirklich unterstützen — sonst
-        //    werden die tools still verworfen und das Modell "spielt" die Ausführung nur
-        //    im Antworttext nach (inkl. imitierter Aktions-Protokolle).
-        // 2. Ausgabe-Budget deckeln: ohne max_tokens reserviert OpenRouter das
-        //    Modell-Maximum (z.B. 65k Tokens) vom Guthaben → 402 bei kleinem Guthaben.
+        // OpenRouter-spezifisch: Ausgabe-Budget deckeln — ohne max_tokens reserviert
+        // OpenRouter das Modell-Maximum (z.B. 65k Tokens) vom Guthaben → 402 bei
+        // kleinem Guthaben.
+        //
+        // BEWUSST KEIN provider.require_parameters mehr: das filtert Provider nach
+        // ALLEN gesendeten Parametern — in Kombination mit "reasoning" ergab das für
+        // Nicht-Reasoning-Modelle 404 "No endpoints found" (live-debuggt 2026-07-03).
+        // Die Tool-Fähigkeit wird stattdessen an der Modell-Liste gesichert:
+        // fetch_models zeigt nur noch Modelle mit "tools" in supported_parameters.
         if self.api_url.contains("openrouter.ai") {
-            request["provider"] = json!({ "require_parameters": true });
             request["max_tokens"] = json!(8192);
         }
 
