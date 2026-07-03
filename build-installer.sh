@@ -23,10 +23,13 @@ echo "==> Baue .deb-Paket mit electron-builder..."
 cd electron
 npm run dist
 
-DEB_FILE="$(find dist -maxdepth 1 -name '*.deb' | head -n1)"
+# Gezielt das Paket DIESER Version nehmen — in dist/ können ältere Builds liegen,
+# und eine blinde Suche erwischt sonst ein beliebiges (real passiert mit 0.1.48).
+DEB_FILE="$(find dist -maxdepth 1 -name "*_${CARGO_VERSION}_*.deb" | head -n1)"
 if [ -z "$DEB_FILE" ]; then
-    echo "FEHLER: Keine .deb-Datei in electron/dist gefunden." >&2
+    echo "FEHLER: Kein .deb für Version ${CARGO_VERSION} in electron/dist gefunden." >&2
     exit 1
 fi
 
 echo "==> Fertig: $SCRIPT_DIR/electron/$DEB_FILE"
+echo "    Installieren mit: sudo dpkg -i \"$SCRIPT_DIR/electron/$DEB_FILE\""
