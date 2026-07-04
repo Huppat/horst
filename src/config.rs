@@ -69,6 +69,54 @@ pub fn ensure_launcher() {
     }
 }
 
+/// Legt beim ERSTEN Start einen Starter auf dem Schreibtisch an (Kopie der vom Paket
+/// installierten .desktop-Datei). Eine Merkdatei sorgt dafür, dass das nur einmal
+/// passiert — löscht der Nutzer das Icon bewusst, kommt es nicht wieder.
+pub fn ensure_desktop_starter() {
+    let marker = data_dir().join(".desktop_starter_created");
+    if marker.exists() {
+        return;
+    }
+    let source = std::path::Path::new("/usr/share/applications/horsti.desktop");
+    if !source.is_file() {
+        return; // nicht als Paket installiert (Dev-Build) — nichts tun, Marker nicht setzen
+    }
+    let Some(desktop_dir) = desktop_dir() else { return };
+    let target = desktop_dir.join("Horsti.desktop");
+
+    if !target.exists() && std::fs::copy(source, &target).is_ok() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        // GNOME/Cinnamon zeigen sonst "nicht vertrauenswürdiger Starter". Best effort.
+        let _ = std::process::Command::new("gio")
+            .args(["set", &target.to_string_lossy(), "metadata::trusted", "true"])
+            .output();
+        tracing::info!("Schreibtisch-Starter angelegt: {}", target.display());
+    }
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(&marker, b"");
+}
+
+/// Schreibtisch-Verzeichnis des Nutzers (lokalisiert via xdg-user-dir, mit Fallbacks).
+fn desktop_dir() -> Option<std::path::PathBuf> {
+    if let Ok(out) = std::process::Command::new("xdg-user-dir").arg("DESKTOP").output() {
+        if out.status.success() {
+            let p = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    let home = std::path::PathBuf::from(std::env::var("HOME").ok()?);
+    for name in ["Schreibtisch", "Desktop"] {
+        let p = home.join(name);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// Horst runtime configuration — passed to API/CDP/shell modules.
 #[derive(Debug, Clone)]
 pub struct AppConfig {

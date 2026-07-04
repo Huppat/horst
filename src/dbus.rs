@@ -154,10 +154,48 @@ pub fn is_forbidden_dbus_target(service: &str, interface: &str, method: &str) ->
     false
 }
 
-/// Führt einen D-Bus-Methodenaufruf über `gdbus` aus.
-/// `bus` ist "session" (Standard) oder "system". `args` sind GVariant-Literale
-/// (String: "'text'", Zahl: "5", Boolean: "true").
+/// Der jeweils andere Bus — für den automatischen Fallback bei ServiceUnknown.
+fn other_bus(bus: &str) -> &'static str {
+    if bus.eq_ignore_ascii_case("system") { "session" } else { "system" }
+}
+
+/// "Kein Dienst mit diesem Namen auf DIESEM Bus" — der klassische Falscher-Bus-Fehler
+/// (z.B. NetworkManager auf dem Session-Bus gesucht). Nur dann lohnt der Fallback;
+/// andere Fehler (falsche Methode, falsche Argumente) wären auf dem anderen Bus gleich.
+fn is_service_unknown(err: &str) -> bool {
+    err.contains("ServiceUnknown") || err.contains("not provided by any .service")
+}
+
+/// Führt einen D-Bus-Methodenaufruf aus. `bus` ist "session" (Standard) oder "system".
+/// Kennt der gewählte Bus den Dienst nicht, wird automatisch der andere Bus probiert —
+/// das Modell wählt anfangs oft den falschen (Systemdienste wie NetworkManager leben
+/// auf dem System-Bus). Der Hinweis im Ergebnis bringt ihm den richtigen Bus bei.
 pub fn dbus_call(
+    bus: &str,
+    service: &str,
+    object_path: &str,
+    interface: &str,
+    method: &str,
+    args: &[String],
+) -> Result<String> {
+    match dbus_call_once(bus, service, object_path, interface, method, args) {
+        Err(e) if is_service_unknown(&e.to_string()) => {
+            let fallback = other_bus(bus);
+            match dbus_call_once(fallback, service, object_path, interface, method, args) {
+                Ok(out) => Ok(format!(
+                    "{out}\n\n[Hinweis: '{service}' liegt auf dem {fallback}-Bus, nicht auf \
+                    '{bus}'. Nutze bei weiteren Aufrufen bus:\"{fallback}\".]"
+                )),
+                Err(_) => Err(e), // ursprünglichen Fehler melden, nicht den Fallback-Fehler
+            }
+        }
+        other => other,
+    }
+}
+
+/// Ein einzelner `gdbus call` auf genau einem Bus. `args` sind GVariant-Literale
+/// (String: "'text'", Zahl: "5", Boolean: "true").
+fn dbus_call_once(
     bus: &str,
     service: &str,
     object_path: &str,
@@ -206,7 +244,24 @@ pub fn dbus_call(
 }
 
 /// Listet die Schnittstellen/Methoden eines D-Bus-Objekts auf (read-only).
+/// Mit demselben automatischen Bus-Fallback wie dbus_call.
 pub fn dbus_introspect(bus: &str, service: &str, object_path: &str) -> Result<String> {
+    match dbus_introspect_once(bus, service, object_path) {
+        Err(e) if is_service_unknown(&e.to_string()) => {
+            let fallback = other_bus(bus);
+            match dbus_introspect_once(fallback, service, object_path) {
+                Ok(out) => Ok(format!(
+                    "{out}\n\n[Hinweis: '{service}' liegt auf dem {fallback}-Bus, nicht auf \
+                    '{bus}'. Nutze bei weiteren Aufrufen bus:\"{fallback}\".]"
+                )),
+                Err(_) => Err(e),
+            }
+        }
+        other => other,
+    }
+}
+
+fn dbus_introspect_once(bus: &str, service: &str, object_path: &str) -> Result<String> {
     let bus_flag = if bus.eq_ignore_ascii_case("system") {
         "--system"
     } else {

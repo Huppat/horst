@@ -327,7 +327,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                     "properties": {
                         "bus": {
                             "type": "string",
-                            "description": "'session' (Standard, Desktop/Apps) oder 'system' (Systemdienste)",
+                            "description": "'session' (Standard: Desktop-Apps, Medienplayer) oder 'system' (Systemdienste: NetworkManager, login1, UPower, systemd1, bluez)",
                             "enum": ["session", "system"]
                         },
                         "service": {
@@ -369,7 +369,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                     "properties": {
                         "bus": {
                             "type": "string",
-                            "description": "'session' (Standard) oder 'system'",
+                            "description": "'session' (Standard: Desktop-Apps) oder 'system' (Systemdienste: NetworkManager, login1, UPower, systemd1, bluez)",
                             "enum": ["session", "system"]
                         },
                         "service": {

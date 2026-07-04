@@ -111,22 +111,45 @@ impl LlmClient {
             request["model"] = json!(model);
         }
 
-        let mut builder = self.client.post(&self.api_url).json(&request);
-        if let Some(key) = self.api_key.as_ref().filter(|value| !value.is_empty()) {
-            builder = builder.header("Authorization", format!("Bearer {key}"));
-        }
-
         let started = Instant::now();
-        let mut response = match builder.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                self.request_debug.write_transport_error(
-                    &self.api_url,
-                    &request,
-                    started.elapsed(),
-                    &error,
-                );
-                return Err(error.into());
+        // Bis zu 3 Wiederholungen bei transienten Verbindungsfehlern (Server startet
+        // gerade neu, lädt das Modell, Verbindung abgerissen). Vorher killte ein
+        // einziger Sekunden-Aussetzer des llama-servers den kompletten Task
+        // ("connection closed before message completed", live 2026-07-04). Nur der
+        // Sendeversuch wird wiederholt — es ist noch kein Token geflossen, der
+        // Request ist also gefahrlos wiederholbar. Timeouts sind ausgenommen
+        // (die dauern ohnehin lange und deuten nicht auf einen Neustart hin).
+        const MAX_RETRIES: u32 = 3;
+        let mut attempt: u32 = 0;
+        let mut response = loop {
+            let mut builder = self.client.post(&self.api_url).json(&request);
+            if let Some(key) = self.api_key.as_ref().filter(|value| !value.is_empty()) {
+                builder = builder.header("Authorization", format!("Bearer {key}"));
+            }
+            match builder.send().await {
+                Ok(response) => break response,
+                Err(error) => {
+                    let transient =
+                        (error.is_connect() || error.is_request()) && !error.is_timeout();
+                    if transient && attempt < MAX_RETRIES {
+                        attempt += 1;
+                        tracing::warn!(
+                            "LLM-Server kurz nicht erreichbar — Versuch {attempt}/{MAX_RETRIES} \
+                            in {}s: {error}",
+                            2 * attempt
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(2 * attempt as u64))
+                            .await;
+                        continue;
+                    }
+                    self.request_debug.write_transport_error(
+                        &self.api_url,
+                        &request,
+                        started.elapsed(),
+                        &error,
+                    );
+                    return Err(error.into());
+                }
             }
         };
 

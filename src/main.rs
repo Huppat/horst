@@ -44,6 +44,7 @@ async fn main() -> Result<()> {
     // umziehen (einmalig) und das Startskript ~/bin/horsti bereitstellen.
     config::migrate_legacy_home();
     config::ensure_launcher();
+    config::ensure_desktop_starter();
 
     // Skill-Ordner mit Standard-Anleitungen anlegen (überschreibt nie Vorhandenes).
     skills::ensure_default_skills();
