@@ -98,6 +98,10 @@ pub enum BackendMsg {
     /// NVIDIA-Karte ohne brauchbaren Treiber erkannt (nouveau/kein nvcc). `task` ist
     /// der fertige Auftrag, den die UI bei "Installieren" als Chat-Task abschickt.
     GpuWarning { message: String, task: String },
+    /// Allererster Start nach frischer Installation: die UI zeigt den
+    /// Willkommens-Dialog (lokaler KI-Server). `server_found` = auf 127.0.0.1:8080
+    /// antwortet bereits ein Server.
+    Welcome { server_found: bool },
     Pong,
 }
 
@@ -192,6 +196,30 @@ async fn handle_connection(
             if let Some(p) = problem {
                 let _ = tx.send(BackendMsg::GpuWarning { message: p.message, task: p.task }).await;
             }
+        });
+    }
+
+    // Allererster Start nach frischer Installation: Willkommens-Dialog anstoßen
+    // (lokaler KI-Server). Der Marker sorgt dafür, dass das genau einmal passiert.
+    if crate::config::is_first_run() {
+        crate::config::mark_welcome_shown();
+        let tx = msg_tx.clone();
+        tokio::spawn(async move {
+            // Läuft lokal schon ein Server? Kurzer Ping, damit der "Ja"-Klick im
+            // Dialog direkt bestätigen kann statt ins Leere zu fragen.
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build();
+            let server_found = match client {
+                Ok(c) => c
+                    .get("http://127.0.0.1:8080/v1/models")
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
+            let _ = tx.send(BackendMsg::Welcome { server_found }).await;
         });
     }
 

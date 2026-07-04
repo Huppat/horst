@@ -121,6 +121,20 @@ pub fn ensure_desktop_starter() {
     }
 }
 
+/// Allererster Start nach frischer Installation? Wahr, wenn weder eine gespeicherte
+/// Konfiguration existiert (Updates haben eine) noch der Willkommens-Marker (deckt
+/// mehrfaches Starten vor dem ersten Einstellungen-Speichern ab).
+pub fn is_first_run() -> bool {
+    let dir = data_dir();
+    !dir.join("config.json").exists() && !dir.join(".welcome_shown").exists()
+}
+
+/// Merkt sich, dass der Willkommens-Dialog gezeigt wurde — er erscheint genau einmal.
+pub fn mark_welcome_shown() {
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(data_dir().join(".welcome_shown"), b"");
+}
+
 /// Schreibtisch-Verzeichnis des Nutzers (lokalisiert via xdg-user-dir, mit Fallbacks).
 fn desktop_dir() -> Option<std::path::PathBuf> {
     if let Ok(out) = std::process::Command::new("xdg-user-dir").arg("DESKTOP").output() {

@@ -76,6 +76,72 @@ function addHorstBubble(text = '') {
     return el;
 }
 
+// Willkommens-Dialog beim allerersten Start: erklärt, warum ein lokaler KI-Server
+// wichtig ist (OpenRouter-Free nur für den Einstieg) und fragt, ob schon einer läuft.
+function showWelcomeDialog(serverFound) {
+    const ov = document.createElement('div');
+    ov.id = 'question-overlay';
+    ov.innerHTML = `
+        <div id="question-box" class="welcome-box">
+            <div id="question-title">👋 Willkommen bei Horsti!</div>
+            <div id="question-text">
+                <p>Damit ich für dich arbeiten kann, brauche ich ein KI-Modell.</p>
+                <p>Am besten läuft dafür ein <strong>lokaler KI-Server</strong>: kostenlos, ohne
+                Limits, und deine Daten bleiben bei dir. Er muss nicht auf diesem Rechner
+                laufen — ich kann auch einen KI-Server auf einem <strong>anderen Rechner in
+                deinem Netzwerk</strong> nutzen (dessen Adresse trägst du einfach in den
+                Einstellungen ein).</p>
+                <p>Der kostenlose OpenRouter-Zugang ist nur für den Einstieg gedacht — damit
+                ich dir den lokalen Server einrichten kann. Für echte Aufgaben reichen die
+                Gratis-Limits nicht: Nach <strong>50 Anfragen am Tag</strong> ist Schluss,
+                Antworten brechen mitten in der Arbeit ab, und solche Fehler kann ich nicht
+                ausbügeln.</p>
+                <p>💡 <strong>Tipp:</strong> Wer bei OpenRouter <strong>einmalig 10&nbsp;$</strong>
+                einzahlt, hat dauerhaft <strong>1000 Anfragen am Tag</strong> statt 50 — das
+                bleibt auch so, wenn das Guthaben längst verbraucht ist. Oder du wählst gleich
+                ein bezahltes Online-Modell.</p>
+                <p><strong>Hast du schon einen lokalen KI-Server</strong> (z.&nbsp;B. llama.cpp
+                oder LM&nbsp;Studio) — hier oder im Netzwerk?</p>
+            </div>
+            <div id="question-buttons">
+                <button id="welcome-yes">Ja, habe ich</button>
+                <button id="welcome-no" class="primary">Nein — bitte mit mir einrichten</button>
+            </div>
+        </div>`;
+    document.body.appendChild(ov);
+
+    ov.querySelector('#welcome-yes').onclick = () => {
+        ov.remove();
+        if (serverFound) {
+            addHorstBubble('Lokaler KI-Server gefunden (127.0.0.1:8080) — du bist startklar! 🎉');
+        } else {
+            // Server läuft woanders (Netzwerk) oder auf anderem Port: Adresse eintragen lassen.
+            openSettingsPanel('local');
+            showSaveStatus('Trag hier die Adresse deines KI-Servers ein und speichere.');
+        }
+    };
+    ov.querySelector('#welcome-no').onclick = () => {
+        ov.remove();
+        pendingServerSetup = true;
+        openSettingsPanel('openrouter');
+        showSaveStatus('Hol dir den kostenlosen Key (Knopf oben), trag ihn ein und speichere — dann richte ich den Server ein.');
+    };
+}
+
+// Merker: Nutzer hat im Willkommens-Dialog "Nein — einrichten" gewählt; sobald ein
+// OpenRouter-Key gespeichert wird, startet die Server-Einrichtung automatisch.
+let pendingServerSetup = false;
+
+// Einstellungspanel programmatisch öffnen, in einem bestimmten Modus.
+let pendingPanelMode = null;
+function openSettingsPanel(mode) {
+    overlay.classList.remove('hidden');
+    document.getElementById('save-status').textContent = '';
+    pendingPanelMode = mode; // applyConfigToPanel respektiert das (get_config ist asynchron)
+    window.horst.send({ type: 'get_config' });
+    setMode(mode);
+}
+
 // Auswahl-Frage als Chat-Bubble: Klick, Zifferntaste oder Pfeil+Enter; Esc bricht ab.
 // Nach der Wahl bleibt die Bubble mit markierter Antwort im Verlauf stehen.
 function showChoiceBubble(id, question, options) {
@@ -365,6 +431,10 @@ window.horst.onMessage((msg) => {
             removeTyping();
             currentHorstBubble = null;
             showQuestionDialog(msg.id, msg.question, msg.options || []);
+            break;
+
+        case 'welcome':
+            showWelcomeDialog(!!msg.server_found);
             break;
 
         case 'gpu_warning':
@@ -771,6 +841,15 @@ document.getElementById('btn-save-settings').addEventListener('click', () => {
         temperature: tempOverride, // null = Server entscheidet
         compact_percent: parseInt(compactField.value, 10),
     });
+
+    // Willkommens-Ablauf: Der Nutzer wollte den lokalen Server einrichten lassen und
+    // hat jetzt seinen OpenRouter-Key gespeichert → Einrichtung automatisch starten.
+    if (pendingServerSetup && apiKeyField.value.trim()) {
+        pendingServerSetup = false;
+        closeSettings();
+        input.value = 'Richte mir einen lokalen KI-Server ein. Nutze die Anleitung lokalen-ki-server-installieren.';
+        sendMessage();
+    }
 });
 
 // Gesprächsverlauf löschen (mit Rückfrage — unwiderruflich)
@@ -789,7 +868,10 @@ function applyConfigToPanel(cfg) {
     localModel = cfg.local_model || '';
     openrouterModel = cfg.openrouter_model || '';
     apiBaseField.value = cfg.local_api_base || 'http://127.0.0.1:8080';
-    setMode(cfg.mode || 'local'); // setzt modelField.value passend zum geladenen Modus
+    // pendingPanelMode: Der Willkommens-Dialog hat das Panel gezielt in einem Modus
+    // geöffnet — die asynchrone Config-Antwort darf den nicht zurückschalten.
+    setMode(pendingPanelMode || cfg.mode || 'local'); // setzt modelField.value passend
+    pendingPanelMode = null;
     tempOverride = (cfg.temperature === null || cfg.temperature === undefined) ? null : cfg.temperature;
     applyTempToUI();
     const percent = cfg.compact_percent || 75;

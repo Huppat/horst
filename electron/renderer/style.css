@@ -463,6 +463,14 @@ body {
   box-shadow: 0 12px 40px rgba(0,0,0,0.7);
 }
 
+/* Willkommens-Dialog (Erst-Start): mehr Text, mehr Breite. */
+#question-box.welcome-box {
+  width: min(92vw, 640px);
+}
+#question-box.welcome-box #question-text p { margin-bottom: 10px; }
+#question-buttons button.primary { background: var(--accent); color: #1a1a2e; }
+#question-buttons #welcome-yes { background: var(--border); color: var(--text); }
+
 /* Auswahl-Frage als Chat-Bubble: fließt im Nachrichtenverlauf mit. */
 .choice-bubble {
   max-width: 95% !important;
