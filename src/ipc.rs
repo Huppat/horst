@@ -95,6 +95,9 @@ pub enum BackendMsg {
     Models { models: Vec<ModelInfo> },
     /// Verfügbare Anleitungen (Skills) mit Inhalt — für das Einstellungs-Panel.
     Skills { skills: Vec<SkillEntry> },
+    /// NVIDIA-Karte ohne brauchbaren Treiber erkannt (nouveau/kein nvcc). `task` ist
+    /// der fertige Auftrag, den die UI bei "Installieren" als Chat-Task abschickt.
+    GpuWarning { message: String, task: String },
     Pong,
 }
 
@@ -179,6 +182,18 @@ async fn handle_connection(
     // Persistenter Gesprächsverlauf + Langzeit-Gedächtnis (von Platte geladen)
     let conversation: ConversationLog = Arc::new(Mutex::new(Conversation::load(&workspace)));
     let memory: MemoryStore = Arc::new(Mutex::new(Memory::load()));
+
+    // GPU-Prüfung: NVIDIA-Karte mit nouveau/fehlendem Treiber? Dann der UI eine
+    // Warnung samt fertigem Installations-Task schicken (blockiert den Start nicht).
+    {
+        let tx = msg_tx.clone();
+        tokio::spawn(async move {
+            let problem = tokio::task::spawn_blocking(crate::nvidia::check).await.ok().flatten();
+            if let Some(p) = problem {
+                let _ = tx.send(BackendMsg::GpuWarning { message: p.message, task: p.task }).await;
+            }
+        });
+    }
 
     // Ältere Gedächtnis-Einträge ohne Bedeutungsvektor im Hintergrund nachrüsten,
     // damit der semantische Abruf auch Alt-Einträge findet. Best effort: ohne

@@ -8,6 +8,7 @@ mod gui;
 mod ipc;
 mod memory;
 mod net;
+mod nvidia;
 mod openrouter;
 mod safety;
 mod shell;
@@ -37,7 +38,12 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    info!("Horst Backend startet");
+    info!("Horsti Backend startet");
+
+    // Horstis Zuhause: alte Daten von ~/.local/share/horst nach ~/.local/share/horsti
+    // umziehen (einmalig) und das Startskript ~/bin/horsti bereitstellen.
+    config::migrate_legacy_home();
+    config::ensure_launcher();
 
     // Skill-Ordner mit Standard-Anleitungen anlegen (überschreibt nie Vorhandenes).
     skills::ensure_default_skills();

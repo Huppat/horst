@@ -357,6 +357,21 @@ window.horst.onMessage((msg) => {
             showQuestionDialog(msg.id, msg.question, msg.options || []);
             break;
 
+        case 'gpu_warning':
+            // NVIDIA-Karte ohne brauchbaren Treiber: Installation anbieten. Bei "Ja"
+            // läuft der mitgelieferte Auftrag als ganz normaler Agenten-Task (mit
+            // Befehls-Genehmigung und sudo-Passwortabfrage wie üblich).
+            showConfirmDialog(
+                'NVIDIA-Treiber einrichten?',
+                msg.message,
+                'Jetzt installieren',
+                () => {
+                    input.value = msg.task;
+                    sendMessage();
+                }
+            );
+            break;
+
         case 'password_request':
             removeTyping();
             currentHorstBubble = null;
