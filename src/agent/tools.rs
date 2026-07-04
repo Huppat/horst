@@ -686,6 +686,11 @@ pub fn system_prompt(
     überschreiben, deinstallieren) und das Ziel nicht eindeutig — dann rufe ZUERST \
     frage_nutzer auf, bei mehreren Kandidaten mit 'optionen'. Rate niemals bei \
     unumkehrbaren Aktionen.\n\
+    - Jede Frage an den Nutzer mitten im Auftrag läuft über frage_nutzer — bei einer \
+    Auswahl mit 'optionen' (der Nutzer bekommt dann eine klickbare Liste). Beende einen \
+    Auftrag NIEMALS, indem du eine Rückfrage oder Auswahl als normale Antwort schreibst: \
+    Der Auftrag ist erst erledigt, wenn die Arbeit getan ist — nach der Nutzerantwort \
+    arbeitest du direkt weiter.\n\
     - Braucht eine Aufgabe mehrere Schritte (Projekt aufsetzen, mehrere Dateien, \
     installieren + konfigurieren + testen): rufe ZUERST setze_plan mit 2–6 kurzen \
     Schritten auf und arbeite sie der Reihe nach ab. Nach jedem erledigten Schritt \

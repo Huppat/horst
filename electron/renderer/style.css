@@ -446,6 +446,55 @@ body {
   width: 360px;
   box-shadow: 0 8px 32px rgba(0,0,0,0.5);
 }
+
+/* Freitext-Frage: kleines Fenster unten über dem Eingabefeld, OHNE Abdunklung —
+   der Chat darüber bleibt les- und scrollbar. */
+#question-overlay.bottom-sheet {
+  background: transparent;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+#question-overlay.bottom-sheet #question-box {
+  pointer-events: auto;
+  width: min(92vw, 700px);
+  margin-bottom: 215px; /* sitzt über Eingabefeld + Token-Zeile */
+  border-color: var(--accent);
+  box-shadow: 0 12px 40px rgba(0,0,0,0.7);
+}
+
+/* Auswahl-Frage als Chat-Bubble: fließt im Nachrichtenverlauf mit. */
+.choice-bubble {
+  max-width: 95% !important;
+  border: 1px solid var(--accent) !important;
+}
+.choice-bubble .choice-question {
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.choice-bubble .choice-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.choice-bubble .choice-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+/* Beantwortet: nur die Wahl bleibt hervorgehoben, der Rest tritt zurück. */
+.choice-bubble.answered .question-option {
+  cursor: default;
+  opacity: 0.45;
+}
+.choice-bubble.answered .question-option.chosen {
+  opacity: 1;
+  border-color: var(--success);
+}
+.choice-bubble.answered .question-option.chosen .opt-num {
+  background: var(--success);
+  color: #1a1a2e;
+}
 #question-title {
   font-weight: 600;
   font-size: 15px;

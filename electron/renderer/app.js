@@ -76,6 +76,59 @@ function addHorstBubble(text = '') {
     return el;
 }
 
+// Auswahl-Frage als Chat-Bubble: Klick, Zifferntaste oder Pfeil+Enter; Esc bricht ab.
+// Nach der Wahl bleibt die Bubble mit markierter Antwort im Verlauf stehen.
+function showChoiceBubble(id, question, options) {
+    const el = document.createElement('div');
+    el.className = 'message horst choice-bubble';
+    const rows = options.map((opt, i) =>
+        `<div class="question-option" data-idx="${i}">` +
+        `<span class="opt-num">${i + 1}</span>` +
+        `<span class="opt-label">${escapeHtml(opt)}</span></div>`).join('');
+    el.innerHTML = `
+        <div class="choice-question">${escapeHtml(question)}</div>
+        <div class="choice-options">${rows}</div>
+        <div class="choice-hint">Klicken, Zifferntaste oder ↑/↓ + Enter — Esc bricht ab</div>`;
+    messages.appendChild(el);
+    scrollToBottom();
+
+    const rowEls = Array.from(el.querySelectorAll('.question-option'));
+    let sel = 0;
+    const mark = (i) => {
+        sel = (i + rowEls.length) % rowEls.length;
+        rowEls.forEach((o, k) => o.classList.toggle('selected', k === sel));
+        rowEls[sel].scrollIntoView({ block: 'nearest' });
+    };
+    const finish = (value, idx) => {
+        document.removeEventListener('keydown', onKey);
+        el.classList.add('answered');
+        el.querySelector('.choice-hint').remove();
+        rowEls.forEach((o, k) => {
+            o.classList.remove('selected');
+            o.classList.toggle('chosen', k === idx);
+            o.onclick = null;
+            o.onmousemove = null;
+        });
+        window.horst.send({ type: 'answer', id, value });
+    };
+    rowEls.forEach((o, i) => {
+        o.onclick = () => finish(options[i], i);
+        o.onmousemove = () => mark(i);
+    });
+    const onKey = (e) => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); mark(sel + 1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); mark(sel - 1); }
+        else if (e.key === 'Enter') { e.preventDefault(); finish(options[sel], sel); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish('', -1); }
+        else if (/^[1-9]$/.test(e.key)) {
+            const i = parseInt(e.key, 10) - 1;
+            if (i < rowEls.length) { e.preventDefault(); finish(options[i], i); }
+        }
+    };
+    document.addEventListener('keydown', onKey);
+    mark(0);
+}
+
 function showTyping() {
     removeTyping(); // idempotent — nie zwei Indikatoren gleichzeitig
     const el = document.createElement('div');
@@ -123,61 +176,18 @@ function showToolRequest(id, command, reason) {
 }
 
 function showQuestionDialog(id, question, options = []) {
-    const overlay = document.createElement('div');
-    overlay.id = 'question-overlay';
-
-    // Auswahl-Modus: nummerierte Liste, bedienbar per Klick, Zahltaste oder Pfeil+Enter.
+    // Auswahl-Modus: direkt in den Chat integriert — die Frage erscheint als
+    // normale Bubble im Nachrichtenfluss unter den Erklärungen und scrollt mit
+    // (kein schwebendes Fenster, das den Text verdeckt).
     if (Array.isArray(options) && options.length > 0) {
-        const rows = options.map((opt, i) =>
-            `<div class="question-option" data-idx="${i}">` +
-            `<span class="opt-num">${i + 1}</span>` +
-            `<span class="opt-label">${escapeHtml(opt)}</span></div>`).join('');
-        overlay.innerHTML = `
-            <div id="question-box">
-                <div id="question-title">Horsti fragt:</div>
-                <div id="question-text">${escapeHtml(question)}</div>
-                <div id="question-options">${rows}</div>
-                <div id="question-buttons">
-                    <button id="question-cancel">Abbrechen</button>
-                </div>
-            </div>`;
-        document.body.appendChild(overlay);
-
-        const rowEls = Array.from(overlay.querySelectorAll('.question-option'));
-        let sel = 0;
-        const mark = (i) => {
-            sel = (i + rowEls.length) % rowEls.length;
-            rowEls.forEach((o, k) => o.classList.toggle('selected', k === sel));
-            rowEls[sel].scrollIntoView({ block: 'nearest' });
-        };
-        const finish = (value) => {
-            document.removeEventListener('keydown', onKey);
-            overlay.remove();
-            window.horst.send({ type: 'answer', id, value });
-        };
-        const choose = (i) => finish(options[i]);
-        const cancel = () => finish('');
-
-        rowEls.forEach((o, i) => {
-            o.onclick = () => choose(i);
-            o.onmousemove = () => mark(i);
-        });
-        overlay.querySelector('#question-cancel').onclick = cancel;
-
-        const onKey = (e) => {
-            if (e.key === 'ArrowDown') { e.preventDefault(); mark(sel + 1); }
-            else if (e.key === 'ArrowUp') { e.preventDefault(); mark(sel - 1); }
-            else if (e.key === 'Enter') { e.preventDefault(); choose(sel); }
-            else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
-            else if (/^[1-9]$/.test(e.key)) {
-                const i = parseInt(e.key, 10) - 1;
-                if (i < rowEls.length) { e.preventDefault(); choose(i); }
-            }
-        };
-        document.addEventListener('keydown', onKey);
-        mark(0);
+        showChoiceBubble(id, question, options);
         return;
     }
+
+    const overlay = document.createElement('div');
+    overlay.id = 'question-overlay';
+    // Freitext-Frage: kleines Fenster unten überm Eingabefeld, ohne Abdunklung.
+    overlay.classList.add('bottom-sheet');
 
     // Freitext-Modus.
     overlay.innerHTML = `

@@ -466,6 +466,11 @@ impl Runner {
         let mut recent_failures: Vec<String> = Vec::new();
         let mut tool_failure_nudges: usize = 0;
 
+        // Wie oft eine "finale" Antwort, die in Wahrheit eine Auswahlfrage war, in den
+        // Auswahl-Dialog umgeleitet wurde (begrenzt, damit ein frage-wütiges Modell den
+        // Task nicht endlos verlängert).
+        let mut choice_rescues: usize = 0;
+
         // Ankündigungs-Schleife über Task-Grenzen erkennen: die vorige Antwort als
         // Vergleichsbasis, plus ein begrenzter Anstups-Zähler (max. einmal pro Task).
         let mut last_final: Option<String> = self.conv.lock().unwrap().last_assistant_text();
@@ -544,6 +549,27 @@ impl Runner {
                     last_final = Some(text);
                     self.history.commit_user_message(VERIFY_NUDGE.to_string());
                     continue;
+                }
+
+                // Ist die "finale" Antwort in Wahrheit eine Auswahlfrage (nummerierte
+                // Kandidaten + Wahl-Aufforderung)? Modelle beenden Tasks hartnäckig mit
+                // so einer Text-Liste, statt frage_nutzer zu rufen — selbst mit expliziter
+                // System-Prompt-Regel (live gesehen 04.07.2026). Dann den Auswahl-Dialog
+                // vom Backend nachliefern und nach der Wahl WEITERarbeiten statt beenden.
+                if !is_empty && !repeats && !cut_off_before_action && choice_rescues < 2 {
+                    if let Some((frage, optionen)) = interaction_tools::extract_choice_question(&text) {
+                        choice_rescues += 1;
+                        warn!("Finale Antwort ist eine Auswahlfrage — Auswahl-Dialog wird nachgeliefert");
+                        if let Some(answer) = self.ask_user_choice(&frage, optionen).await {
+                            self.history.commit_final_text(text.clone());
+                            self.history.commit_user_message(format!(
+                                "Der Nutzer hat gewählt: {answer}. Führe den Auftrag damit \
+                                direkt weiter aus — nicht erneut fragen."
+                            ));
+                            continue;
+                        }
+                        // Keine Antwort (abgebrochen/Timeout) → Task normal beenden.
+                    }
                 }
 
                 // Bei anhaltender Wiederholung/Leere: ehrliche Meldung statt eines

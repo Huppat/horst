@@ -77,24 +77,48 @@ pub fn ensure_desktop_starter() {
     if marker.exists() {
         return;
     }
-    let source = std::path::Path::new("/usr/share/applications/horsti.desktop");
-    if !source.is_file() {
-        return; // nicht als Paket installiert (Dev-Build) — nichts tun, Marker nicht setzen
-    }
-    let Some(desktop_dir) = desktop_dir() else { return };
+    // Die Paket-.desktop-Datei finden — Name kann je nach Build variieren.
+    let source = ["/usr/share/applications/horsti.desktop",
+                  "/usr/share/applications/horst.desktop"]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.is_file());
+    let Some(source) = source else {
+        tracing::info!("Kein Schreibtisch-Starter: Paket-.desktop-Datei nicht gefunden (Dev-Build?)");
+        return; // Marker NICHT setzen — beim nächsten Start erneut versuchen
+    };
+    let Some(desktop_dir) = desktop_dir() else {
+        tracing::warn!("Kein Schreibtisch-Starter: Schreibtisch-Verzeichnis nicht gefunden");
+        return; // Marker NICHT setzen
+    };
     let target = desktop_dir.join("Horsti.desktop");
 
-    if !target.exists() && std::fs::copy(source, &target).is_ok() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
-        // GNOME/Cinnamon zeigen sonst "nicht vertrauenswürdiger Starter". Best effort.
-        let _ = std::process::Command::new("gio")
-            .args(["set", &target.to_string_lossy(), "metadata::trusted", "true"])
-            .output();
-        tracing::info!("Schreibtisch-Starter angelegt: {}", target.display());
+    let created = if target.exists() {
+        true // schon da (z.B. von Hand angelegt) — zählt als erledigt
+    } else {
+        match std::fs::copy(source, &target) {
+            Ok(_) => {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+                // GNOME/Cinnamon zeigen sonst "nicht vertrauenswürdiger Starter". Best effort.
+                let _ = std::process::Command::new("gio")
+                    .args(["set", &target.to_string_lossy(), "metadata::trusted", "true"])
+                    .output();
+                tracing::info!("Schreibtisch-Starter angelegt: {}", target.display());
+                true
+            }
+            Err(e) => {
+                tracing::warn!("Schreibtisch-Starter fehlgeschlagen ({}): {e}", target.display());
+                false
+            }
+        }
+    };
+    // Marker erst nach Erfolg — sonst beim nächsten Start erneut versuchen. Erst ab
+    // jetzt gilt: löscht der Nutzer das Icon bewusst, kommt es nicht wieder.
+    if created {
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(&marker, b"");
     }
-    let _ = std::fs::create_dir_all(data_dir());
-    let _ = std::fs::write(&marker, b"");
 }
 
 /// Schreibtisch-Verzeichnis des Nutzers (lokalisiert via xdg-user-dir, mit Fallbacks).
