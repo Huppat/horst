@@ -26,12 +26,33 @@ impl Runner {
         let object_path = args["object_path"].as_str().unwrap_or("").trim().to_string();
         let interface = args["interface"].as_str().unwrap_or("").trim().to_string();
         let method = args["method"].as_str().unwrap_or("").trim().to_string();
-        let call_args: Vec<String> = args["args"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-            .unwrap_or_default();
         // Pflichtfelder service/object_path/interface/method sind bereits durch den
         // Validierungs-Funnel geprüft.
+
+        // Jedes Element von "args" muss als GVariant-Literal-String ankommen (z.B. "5",
+        // "true", "'text'"). Zahlen/Bools sind ein häufiger, harmloser Formatfehler der
+        // KI — der gemeinte Wert ist richtig, nur der JSON-Typ nicht; die stringifizierte
+        // Form ist selbst schon ein gültiges Literal. Objekte/Arrays/null lassen sich
+        // dagegen nicht sinnvoll übersetzen — die wurden früher still verworfen (fehlendes
+        // Argument, kryptischer gdbus-Fehler); jetzt gibt's stattdessen eine gezielte
+        // Fehlermeldung mit Index, statt den Aufruf mit falscher Argumentzahl scheitern
+        // zu lassen.
+        let mut call_args: Vec<String> = Vec::new();
+        if let Some(arr) = args["args"].as_array() {
+            for (i, v) in arr.iter().enumerate() {
+                match v {
+                    Value::String(s) => call_args.push(s.clone()),
+                    Value::Number(_) | Value::Bool(_) => call_args.push(v.to_string()),
+                    other => {
+                        return format!(
+                            "FEHLER: 'args'-Element {i} ist kein gültiges GVariant-Literal \
+                            ({other} ist ein Objekt/Array/null). Gib jedes Argument als \
+                            String an, z.B. \"5\", \"true\" oder \"'text'\"."
+                        );
+                    }
+                }
+            }
+        }
 
         // Sicherheitssperre: kein Herunterfahren / Abmelden über D-Bus (bleibt absolut).
         if dbus::is_forbidden_dbus_target(&service, &interface, &method) {
