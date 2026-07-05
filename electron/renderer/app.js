@@ -713,6 +713,8 @@ const modelSelect = document.getElementById('field-model-select');
 const modelsLoading = document.getElementById('models-loading');
 const tempField = document.getElementById('field-temperature');
 const tempValue = document.getElementById('temp-value');
+const topPField = document.getElementById('field-top-p');
+const topKField = document.getElementById('field-top-k');
 let currentMode = 'local';
 let tempOverride = null; // null = Server entscheidet, Zahl = Override
 // Modell-Feld ist eine einzige UI-Komponente, aber lokal und OpenRouter merken sich
@@ -884,6 +886,8 @@ document.getElementById('btn-save-settings').addEventListener('click', () => {
         openrouter_api_key: openrouterApiKey,
         openrouter_model: openrouterModel,
         temperature: tempOverride, // null = Server entscheidet
+        top_p: parseFloat(topPField.value),
+        top_k: parseInt(topKField.value, 10),
         compact_percent: parseInt(compactField.value, 10),
     });
 
@@ -917,6 +921,8 @@ function applyConfigToPanel(cfg) {
     pendingPanelMode = null;
     tempOverride = (cfg.temperature === null || cfg.temperature === undefined) ? null : cfg.temperature;
     applyTempToUI();
+    topPField.value = (cfg.top_p === null || cfg.top_p === undefined) ? 0.95 : cfg.top_p;
+    topKField.value = (cfg.top_k === null || cfg.top_k === undefined) ? 40 : cfg.top_k;
     const percent = cfg.compact_percent || 75;
     compactField.value = String(percent);
     compactValue.textContent = `${percent} %`;

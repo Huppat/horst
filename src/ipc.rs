@@ -62,6 +62,10 @@ pub enum ElectronMsg {
         openrouter_model: String,
         #[serde(default)]
         temperature: Option<f32>,
+        #[serde(default)]
+        top_p: Option<f32>,
+        #[serde(default)]
+        top_k: Option<u32>,
         /// Verdichtungsschwelle in % des Kontextfensters (None = unverändert lassen).
         #[serde(default)]
         compact_percent: Option<u8>,
@@ -99,6 +103,8 @@ pub enum BackendMsg {
         openrouter_api_key: String,
         openrouter_model: String,
         temperature: Option<f32>,
+        top_p: f32,
+        top_k: u32,
         compact_percent: u8,
     },
     ConfigSaved,
@@ -375,13 +381,15 @@ async fn handle_connection(
                     openrouter_api_key: cfg.openrouter_api_key,
                     openrouter_model: cfg.openrouter_model,
                     temperature: cfg.temperature,
+                    top_p: cfg.top_p,
+                    top_k: cfg.top_k,
                     compact_percent: cfg.compact_percent,
                 }).await;
             }
 
             ElectronMsg::SaveConfig {
                 mode, local_api_base, local_model, openrouter_api_key, openrouter_model,
-                temperature, compact_percent,
+                temperature, top_p, top_k, compact_percent,
             } => {
                 let effective_percent = {
                     let mut cfg = live_config.lock().unwrap();
@@ -391,6 +399,12 @@ async fn handle_connection(
                     cfg.openrouter_api_key = openrouter_api_key;
                     cfg.openrouter_model = openrouter_model;
                     cfg.temperature = temperature;
+                    if let Some(p) = top_p {
+                        cfg.top_p = p;
+                    }
+                    if let Some(k) = top_k {
+                        cfg.top_k = k;
+                    }
                     if let Some(p) = compact_percent {
                         cfg.compact_percent = p.clamp(30, 95);
                     }
@@ -588,6 +602,8 @@ pub(crate) fn build_runtime_config(base: &AppConfig, live: &HorstConfig) -> AppC
 
     // Temperatur-Override (None = Server entscheidet)
     cfg.temperature = live.temperature;
+    cfg.top_p = live.top_p;
+    cfg.top_k = live.top_k;
 
     cfg
 }

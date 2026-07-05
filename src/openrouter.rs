@@ -36,6 +36,13 @@ pub struct HorstConfig {
     #[serde(default)]
     pub temperature: Option<f32>,
 
+    /// Sampling-Parameter top_p, für beide Modi gemeinsam.
+    #[serde(default = "default_top_p")]
+    pub top_p: f32,
+    /// Sampling-Parameter top_k, für beide Modi gemeinsam.
+    #[serde(default = "default_top_k")]
+    pub top_k: u32,
+
     /// Ab wie viel Prozent des Server-Kontextfensters der Verlauf verdichtet wird.
     #[serde(default = "default_compact_percent")]
     pub compact_percent: u8,
@@ -53,6 +60,8 @@ pub struct HorstConfig {
 fn default_mode() -> String { "local".to_string() }
 fn default_api_base() -> String { "http://127.0.0.1:8080".to_string() }
 fn default_compact_percent() -> u8 { 75 }
+fn default_top_p() -> f32 { 0.95 }
+fn default_top_k() -> u32 { 40 }
 
 impl Default for HorstConfig {
     fn default() -> Self {
@@ -63,6 +72,8 @@ impl Default for HorstConfig {
             openrouter_api_key: String::new(),
             openrouter_model: String::new(),
             temperature: None,
+            top_p: default_top_p(),
+            top_k: default_top_k(),
             compact_percent: default_compact_percent(),
             legacy_api_key: String::new(),
             legacy_model: String::new(),
