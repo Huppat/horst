@@ -438,16 +438,15 @@ window.horst.onMessage((msg) => {
             break;
 
         case 'gpu_warning':
-            // NVIDIA-Karte ohne brauchbaren Treiber: Installation anbieten. Bei "Ja"
-            // läuft der mitgelieferte Auftrag als ganz normaler Agenten-Task (mit
-            // Befehls-Genehmigung und sudo-Passwortabfrage wie üblich).
+            // NVIDIA-Karte ohne brauchbaren Treiber: autarkes Setup-Skript anbieten.
+            // Läuft komplett ohne KI in einem sichtbaren Terminalfenster (sudo fragt
+            // dort nach dem Passwort) — verbraucht kein OpenRouter-Kontingent.
             showConfirmDialog(
                 'NVIDIA-Treiber einrichten?',
                 msg.message,
-                'Jetzt installieren',
+                'Jetzt automatisch installieren',
                 () => {
-                    input.value = msg.task;
-                    sendMessage();
+                    window.horst.send({ type: 'run_driver_setup' });
                 }
             );
             break;

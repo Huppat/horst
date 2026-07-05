@@ -13,6 +13,7 @@ mod openrouter;
 mod safety;
 mod shell;
 mod skills;
+mod terminal_launch;
 mod web;
 
 use anyhow::Result;
@@ -51,6 +52,9 @@ async fn main() -> Result<()> {
 
     // AT-SPI-Helfer für die GUI-Steuerung bereitstellen.
     gui::ensure_helper();
+
+    // Autarkes NVIDIA-Setup-Skript bereitstellen (läuft ohne KI im Terminal).
+    nvidia::ensure_setup_script();
 
     // Persistente Konfiguration laden (aus ~/.config/horst/config.json)
     let horst_cfg = HorstConfig::load();

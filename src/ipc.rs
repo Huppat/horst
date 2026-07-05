@@ -63,6 +63,8 @@ pub enum ElectronMsg {
     FetchModels { api_key: String },
     GetSkills,
     ClearHistory,
+    /// Startet das autarke NVIDIA-Setup-Skript in einem sichtbaren Terminal (ohne KI).
+    RunDriverSetup,
     Ping,
 }
 
@@ -97,7 +99,7 @@ pub enum BackendMsg {
     Skills { skills: Vec<SkillEntry> },
     /// NVIDIA-Karte ohne brauchbaren Treiber erkannt (nouveau/kein nvcc). `task` ist
     /// der fertige Auftrag, den die UI bei "Installieren" als Chat-Task abschickt.
-    GpuWarning { message: String, task: String },
+    GpuWarning { message: String },
     /// Allererster Start nach frischer Installation: die UI zeigt den
     /// Willkommens-Dialog (lokaler KI-Server). `server_found` = auf 127.0.0.1:8080
     /// antwortet bereits ein Server.
@@ -194,7 +196,7 @@ async fn handle_connection(
         tokio::spawn(async move {
             let problem = tokio::task::spawn_blocking(crate::nvidia::check).await.ok().flatten();
             if let Some(p) = problem {
-                let _ = tx.send(BackendMsg::GpuWarning { message: p.message, task: p.task }).await;
+                let _ = tx.send(BackendMsg::GpuWarning { message: p.message }).await;
             }
         });
     }
@@ -307,6 +309,15 @@ async fn handle_connection(
         match msg {
             ElectronMsg::Ping => {
                 let _ = msg_tx.send(BackendMsg::Pong).await;
+            }
+
+            ElectronMsg::RunDriverSetup => {
+                // Sichtbares Terminal mit dem autarken Setup-Skript — kein KI-Aufruf.
+                if let Err(e) = crate::nvidia::run_setup_in_terminal() {
+                    let _ = msg_tx
+                        .send(BackendMsg::Error { id: "driver-setup".to_string(), message: e })
+                        .await;
+                }
             }
 
             ElectronMsg::GetConfig => {
