@@ -32,6 +32,19 @@ pub struct HorstConfig {
     #[serde(default)]
     pub openrouter_model: String,
 
+    /// Welcher Cloud-Anbieter im "openrouter"-Modus tatsächlich angesprochen wird.
+    /// Bewusst KEIN eigener `mode`-Wert (siehe build_runtime_config in ipc.rs) — Groq ist
+    /// nur die von Horsti in der Erstinstallation empfohlene Cloud-Option (großzügigeres
+    /// Gratis-Kontingent als OpenRouter), kein dauerhaft gleichwertiger dritter Modus.
+    #[serde(default = "default_cloud_provider")]
+    pub cloud_provider: String,
+    /// Groq API-Key.
+    #[serde(default)]
+    pub groq_api_key: String,
+    /// Zuletzt gewähltes Groq-Modell.
+    #[serde(default = "default_groq_model")]
+    pub groq_model: String,
+
     /// Override-Temperatur, für beide Modi gemeinsam. None = der Server entscheidet.
     #[serde(default)]
     pub temperature: Option<f32>,
@@ -53,6 +66,8 @@ pub struct HorstConfig {
 fn default_mode() -> String { "local".to_string() }
 fn default_api_base() -> String { "http://127.0.0.1:8080".to_string() }
 fn default_compact_percent() -> u8 { 75 }
+fn default_cloud_provider() -> String { "openrouter".to_string() }
+fn default_groq_model() -> String { "llama-3.3-70b-versatile".to_string() }
 
 impl Default for HorstConfig {
     fn default() -> Self {
@@ -62,6 +77,9 @@ impl Default for HorstConfig {
             local_model: String::new(),
             openrouter_api_key: String::new(),
             openrouter_model: String::new(),
+            cloud_provider: default_cloud_provider(),
+            groq_api_key: String::new(),
+            groq_model: default_groq_model(),
             temperature: None,
             compact_percent: default_compact_percent(),
             legacy_api_key: String::new(),

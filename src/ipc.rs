@@ -55,6 +55,12 @@ pub enum ElectronMsg {
         openrouter_api_key: String,
         openrouter_model: String,
         #[serde(default)]
+        cloud_provider: String,
+        #[serde(default)]
+        groq_api_key: String,
+        #[serde(default)]
+        groq_model: String,
+        #[serde(default)]
         temperature: Option<f32>,
         /// Verdichtungsschwelle in % des Kontextfensters (None = unverändert lassen).
         #[serde(default)]
@@ -65,6 +71,9 @@ pub enum ElectronMsg {
     ClearHistory,
     /// Startet das autarke NVIDIA-Setup-Skript in einem sichtbaren Terminal (ohne KI).
     RunDriverSetup,
+    /// Startet das autarke LLM-Server-Setup-Skript (llama.cpp + Modell) in einem
+    /// sichtbaren Terminal — komplett ohne KI, übersteht jedes Cloud-Kontingent-Limit.
+    RunLocalServerSetup,
     Ping,
 }
 
@@ -89,6 +98,9 @@ pub enum BackendMsg {
         local_model: String,
         openrouter_api_key: String,
         openrouter_model: String,
+        cloud_provider: String,
+        groq_api_key: String,
+        groq_model: String,
         temperature: Option<f32>,
         compact_percent: u8,
     },
@@ -320,6 +332,16 @@ async fn handle_connection(
                 }
             }
 
+            ElectronMsg::RunLocalServerSetup => {
+                // Sichtbares Terminal mit dem autarken Setup-Skript — kein KI-Aufruf,
+                // kein Cloud-Kontingent nötig.
+                if let Err(e) = crate::llm_server_setup::run_setup_in_terminal() {
+                    let _ = msg_tx
+                        .send(BackendMsg::Error { id: "local-server-setup".to_string(), message: e })
+                        .await;
+                }
+            }
+
             ElectronMsg::GetConfig => {
                 let cfg = live_config.lock().unwrap().clone();
                 let _ = msg_tx.send(BackendMsg::Config {
@@ -328,12 +350,18 @@ async fn handle_connection(
                     local_model: cfg.local_model,
                     openrouter_api_key: cfg.openrouter_api_key,
                     openrouter_model: cfg.openrouter_model,
+                    cloud_provider: cfg.cloud_provider,
+                    groq_api_key: cfg.groq_api_key,
+                    groq_model: cfg.groq_model,
                     temperature: cfg.temperature,
                     compact_percent: cfg.compact_percent,
                 }).await;
             }
 
-            ElectronMsg::SaveConfig { mode, local_api_base, local_model, openrouter_api_key, openrouter_model, temperature, compact_percent } => {
+            ElectronMsg::SaveConfig {
+                mode, local_api_base, local_model, openrouter_api_key, openrouter_model,
+                cloud_provider, groq_api_key, groq_model, temperature, compact_percent,
+            } => {
                 let effective_percent = {
                     let mut cfg = live_config.lock().unwrap();
                     cfg.mode = mode;
@@ -341,6 +369,13 @@ async fn handle_connection(
                     cfg.local_model = local_model;
                     cfg.openrouter_api_key = openrouter_api_key;
                     cfg.openrouter_model = openrouter_model;
+                    if !cloud_provider.is_empty() {
+                        cfg.cloud_provider = cloud_provider;
+                    }
+                    cfg.groq_api_key = groq_api_key;
+                    if !groq_model.is_empty() {
+                        cfg.groq_model = groq_model;
+                    }
                     cfg.temperature = temperature;
                     if let Some(p) = compact_percent {
                         cfg.compact_percent = p.clamp(30, 95);
@@ -494,7 +529,15 @@ async fn handle_connection(
 fn build_runtime_config(base: &AppConfig, live: &HorstConfig) -> AppConfig {
     let mut cfg = base.clone();
 
-    if live.mode == "openrouter" {
+    if live.mode == "openrouter" && live.cloud_provider == "groq" {
+        // Groq: nur die von Horsti in der Erstinstallation empfohlene Cloud-Option
+        // (großzügigeres Gratis-Kontingent als OpenRouter) — kein eigener `mode`-Wert,
+        // siehe Kommentar an `HorstConfig::cloud_provider`.
+        cfg.api_base = "https://api.groq.com/openai".to_string();
+        cfg.api_path = "/v1/chat/completions".to_string();
+        cfg.api_key = if live.groq_api_key.is_empty() { None } else { Some(live.groq_api_key.clone()) };
+        cfg.model = if live.groq_model.is_empty() { None } else { Some(live.groq_model.clone()) };
+    } else if live.mode == "openrouter" {
         cfg.api_base = "https://openrouter.ai".to_string();
         cfg.api_path = "/api/v1/chat/completions".to_string();
         cfg.api_key = if live.openrouter_api_key.is_empty() { None } else { Some(live.openrouter_api_key.clone()) };

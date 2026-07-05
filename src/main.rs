@@ -6,6 +6,7 @@ mod dbus;
 mod fs;
 mod gui;
 mod ipc;
+mod llm_server_setup;
 mod memory;
 mod net;
 mod nvidia;
@@ -55,6 +56,9 @@ async fn main() -> Result<()> {
 
     // Autarkes NVIDIA-Setup-Skript bereitstellen (läuft ohne KI im Terminal).
     nvidia::ensure_setup_script();
+
+    // Autarkes LLM-Server-Setup-Skript bereitstellen (llama.cpp + Modell, ohne KI).
+    llm_server_setup::ensure_setup_script();
 
     // Persistente Konfiguration laden (aus ~/.config/horst/config.json)
     let horst_cfg = HorstConfig::load();

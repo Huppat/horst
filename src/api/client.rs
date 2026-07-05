@@ -69,25 +69,35 @@ impl LlmClient {
     ) -> Result<ModelResponse> {
         self.network_policy.check(&self.api_url)?;
 
+        // Groq erwartet nur Standard-OpenAI-Felder — reasoning/chat_template_kwargs sind
+        // OpenRouter- bzw. llama.cpp-eigene Zusatzfelder, deren Verträglichkeit mit Groqs
+        // Serving-Stack noch nicht live verifiziert ist. Bis zum ersten echten Test lieber
+        // weglassen, statt auf ein stillschweigendes Ignorieren zu hoffen.
+        let is_groq = self.api_url.contains("api.groq.com");
+
         let mut request = json!({
             "messages": messages,
             "top_p": self.top_p,
-            "top_k": self.top_k,
             "tools": tools,
             "parallel_tool_calls": false,
             "stream": true,
             "stream_options": { "include_usage": true },
-            "chat_template_kwargs": {
-                "enable_thinking": false
-            },
+        });
+
+        if !is_groq {
+            // Groq lehnt unbekannte Top-Level-Felder hart mit 400 ab (live verifiziert
+            // 2026-07-05: "property 'top_k' is unsupported") — llama.cpp/OpenRouter
+            // akzeptieren es dagegen anstandslos.
+            request["top_k"] = json!(self.top_k);
+            request["chat_template_kwargs"] = json!({ "enable_thinking": false });
             // Reasoning-Modelle (v.a. über OpenRouter, z.B. openrouter/free) streamen ihren
             // Text sonst ins Feld delta.reasoning statt delta.content — Horst sähe nur
             // leere Antworten. WICHTIG: "exclude", nicht "enabled: false" — manche Modelle
             // antworten auf das Abschalten mit 400 "Reasoning is mandatory". exclude lässt
             // sie denken, hält das Denken aber aus der Antwort raus. llama.cpp ignoriert
             // das unbekannte Feld (alles live verifiziert 2026-07-02).
-            "reasoning": { "exclude": true }
-        });
+            request["reasoning"] = json!({ "exclude": true });
+        }
 
         // OpenRouter-spezifisch: Ausgabe-Budget deckeln — ohne max_tokens reserviert
         // OpenRouter das Modell-Maximum (z.B. 65k Tokens) vom Guthaben → 402 bei
@@ -100,6 +110,11 @@ impl LlmClient {
         // fetch_models zeigt nur noch Modelle mit "tools" in supported_parameters.
         if self.api_url.contains("openrouter.ai") {
             request["max_tokens"] = json!(8192);
+        } else if is_groq {
+            // Konservativer als OpenRouter: Groqs Gratis-Tageskontingent ist in Tokens
+            // gedeckelt (z.B. 100k Tokens/Tag bei llama-3.3-70b-versatile) — ohne Cap
+            // kann eine einzelne lange Antwort einen spürbaren Teil davon aufbrauchen.
+            request["max_tokens"] = json!(4096);
         }
 
         // Temperatur nur senden, wenn gesetzt — sonst entscheidet der LLM-Server selbst.

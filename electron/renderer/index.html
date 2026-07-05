@@ -54,7 +54,20 @@
           </p>
           <button id="btn-get-key" class="promo-btn">Noch keinen Key? Hier kostenlos holen →</button>
         </div>
-        <label for="field-api-key">OpenRouter API-Key</label>
+        <div id="groq-promo" class="hidden">
+          <div class="promo-head">☁️ Groq — nur für den Einstieg</div>
+          <p class="promo-text">
+            <strong>Wichtig:</strong> Der kostenlose Groq-Zugang ist nur dafür gedacht,
+            mit Horstis Hilfe einen <strong>lokalen KI-Server</strong> einzurichten. Groqs
+            Gratis-Kontingent ist deutlich großzügiger als bei OpenRouter
+            (<strong>bis zu 1000 Anfragen/Tag</strong>, keine Kreditkarte nötig) — reicht
+            in aller Regel für die komplette Einrichtung in einem Rutsch. Für den
+            Dauerbetrieb sag Horsti einfach:
+            <em>„Richte mir einen lokalen KI-Server ein"</em> (kostenlos, läuft offline).
+          </p>
+          <button id="btn-get-key-groq" class="promo-btn">Noch keinen Key? Hier kostenlos holen →</button>
+        </div>
+        <label for="field-api-key" id="label-api-key">OpenRouter API-Key</label>
         <div class="key-row">
           <input type="password" id="field-api-key" placeholder="sk-or-..." />
           <button id="btn-show-key" title="Key anzeigen/verbergen">👁</button>

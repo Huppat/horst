@@ -5,8 +5,20 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FunctionCall {
     pub name: String,
-    #[serde(default)]
+    // Wird intern als geparstes Value gehalten (leichter zu verarbeiten), muss beim
+    // Zurücksenden an den Server aber wieder als JSON-String kodiert werden — Groq
+    // lehnt ein Objekt hier hart ab (live verifiziert 2026-07-05: "value must be a
+    // string"). OpenRouter/llama.cpp akzeptieren beide Formen, daher unauffällig.
+    #[serde(default, serialize_with = "serialize_arguments_as_json_string")]
     pub arguments: Value,
+}
+
+fn serialize_arguments_as_json_string<S>(value: &Value, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    let encoded = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+    serializer.serialize_str(&encoded)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
