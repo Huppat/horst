@@ -31,6 +31,21 @@ fn cap_shell_output(s: String) -> String {
     )
 }
 
+/// Erkennt Binärdatenmüll in Shell-Ausgaben (z.B. `cat` auf eine .debug-/ELF-Datei).
+/// `read_file` verweigert Binärdateien strikt (siehe fs/read.rs), aber `run_shell` bekam
+/// die Ausgabe bislang immer per `from_utf8_lossy` durchgereicht — reiner Datenmüll landete
+/// dann unverändert im Chat, sprengte den Kontext und ließ das Modell danach hängen (live
+/// beobachtet 2026-07-05: `.shstrtab`/`.dynsym`-Reste einer .debug-Datei im Chat-Fenster).
+/// Ersatzzeichen (kommen nur bei ungültigem UTF-8 vor) oder NUL-Bytes sind das verlässlichste
+/// Signal — echter Text erzeugt beides praktisch nie.
+fn looks_binary(s: &str) -> bool {
+    if s.contains('\0') {
+        return true;
+    }
+    let replacement_chars = s.matches('\u{FFFD}').count();
+    replacement_chars > 20
+}
+
 /// Schreibt jeden sudo-Aufruf im Befehl auf `sudo -A` um — an Befehlspositionen
 /// (Anfang, nach &&/||/;/|), nicht blind per Textersetzung (sonst würden auch
 /// sudo-Erwähnungen in Argumenten oder Strings verändert). Idempotent.
@@ -206,6 +221,11 @@ impl Runner {
                 }
                 if result.is_empty() {
                     result = format!("Befehl abgeschlossen (Exit-Code {})", output.status);
+                } else if looks_binary(&result) {
+                    result = "FEHLER: Die Ausgabe enthält Binärdaten und wird nicht angezeigt \
+                        (z.B. eine kompilierte Datei oder ein .debug-Symbol-Archiv). Nutze \
+                        stattdessen 'file <pfad>' um den Dateityp zu bestimmen."
+                        .to_string();
                 }
                 // Exit-Code ≠ 0 klar als Fehler kennzeichnen — sonst sieht das Modell
                 // eine stderr-Meldung als normales Ergebnis und behauptet Erfolg
@@ -292,6 +312,11 @@ impl Runner {
         let code = output.status.code().unwrap_or(-1);
         if result.is_empty() {
             result = format!("Befehl abgeschlossen (Exit-Code {code})");
+        } else if looks_binary(&result) {
+            result = "FEHLER: Die Ausgabe enthält Binärdaten und wird nicht angezeigt \
+                (z.B. eine kompilierte Datei oder ein .debug-Symbol-Archiv). Nutze \
+                stattdessen 'file <pfad>' um den Dateityp zu bestimmen."
+                .to_string();
         }
         if code != 0 {
             return cap_shell_output(format!(
