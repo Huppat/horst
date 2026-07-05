@@ -81,6 +81,9 @@ pub enum BackendMsg {
     ToolResult { id: String, ok: bool, tool: String, label: Option<String>, output: String },
     Done { id: String, text: String },
     Error { id: String, message: String },
+    /// Eine Aufgabe kam von außen (D-Bus SendTask, nicht aus dem Fenster getippt) —
+    /// die UI zeigt sie als eigene Blase, damit klar ist, woher die folgende Antwort kam.
+    ExternalTask { id: String, text: String },
     /// Tokens der soeben beendeten Modell-Runde (completion_tokens laut Server).
     /// Die UI zeigt sie als "aktueller Schritt" und akkumuliert selbst die Summe.
     Usage { id: String, round_tokens: u64 },

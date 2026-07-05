@@ -65,6 +65,16 @@ impl HorstiDbus {
             .unwrap_or_default();
         let id = format!("dbus-{nanos:x}");
 
+        // Vor dem eigentlichen Start eine Blase im Fenster zeigen — sonst taucht nur
+        // die Antwort auf, ohne dass ersichtlich ist, woher die Aufgabe kam.
+        let _ = self
+            .msg_tx
+            .send(BackendMsg::ExternalTask {
+                id: id.clone(),
+                text: text.clone(),
+            })
+            .await;
+
         let config = build_runtime_config(&self.base_config, &self.live_config.lock().unwrap());
 
         start_chat_task(
@@ -91,13 +101,13 @@ impl HorstiDbus {
     }
 
     #[zbus(signal)]
-    async fn task_started(ctxt: &SignalContext<'_>, task_id: &str) -> zbus::Result<()>;
+    pub async fn task_started(ctxt: &SignalContext<'_>, task_id: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    async fn task_done(ctxt: &SignalContext<'_>, task_id: &str, text: &str) -> zbus::Result<()>;
+    pub async fn task_done(ctxt: &SignalContext<'_>, task_id: &str, text: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
-    async fn task_error(ctxt: &SignalContext<'_>, task_id: &str, message: &str) -> zbus::Result<()>;
+    pub async fn task_error(ctxt: &SignalContext<'_>, task_id: &str, message: &str) -> zbus::Result<()>;
 }
 
 /// Registriert den D-Bus-Dienst auf dem Session-Bus. Bei Fehlern (kein

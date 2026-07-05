@@ -77,8 +77,8 @@ function addHorstBubble(text = '') {
 }
 
 // Willkommens-Dialog beim allerersten Start: erklärt, warum ein lokaler KI-Server
-// wichtig ist, und bietet das autarke Setup-Skript als Erstweg an (komplett ohne
-// KI-Kontingent — Cloud-Zugänge bleiben in den Einstellungen als Option bestehen).
+// wichtig ist, und verweist auf fertige Programme (Ollama, LM Studio) als einfachsten
+// Weg dahin — kein Installer-Skript, nur Web-Links zum Selbst-Installieren.
 function showWelcomeDialog(serverFound) {
     const ov = document.createElement('div');
     ov.id = 'question-overlay';
@@ -92,19 +92,28 @@ function showWelcomeDialog(serverFound) {
                 laufen — ich kann auch einen KI-Server auf einem <strong>anderen Rechner in
                 deinem Netzwerk</strong> nutzen (dessen Adresse trägst du einfach in den
                 Einstellungen ein).</p>
-                <p>Ich kann dir den Server auch <strong>automatisch einrichten</strong>: ein
-                Skript erkennt deine Hardware, kompiliert llama.cpp und lädt ein passendes
-                Modell herunter — komplett ohne KI-Kontingent, dauert aber 10-30 Minuten
-                (öffnet sich in einem eigenen Fenster).</p>
-                <p><strong>Hast du schon einen lokalen KI-Server</strong> (z.&nbsp;B. llama.cpp
-                oder LM&nbsp;Studio) — hier oder im Netzwerk?</p>
+                <p>Am einfachsten geht das mit einem fertigen Programm:
+                <a href="#" id="welcome-link-ollama"><strong>Ollama</strong></a> oder
+                <a href="#" id="welcome-link-lmstudio"><strong>LM Studio</strong></a> — beide
+                installieren sich selbst und laden Modelle per Klick.</p>
+                <p><strong>Hast du schon einen lokalen KI-Server</strong> (z.&nbsp;B. Ollama,
+                LM&nbsp;Studio oder llama.cpp) — hier oder im Netzwerk?</p>
             </div>
             <div id="question-buttons">
                 <button id="welcome-yes">Ja, habe ich</button>
-                <button id="welcome-no" class="primary">Nein — bitte automatisch einrichten</button>
+                <button id="welcome-no" class="primary">Nein — erstmal mit OpenRouter starten</button>
             </div>
         </div>`;
     document.body.appendChild(ov);
+
+    ov.querySelector('#welcome-link-ollama').onclick = (e) => {
+        e.preventDefault();
+        window.horst.openExternal('https://ollama.com/download');
+    };
+    ov.querySelector('#welcome-link-lmstudio').onclick = (e) => {
+        e.preventDefault();
+        window.horst.openExternal('https://lmstudio.ai/download');
+    };
 
     ov.querySelector('#welcome-yes').onclick = () => {
         ov.remove();
@@ -118,30 +127,21 @@ function showWelcomeDialog(serverFound) {
     };
     ov.querySelector('#welcome-no').onclick = () => {
         ov.remove();
-        window.horst.send({ type: 'run_local_server_setup' });
-        addHorstBubble('Ein Terminalfenster öffnet sich und richtet den lokalen KI-Server ein (10-30 Minuten). Ich melde mich, sobald du fertig bist und die Adresse http://127.0.0.1:8080 in den Einstellungen (Reiter "Lokal") bereits als Standard eingetragen ist.');
+        pendingServerSetup = true;
+        openSettingsPanel('openrouter');
+        showSaveStatus('Hol dir den kostenlosen Key (Knopf oben), trag ihn ein und speichere.');
     };
 }
 
-// Merker: Nutzer hat im Willkommens-Dialog "Nein — einrichten" gewählt; sobald ein
-// OpenRouter-Key gespeichert wird, startet die Server-Einrichtung automatisch.
+// Merker: Nutzer hat im Willkommens-Dialog "Nein" gewählt; sobald ein OpenRouter-Key
+// gespeichert wird, meldet Horsti sich mit dem Hinweis auf Ollama/LM Studio zurück.
 let pendingServerSetup = false;
 
-// Einstellungspanel programmatisch öffnen, in einem bestimmten Modus. 'groq' ist kein
-// eigener Tab, sondern öffnet den OpenRouter-Tab mit Groq als aktivem Cloud-Anbieter
-// (siehe cloudProvider) — für den Willkommens-Dialog der Erstinstallation.
 let pendingPanelMode = null;
-let pendingCloudProvider = null;
 function openSettingsPanel(mode) {
     overlay.classList.remove('hidden');
     document.getElementById('save-status').textContent = '';
-    if (mode === 'groq') {
-        pendingPanelMode = 'openrouter';
-        pendingCloudProvider = 'groq';
-    } else {
-        pendingPanelMode = mode; // applyConfigToPanel respektiert das (get_config ist asynchron)
-        pendingCloudProvider = null;
-    }
+    pendingPanelMode = mode; // applyConfigToPanel respektiert das (get_config ist asynchron)
     window.horst.send({ type: 'get_config' });
     setMode(pendingPanelMode);
 }
@@ -437,6 +437,19 @@ window.horst.onMessage((msg) => {
             showQuestionDialog(msg.id, msg.question, msg.options || []);
             break;
 
+        case 'external_task':
+            // Aufgabe kam von außen (D-Bus), nicht aus dem Eingabefeld — eigene Blase,
+            // damit klar ist, woher die folgende Antwort kommt.
+            removeTyping();
+            currentHorstBubble = null;
+            const extEl = document.createElement('div');
+            extEl.className = 'message user';
+            extEl.textContent = `🔌 Externe Aufgabe: ${msg.text}`;
+            messages.appendChild(extEl);
+            scrollToBottom();
+            showTyping();
+            break;
+
         case 'welcome':
             showWelcomeDialog(!!msg.server_found);
             break;
@@ -697,14 +710,7 @@ let tempOverride = null; // null = Server entscheidet, Zahl = Override
 // in einen lokalen Request und der lokale Server lehnt sie ab.
 let localModel = '';
 let openrouterModel = '';
-// Innerhalb des OpenRouter-Tabs: welcher Cloud-Anbieter gerade angezeigt/gespeichert
-// wird. Groq ist NUR die von Horsti in der Erstinstallation empfohlene Cloud-Option
-// (großzügigeres Gratis-Kontingent) — kein eigener, dauerhaft gleichwertiger Tab.
-// API-Key und Modell werden pro Anbieter getrennt gemerkt, analog zu localModel/openrouterModel.
-let cloudProvider = 'openrouter';
 let openrouterApiKey = '';
-let groqApiKey = '';
-let groqModel = '';
 
 function applyTempToUI() {
     if (tempOverride === null || tempOverride === undefined) {
@@ -778,15 +784,12 @@ function closeSettings() {
     overlay.classList.add('hidden');
 }
 
-// Sichert die aktuellen Feldwerte in die passende Variable, je nach Tab UND
-// (im OpenRouter-Tab) je nach aktivem Cloud-Anbieter — muss vor jedem Wechsel
-// (Tab-Klick, Speichern) aufgerufen werden, sonst leckt ein Wert in den falschen Anbieter.
+// Sichert die aktuellen Feldwerte in die passende Variable, je nach Tab — muss vor
+// jedem Wechsel (Tab-Klick, Speichern) aufgerufen werden, sonst leckt ein Wert in den
+// falschen Modus.
 function captureCurrentFieldValues() {
     if (currentMode === 'local') {
         localModel = modelField.value.trim();
-    } else if (cloudProvider === 'groq') {
-        groqModel = modelField.value.trim();
-        groqApiKey = apiKeyField.value.trim();
     } else {
         openrouterModel = modelField.value.trim();
         openrouterApiKey = apiKeyField.value.trim();
@@ -801,22 +804,6 @@ modeTabs.forEach(tab => {
     });
 });
 
-// Blendet je nach aktivem Cloud-Anbieter (nur im OpenRouter-Tab relevant) die passende
-// Promo-Box/Beschriftung ein und trägt Key/Modell des Anbieters in die gemeinsamen Felder.
-function applyCloudProviderUI() {
-    const isGroq = cloudProvider === 'groq';
-    document.getElementById('openrouter-promo').classList.toggle('hidden', isGroq);
-    document.getElementById('groq-promo').classList.toggle('hidden', !isGroq);
-    document.getElementById('label-api-key').textContent = isGroq ? 'Groq API-Key' : 'OpenRouter API-Key';
-    document.getElementById('btn-fetch-models').classList.toggle('hidden', isGroq);
-    apiKeyField.placeholder = isGroq ? 'gsk_...' : 'sk-or-...';
-    apiKeyField.value = isGroq ? groqApiKey : openrouterApiKey;
-    modelField.placeholder = isGroq
-        ? 'z.B. llama-3.3-70b-versatile'
-        : 'z.B. meta-llama/llama-3.1-8b-instruct:free';
-    modelField.value = isGroq ? groqModel : openrouterModel;
-}
-
 // Setzt nur die Ansicht + das passende Modell-Feld für den Zielmodus. Das Sichern
 // des alten Feldwerts passiert vorher (Tab-Klick) bzw. ist beim initialen Laden
 // nicht nötig (applyConfigToPanel setzt localModel/openrouterModel direkt).
@@ -830,16 +817,22 @@ function setMode(mode) {
     } else {
         groupLocal.classList.add('hidden');
         groupOpenRouter.classList.remove('hidden');
-        applyCloudProviderUI();
+        modelField.value = openrouterModel;
+        apiKeyField.value = openrouterApiKey;
     }
 }
 
-// OpenRouter-/Groq-Key im Browser holen (öffnet extern, nicht im App-Fenster)
+// OpenRouter-Key im Browser holen (öffnet extern, nicht im App-Fenster)
 document.getElementById('btn-get-key').addEventListener('click', () => {
     window.horst.openExternal('https://openrouter.ai/keys');
 });
-document.getElementById('btn-get-key-groq').addEventListener('click', () => {
-    window.horst.openExternal('https://console.groq.com/keys');
+document.getElementById('link-ollama').addEventListener('click', (e) => {
+    e.preventDefault();
+    window.horst.openExternal('https://ollama.com/download');
+});
+document.getElementById('link-lmstudio').addEventListener('click', (e) => {
+    e.preventDefault();
+    window.horst.openExternal('https://lmstudio.ai/download');
 });
 
 // API-Key anzeigen/verbergen
@@ -880,22 +873,15 @@ document.getElementById('btn-save-settings').addEventListener('click', () => {
         local_model: localModel,
         openrouter_api_key: openrouterApiKey,
         openrouter_model: openrouterModel,
-        cloud_provider: cloudProvider,
-        groq_api_key: groqApiKey,
-        groq_model: groqModel,
         temperature: tempOverride, // null = Server entscheidet
         compact_percent: parseInt(compactField.value, 10),
     });
 
-    // Willkommens-Ablauf: Der Nutzer wollte den lokalen Server einrichten lassen und
-    // hat jetzt seinen Cloud-Key (Groq oder OpenRouter) gespeichert → Einrichtung
-    // automatisch starten.
-    const savedKey = cloudProvider === 'groq' ? groqApiKey : openrouterApiKey;
-    if (pendingServerSetup && savedKey) {
+    // Willkommens-Ablauf: Der Nutzer wollte erstmal mit OpenRouter starten und hat
+    // jetzt seinen Key gespeichert → auf Ollama/LM Studio als besseren Dauerweg hinweisen.
+    if (pendingServerSetup && openrouterApiKey) {
         pendingServerSetup = false;
-        closeSettings();
-        input.value = 'Richte mir einen lokalen KI-Server ein. Nutze die Anleitung lokalen-ki-server-installieren.';
-        sendMessage();
+        showSaveStatus('Gespeichert! Tipp: Für dauerhaft freies Arbeiten ohne Limits lohnt sich ein lokaler Server über Ollama oder LM Studio.');
     }
 });
 
@@ -912,15 +898,9 @@ document.getElementById('btn-clear-history').addEventListener('click', () => {
 // Geladene Konfiguration ins Panel eintragen
 function applyConfigToPanel(cfg) {
     openrouterApiKey = cfg.openrouter_api_key || '';
-    groqApiKey = cfg.groq_api_key || '';
     localModel = cfg.local_model || '';
     openrouterModel = cfg.openrouter_model || '';
-    groqModel = cfg.groq_model || '';
     apiBaseField.value = cfg.local_api_base || 'http://127.0.0.1:8080';
-    // pendingCloudProvider: Der Willkommens-Dialog hat gezielt Groq vorausgewählt — die
-    // asynchrone Config-Antwort darf das nicht zurückschalten.
-    cloudProvider = pendingCloudProvider || cfg.cloud_provider || 'openrouter';
-    pendingCloudProvider = null;
     // pendingPanelMode: Der Willkommens-Dialog hat das Panel gezielt in einem Modus
     // geöffnet — die asynchrone Config-Antwort darf den nicht zurückschalten.
     setMode(pendingPanelMode || cfg.mode || 'local'); // setzt modelField/apiKeyField passend
