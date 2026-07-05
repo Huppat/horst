@@ -157,14 +157,55 @@ fn action_summary(files: &[String], commands: &[String]) -> Option<String> {
     Some(format!("[Aktionen dieses Tasks — {}]", parts.join("; ")))
 }
 
-/// Erkennt Antworten, die Ausführung nur NACHSPIELEN: Befehlsblöcke im Text oder ein
-/// imitiertes Aktions-Protokoll, obwohl im Task kein einziges Werkzeug lief. Live
-/// beobachtet (2026-07-02): das Modell schrieb dbus-Befehle als ```bash```-Block und
-/// erfand sogar "[Aktionen dieses Tasks — …]"-Zeilen, statt run_shell aufzurufen.
-fn fakes_execution_in_text(text: &str) -> bool {
-    text.contains("```bash")
+/// Erkennt, ob eine Antwort ohne Werkzeug-Aufruf in Wahrheit ein Stillstand VOR der
+/// eigentlichen Handlung ist — statt drei einzeln verdrahtete Flags zu pflegen, bündelt
+/// diese eine Funktion alle bisher live beobachteten Varianten:
+///
+/// 1. Text bricht mit ':' ab ("... füge ich jetzt ein:"), ohne einen Werkzeug-Aufruf zu
+///    machen — auch mitten in einem sonst erfolgreichen Task (2026-07-04).
+/// 2. Ausführung nur NACHGESPIELT: Befehlsblöcke oder ein imitiertes Aktions-Protokoll im
+///    Text, obwohl im GANZEN Task noch nie ein Werkzeug lief (2026-07-02: Modell schrieb
+///    dbus-Befehle als ```bash```-Block statt run_shell aufzurufen).
+/// 3. Reiner Ankündigungssatz ohne jede Handlung ("Lass mich die Config-Datei prüfen und
+///    korrigieren.", "Ich prüfe die Config-Datei."), ebenfalls nur relevant, wenn im
+///    GANZEN Task noch nie ein Werkzeug lief (2026-07-05).
+///
+/// Varianten 2/3 gelten bewusst nur, solange `tools_executed == 0` — nach echtem
+/// Fortschritt im Task soll ein Zwischensatz nicht denselben Alarm auslösen.
+fn stalls_before_acting(text: &str, tools_executed: usize) -> bool {
+    if text.trim_end().ends_with(':') {
+        return true;
+    }
+    if tools_executed > 0 {
+        return false;
+    }
+
+    let fakes_execution = text.contains("```bash")
         || text.contains("```sh")
-        || text.contains("[Aktionen dieses Tasks")
+        || text.contains("[Aktionen dieses Tasks");
+
+    // Ankündigungen sind fast immer kurz. Alles darüber ist meist echter Inhalt
+    // (Erklärung, Ergebnis) und wird bewusst nicht angefasst.
+    let announces_only = text.trim().chars().count() <= 220 && {
+        const MARKERS: &[&str] = &[
+            "lass mich",
+            "ich prüfe",
+            "ich schaue",
+            "ich werde jetzt",
+            "ich werde nun",
+            "ich kümmere mich",
+            "ich korrigiere",
+            "ich behebe",
+            "nächster schritt",
+            "ich passe",
+            "ich aktualisiere",
+            "ich richte",
+        ];
+        let lower = text.trim().to_lowercase();
+        MARKERS.iter().any(|m| lower.contains(m))
+    };
+
+    fakes_execution || announces_only
 }
 
 /// Normalisiert Text für den Wiederholungs-Vergleich: klein, Whitespace zusammengefasst.
@@ -514,20 +555,15 @@ impl Runner {
                 let repeats = !is_empty
                     && last_final.as_deref().map_or(false, |prev| is_near_repeat(prev, &text));
 
-                // Text endet mit Doppelpunkt ("... füge ich jetzt ein:") und bricht dort ab,
-                // OHNE einen Werkzeug-Aufruf zu machen — live beobachtetes Muster: das Modell
-                // kündigt die Aktion an und hört dann auf, schon beim allerersten Versuch
-                // (kein Wiederholungsfall, daher greift `repeats` hier nicht).
-                let cut_off_before_action = !is_empty && text.trim_end().ends_with(':');
-
-                // Ausführung nur nachgespielt: Befehle im Text, aber kein einziger
-                // Werkzeug-Aufruf im ganzen Task.
-                let fakes_execution =
-                    !is_empty && tools_executed == 0 && fakes_execution_in_text(&text);
+                // Stillstand vor der eigentlichen Handlung (Doppelpunkt-Abbruch,
+                // vorgetäuschte Ausführung oder reine Ankündigung — siehe
+                // stalls_before_acting), live beobachtetes Muster: das Modell kündigt die
+                // Aktion an und hört dann auf, schon beim allerersten Versuch (kein
+                // Wiederholungsfall, daher greift `repeats` hier nicht).
+                let stalls = !is_empty && stalls_before_acting(&text, tools_executed);
 
                 // Einmal hart anstupsen und im selben Task einen echten Versuch erzwingen.
-                if (repeats || is_empty || cut_off_before_action || fakes_execution)
-                    && nudge_count < MAX_REPEAT_NUDGES {
+                if (repeats || is_empty || stalls) && nudge_count < MAX_REPEAT_NUDGES {
                     nudge_count += 1;
                     if is_empty {
                         warn!("Leere Modellantwort ohne Werkzeug-Aufruf — Modell wird angestupst");
@@ -556,7 +592,7 @@ impl Runner {
                 // so einer Text-Liste, statt frage_nutzer zu rufen — selbst mit expliziter
                 // System-Prompt-Regel (live gesehen 04.07.2026). Dann den Auswahl-Dialog
                 // vom Backend nachliefern und nach der Wahl WEITERarbeiten statt beenden.
-                if !is_empty && !repeats && !cut_off_before_action && choice_rescues < 2 {
+                if !is_empty && !repeats && !stalls && choice_rescues < 2 {
                     if let Some((frage, optionen)) = interaction_tools::extract_choice_question(&text) {
                         choice_rescues += 1;
                         warn!("Finale Antwort ist eine Auswahlfrage — Auswahl-Dialog wird nachgeliefert");
@@ -576,7 +612,7 @@ impl Runner {
                 // stillen "fertig". Sonst die normale Antwort.
                 let final_text = if is_empty {
                     EMPTY_STUCK_MESSAGE.to_string()
-                } else if repeats || cut_off_before_action {
+                } else if repeats || stalls {
                     STUCK_MESSAGE.to_string()
                 } else {
                     text.clone()
