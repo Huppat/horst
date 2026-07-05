@@ -6,6 +6,7 @@ let msgIdCounter = 0;
 let currentHorstBubble = null;
 let pendingApproval = null;
 let currentTaskId = null;
+let planModeActive = false;
 
 // Versionsnummer in der Titelleiste anzeigen
 window.horst.getVersion().then((v) => {
@@ -592,7 +593,11 @@ function sendMessage() {
     currentHorstBubble = null;
     currentTaskId = newId();
     resetTaskTokens();
-    window.horst.send({ type: 'chat', id: currentTaskId, text });
+    const planMode = planModeActive;
+    // Gilt nur für diese eine Nachricht — Button danach sofort zurücksetzen.
+    planModeActive = false;
+    document.getElementById('btn-plan-mode').classList.remove('active');
+    window.horst.send({ type: 'chat', id: currentTaskId, text, plan_mode: planMode });
 }
 
 sendBtn.addEventListener('click', () => {
@@ -655,6 +660,11 @@ document.getElementById('btn-attach').addEventListener('click', async () => {
     const path = await window.horst.pickFile();
     if (!path) return;
     appendToInput(fileMarker(path));
+});
+
+document.getElementById('btn-plan-mode').addEventListener('click', () => {
+    planModeActive = !planModeActive;
+    document.getElementById('btn-plan-mode').classList.toggle('active', planModeActive);
 });
 
 // Drag & Drop über das ganze Fenster

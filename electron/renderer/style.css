@@ -772,3 +772,19 @@ body {
   flex-shrink: 0;
 }
 #btn-attach:hover { border-color: var(--accent); }
+
+#btn-plan-mode {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 16px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+  flex-shrink: 0;
+}
+#btn-plan-mode:hover { border-color: var(--accent); }
+#btn-plan-mode.active {
+  background: var(--accent);
+  border-color: var(--accent);
+}
