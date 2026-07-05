@@ -35,6 +35,7 @@ use crate::agent::runner::{ApprovalMap, ConversationLog, MemoryStore, PasswordMa
 use crate::config::AppConfig;
 use crate::conversation::Conversation;
 use crate::memory::Memory;
+use crate::dbus_service::HorstiDbus;
 use crate::openrouter::{HorstConfig, ModelInfo};
 
 // ── Nachrichten ──────────────────────────────────────────────────────────────
@@ -189,6 +190,25 @@ async fn handle_connection(
     let conversation: ConversationLog = Arc::new(Mutex::new(Conversation::load(&workspace)));
     let memory: MemoryStore = Arc::new(Mutex::new(Memory::load()));
 
+    // D-Bus-Dienst registrieren (bidirektionale Kommunikation für externe
+    // Programme, siehe docs/superpowers/specs/2026-07-05-dbus-bidirektional-design.md).
+    // Scheitert best effort (z. B. kein Session-Bus, headless) — Horsti läuft normal
+    // weiter. Die Connection wird unten in den sink_task verschoben, damit sie
+    // solange lebt wie die WebSocket-Verbindung.
+    let dbus_registration = crate::dbus_service::register(
+        base_config.clone(),
+        live_config.clone(),
+        workspace.clone(),
+        msg_tx.clone(),
+        approvals.clone(),
+        conversation.clone(),
+        memory.clone(),
+        passwords.clone(),
+        sudo_password.clone(),
+        questions.clone(),
+        running_tasks.clone(),
+    ).await;
+
     // GPU-Prüfung: NVIDIA-Karte mit nouveau/fehlendem Treiber? Dann der UI eine
     // Warnung samt fertigem Installations-Task schicken (blockiert den Start nicht).
     {
@@ -270,10 +290,28 @@ async fn handle_connection(
         );
     }
 
-    // Sink-Forwarding-Task: empfängt BackendMsg und sendet sie per WebSocket
+    // Sink-Forwarding-Task: empfängt BackendMsg, sendet sie per WebSocket UND
+    // spiegelt Done/Error als D-Bus-Signal (falls der Dienst registriert ist) —
+    // unabhängig davon, ob die Aufgabe über D-Bus oder die UI gestartet wurde.
     let sink_task = {
         tokio::spawn(async move {
             while let Some(msg) = msg_rx.recv().await {
+                if let Some((_conn, iface_ref)) = &dbus_registration {
+                    let ctxt = iface_ref.signal_context();
+                    match &msg {
+                        BackendMsg::Done { id, text } => {
+                            if let Err(e) = HorstiDbus::task_done(ctxt, id, text).await {
+                                warn!("D-Bus-Signal TaskDone fehlgeschlagen: {e}");
+                            }
+                        }
+                        BackendMsg::Error { id, message } => {
+                            if let Err(e) = HorstiDbus::task_error(ctxt, id, message).await {
+                                warn!("D-Bus-Signal TaskError fehlgeschlagen: {e}");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let json = msg.to_json();
                 if sink.send(Message::Text(json.into())).await.is_err() {
                     break;
