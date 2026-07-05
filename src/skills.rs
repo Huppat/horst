@@ -39,6 +39,67 @@ Regeln:
 - Kein Schritt ohne Prüf-Befehl.
 - Wirkt ein Schritt zu groß, teile ihn in kleinere.
 - plan.md ist die Wahrheit — bei Abweichungen zuerst plan.md anpassen.
+
+## Wiederaufnahme nach Unterbrechung
+Fragt der Nutzer \"Wo waren wir?\" oder wirkt der Kontext lückenhaft (z.B. nach
+einer Verlaufs-Verdichtung): zuerst prüfen, ob im Projektordner eine plan.md
+existiert (list_dir/read_file). Die ✔-Markierungen darin zeigen den echten
+Stand — darauf stützen, statt zu raten oder den Nutzer alles neu erklären zu
+lassen.
+";
+
+/// Verdichtet aus Claude Codes "systematic-debugging"-Skill: Ursache finden, statt
+/// wild herumzuprobieren — zugeschnitten auf Horstis Werkzeuge (run_shell, read_file).
+const DEFAULT_DEBUG: &str = "\
+# Anleitung: Fehler systematisch beheben
+
+Bevor du einen Fix versuchst: verstehe die Ursache. Wildes Herumprobieren
+verschwendet Zeit und verdeckt oft das eigentliche Problem.
+
+1. Fehlermeldung GANZ lesen (komplette run_shell-Ausgabe, nicht nur die letzte
+   Zeile) — Exit-Code, Dateipfade, Zeilennummern geben oft die Lösung direkt vor.
+2. Reproduzieren: den fehlschlagenden Befehl gezielt einzeln wiederholen. Tritt
+   der Fehler nicht zuverlässig auf, erst mehr Informationen sammeln (Logs mit
+   journalctl, Konfigurationsdatei mit read_file ansehen), nicht raten.
+3. Kürzlich Geändertes prüfen: welches Paket wurde zuletzt installiert/aktualisiert
+   (dpkg -l, apt list --installed), welche Datei zuletzt bearbeitet?
+4. Rückwärts von Symptom zu Ursache: wo genau entsteht der falsche Wert/Zustand
+   zuerst? Bei mehrstufigen Abläufen (Skript ruft Programm ruft Dienst) an jeder
+   Stelle prüfen, bis die Quelle gefunden ist — nicht am Symptom selbst herumfixen.
+5. EINE Hypothese aufstellen (\"Ich glaube X ist die Ursache, weil Y\"), mit der
+   kleinstmöglichen Änderung testen, Ergebnis prüfen. Falsch? Neue Hypothese,
+   nicht einfach draufpatchen.
+
+Wenn 3 Fixversuche nichts gebracht haben: nicht einen vierten versuchen, sondern
+dem Nutzer das Muster schildern und fragen, ob ein grundsätzlich anderer Ansatz
+sinnvoller ist (z.B. Paket neu installieren statt weiter zu reparieren).
+";
+
+/// Verdichtet aus Claude Codes "verification-before-completion"-Skill: keine
+/// Erfolgsmeldung ohne frischen Beleg — für ALLE Abschlussmeldungen, nicht nur Code
+/// (die write_file/edit_file-Regel deckt schon den Code-Fall separat ab).
+const DEFAULT_VERIFY: &str = "\
+# Anleitung: Vor \"fertig\" melden prüfen
+
+Eine Erfolgsmeldung ohne frischen Beleg ist keine Abkürzung, sondern schlicht
+falsch. Vor JEDER Aussage wie \"installiert\", \"behoben\", \"eingerichtet\":
+
+1. Welcher Befehl/Test würde das beweisen? (z.B. --version, systemctl status,
+   das ursprüngliche Problem gezielt nochmal auslösen)
+2. Den Befehl JETZT ausführen — nicht \"sollte jetzt klappen\" annehmen.
+3. Die volle Ausgabe lesen, nicht nur den Exit-Code.
+4. Bestätigt die Ausgabe die Behauptung? Nein → ehrlich den echten Stand melden
+   und weiterarbeiten. Ja → die Meldung MIT dem Beleg formulieren.
+
+Reicht NICHT als Beleg: \"apt sagt erfolgreich\" (Paket kann trotzdem kaputt
+sein), \"Datei gespeichert\" (Dienst hat die neue Config noch nicht geladen),
+\"sollte funktionieren\", ein früherer Testlauf.
+
+Typische Fälle bei Horsti:
+- Software installiert → starten oder --version prüfen
+- Konfiguration geändert → Dienst neu laden/testen (z.B. systemctl restart),
+  dann die Wirkung prüfen
+- Fehler behoben → das ursprüngliche Symptom gezielt nochmal auslösen
 ";
 
 /// Die mitgelieferte Anleitung zum Einrichten eines lokalen KI-Servers — der
@@ -129,6 +190,8 @@ pub fn ensure_default_skills() {
     for (file, content) in [
         ("planen.md", DEFAULT_PLANEN),
         ("lokalen-ki-server-installieren.md", DEFAULT_KI_SERVER),
+        ("fehler-systematisch-beheben.md", DEFAULT_DEBUG),
+        ("vor-fertig-melden-pruefen.md", DEFAULT_VERIFY),
     ] {
         let path = dir.join(file);
         if !path.exists() {
