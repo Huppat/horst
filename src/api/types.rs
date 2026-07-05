@@ -6,9 +6,11 @@ use serde_json::Value;
 pub struct FunctionCall {
     pub name: String,
     // Wird intern als geparstes Value gehalten (leichter zu verarbeiten), muss beim
-    // Zurücksenden an den Server aber wieder als JSON-String kodiert werden — Groq
-    // lehnt ein Objekt hier hart ab (live verifiziert 2026-07-05: "value must be a
-    // string"). OpenRouter/llama.cpp akzeptieren beide Formen, daher unauffällig.
+    // Zurücksenden an den Server aber wieder als JSON-String kodiert werden — die
+    // OpenAI-Spec verlangt hier einen String, kein Objekt. OpenRouter/llama.cpp
+    // akzeptieren zwar auch ein rohes Objekt, ein strengerer Anbieter lehnt es aber
+    // hart ab (live verifiziert 2026-07-05 gegen Groq: "value must be a string") —
+    // die spec-konforme Form ist daher immer die sicherere Wahl.
     #[serde(default, serialize_with = "serialize_arguments_as_json_string")]
     pub arguments: Value,
 }

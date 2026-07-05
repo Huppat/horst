@@ -16,10 +16,10 @@ const TIMEOUT_SECS: u64 = 8;
 /// --embeddings, Timeout, OpenRouter-Modus) — der Aufrufer degradiert dann auf
 /// Stichwort-Suche, nie ein Fehler für den Nutzer.
 pub async fn embed(api_base: &str, text: &str) -> Option<Vec<f32>> {
-    // Nur gegen den lokalen llama.cpp-Server sinnvoll: OpenRouter und Groq haben unter
-    // dieser Basis-URL keinen Embedding-Endpunkt für die Chat-Modelle — der Aufruf würde
-    // nur ~2 s pro Task verbrennen und nie einen Vektor liefern.
-    if api_base.contains("openrouter.ai") || api_base.contains("api.groq.com") {
+    // Nur gegen den lokalen llama.cpp-Server sinnvoll: OpenRouter hat unter dieser
+    // Basis-URL keinen Embedding-Endpunkt für die Chat-Modelle — der Aufruf würde nur
+    // ~2 s pro Task verbrennen und nie einen Vektor liefern.
+    if api_base.contains("openrouter.ai") {
         return None;
     }
     let text: String = text.trim().chars().take(EMBED_MAX_CHARS).collect();
