@@ -94,9 +94,11 @@ const PLAN_MODE_INSTRUCTION: &str = "Der Nutzer hat den Plan-Modus für diese \
     Ansatz vor und hol dir eine Bestätigung. Rufe ERST DANACH setze_plan auf \
     und beginne mit der Umsetzung.";
 
-/// Obergrenzen für die Aktions-Zusammenfassung am Task-Ende.
-const ACTION_SUMMARY_MAX_ITEMS: usize = 6;
-const ACTION_COMMAND_MAX_CHARS: usize = 100;
+/// Obergrenzen für die Aktions-Zusammenfassung am Task-Ende. Großzügig bemessen
+/// (Kontextfenster von 143k+ Tokens macht die alten, knappen Werte unnötig).
+const ACTION_SUMMARY_MAX_ITEMS: usize = 50;
+const ACTION_COMMAND_MAX_CHARS: usize = 500;
+const ACTION_FILE_MAX_CHARS: usize = 500;
 
 /// Baut die kompakte Aktions-Zusammenfassung, die ans Task-Ende in die persistente
 /// Conversation geschrieben wird (NICHT an die UI). Damit weiß der nächste Task, welche
@@ -128,7 +130,7 @@ fn action_summary(files: &[String], commands: &[String]) -> Option<String> {
 
     let mut parts = Vec::new();
     if !files.is_empty() {
-        parts.push(format!("Dateien geschrieben/geändert: {}", list(files, 120)));
+        parts.push(format!("Dateien geschrieben/geändert: {}", list(files, ACTION_FILE_MAX_CHARS)));
     }
     if !commands.is_empty() {
         parts.push(format!("Befehle ausgeführt: {}", list(commands, ACTION_COMMAND_MAX_CHARS)));
