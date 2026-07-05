@@ -81,16 +81,7 @@ const FAILURE_THRESHOLD: usize = 4;
 /// Wie oft pro Task angestupst wird, bevor der Task ehrlich aufgibt.
 const MAX_TOOL_FAILURE_NUDGES: usize = 2;
 
-/// Wie oft pro Task bei technisch leerer Modellantwort angestupst wird.
-const MAX_EMPTY_NUDGES: usize = 1;
-
-/// Laufzeit-Anstups bei leerer Modellantwort (kein Text, kein Werkzeug-Aufruf) — ein
-/// echter technischer Fehlschlag (Server lieferte nichts), keine Verhaltens-Vermutung.
-const EMPTY_NUDGE: &str = "Deine letzte Antwort kam leer zurück — ohne Text und ohne \
-    Werkzeug-Aufruf. Mach mit der Aufgabe direkt weiter: rufe das nötige Werkzeug auf \
-    oder schreib eine echte Antwort.";
-
-/// Ehrliche Meldung, wenn die Antwort trotz Anstups weiter leer bleibt.
+/// Ehrliche Meldung, wenn die Antwort trotz stillem Neuversuch weiter leer bleibt.
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
     nicht weiter. Versuch es bitte nochmal oder sag mir, wie ich weitermachen soll.";
 
@@ -406,10 +397,6 @@ impl Runner {
         let mut recent_failures: Vec<String> = Vec::new();
         let mut tool_failure_nudges: usize = 0;
 
-        // Wie oft bei technisch leerer Modellantwort (kein Text, kein Werkzeug-Aufruf)
-        // angestupst wurde (max. einmal pro Task).
-        let mut empty_nudge_count: usize = 0;
-
         // Aktions-Protokoll für die Conversation: was wurde angefasst, was lief.
         let mut files_touched: Vec<String> = Vec::new();
         let mut commands_run: Vec<String> = Vec::new();
@@ -438,13 +425,6 @@ impl Runner {
                 // technischer Fehlschlag (Server lieferte nichts), keine Verhaltens-
                 // Vermutung über den Wortlaut — deshalb bleibt nur diese eine Prüfung.
                 let is_empty = text.trim().is_empty();
-
-                if is_empty && empty_nudge_count < MAX_EMPTY_NUDGES {
-                    empty_nudge_count += 1;
-                    warn!("Leere Modellantwort ohne Werkzeug-Aufruf — Modell wird angestupst");
-                    self.history.commit_user_message(EMPTY_NUDGE.to_string());
-                    continue;
-                }
 
                 // Bei anhaltender Leere: ehrliche Meldung statt eines stillen "fertig".
                 // Sonst gilt die Antwort des Modells unverändert als Ergebnis — der Runner
@@ -677,6 +657,18 @@ impl Runner {
                 "leere Modellantwort: kein Text, keine Tool-Calls, finish_reason={:?}",
                 response.finish_reason
             ));
+
+            // Transparenter stiller Neuversuch — kein Fake-Verlaufseintrag, dasselbe
+            // Muster wie beim Kontext-Überlauf oben: einmal identisch neu anfragen.
+            warn!("Leere Modellantwort — versuche einmal transparent erneut");
+            let retry_messages = self.history.request_messages(plan_reminder.as_deref());
+            if let Ok(retry_response) = self
+                .client
+                .chat_with_tools(retry_messages, tools.to_vec(), None, Some(&on_token))
+                .await
+            {
+                return Ok(retry_response);
+            }
         }
 
         Ok(response)
