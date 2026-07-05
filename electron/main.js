@@ -161,6 +161,18 @@ function createWindow() {
 
     mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
+    // Rechtsklick-Menü: Ausschneiden/Kopieren/Einfügen/Alles auswählen. Ohne das gab es
+    // keine Möglichkeit, Text aus dem Chat-Fenster per Maus zu kopieren (nur Strg+C).
+    mainWindow.webContents.on('context-menu', (_event, params) => {
+        Menu.buildFromTemplate([
+            { label: 'Ausschneiden', role: 'cut', enabled: params.editFlags.canCut },
+            { label: 'Kopieren', role: 'copy', enabled: params.editFlags.canCopy },
+            { label: 'Einfügen', role: 'paste', enabled: params.editFlags.canPaste },
+            { type: 'separator' },
+            { label: 'Alles auswählen', role: 'selectAll', enabled: params.editFlags.canSelectAll },
+        ]).popup();
+    });
+
     mainWindow.on('close', (e) => {
         // Beim echten Beenden (quitApp/app.exit) nicht abfangen — Fenster soll zerstört werden.
         if (app.isQuiting) return;
