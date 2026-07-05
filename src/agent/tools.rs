@@ -61,7 +61,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 name: "write_file".to_string(),
                 description: "Schreibt Inhalt in eine Datei (überschreibt sie). Bei sehr \
                     großen Dateien: zuerst das Grundgerüst schreiben, dann mit append=true \
-                    Stück für Stück ergänzen."
+                    Stück für Stück ergänzen. Nach dem Schreiben von Code: führe ihn aus oder \
+                    kompiliere ihn mit run_shell und behebe auftretende Fehler, BEVOR der Task \
+                    als fertig gemeldet wird — ungeprüfter Code gilt nicht als erledigt."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -104,7 +106,10 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "notify".to_string(),
-                description: "Zeigt dem Nutzer eine Desktop-Benachrichtigung an.".to_string(),
+                description: "Zeigt dem Nutzer eine Desktop-Benachrichtigung an. Nutze dies, \
+                    um über wichtige Ereignisse während eines Tasks zu informieren (z.B. wenn \
+                    eine lange Hintergrund-Aktion fertig ist)."
+                    .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -235,7 +240,10 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 name: "edit_file".to_string(),
                 description: "Ersetzt in einer Datei genau eine Textstelle durch eine neue. \
                     'old' muss exakt einmal vorkommen — gib genug Kontext an, damit die Stelle \
-                    eindeutig ist. Besser als write_file, wenn nur ein Teil geändert werden soll."
+                    eindeutig ist. Besser als write_file, wenn nur ein Teil geändert werden soll. \
+                    Nach dem Ändern von Code: führe ihn aus oder kompiliere ihn mit run_shell und \
+                    behebe auftretende Fehler, BEVOR der Task als fertig gemeldet wird — \
+                    ungeprüfter Code gilt nicht als erledigt."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -425,7 +433,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                     Auswahl 'optionen' an — der Nutzer wählt dann bequem per Klick, Zahl oder \
                     Pfeiltasten, und du bekommst den gewählten Text als Antwort. Genau so \
                     lässt du den Nutzer das richtige Fenster wählen, wenn lies_fenster mehrere \
-                    sichtbare Fenster meldet."
+                    sichtbare Fenster meldet. Beende einen Auftrag NIEMALS, indem du eine \
+                    Rückfrage oder Auswahl als normalen Antworttext schreibst, ohne diesen \
+                    Aufruf zu nutzen — der Auftrag ist erst erledigt, wenn die Arbeit getan ist."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -676,9 +686,8 @@ pub fn system_prompt(
     {actions_block}\
     {skills_block}\
     Regeln:\n\
-    - Sagt der Nutzer 'merke dir', 'präge dir ein', 'vergiss nie' o.ä.: rufe merke_dir auf. \
-    Wird ein gemerktes Thema relevant: hol die Details mit erinnere_dich.\n\
-    - Antworte immer auf Deutsch, kurz und verständlich.\n\
+    - Antworte immer auf Deutsch, kurz, verständlich und in einfacher Sprache — kein \
+    Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n\
     - Fang direkt an — kein Ankündigen von Absichten als eigene Antwort. Willst du einen \
     Befehl ausführen: erkläre in EIN, ZWEI Sätzen was er macht und warum, UND rufe im \
     selben Zug das Werkzeug mit auf (niemals eine Antwort schicken, die nur die Erklärung \
@@ -688,24 +697,7 @@ pub fn system_prompt(
     überschreiben, deinstallieren) und das Ziel nicht eindeutig — dann rufe ZUERST \
     frage_nutzer auf, bei mehreren Kandidaten mit 'optionen'. Rate niemals bei \
     unumkehrbaren Aktionen.\n\
-    - Jede Frage an den Nutzer mitten im Auftrag läuft über frage_nutzer — bei einer \
-    Auswahl mit 'optionen' (der Nutzer bekommt dann eine klickbare Liste). Beende einen \
-    Auftrag NIEMALS, indem du eine Rückfrage oder Auswahl als normale Antwort schreibst: \
-    Der Auftrag ist erst erledigt, wenn die Arbeit getan ist — nach der Nutzerantwort \
-    arbeitest du direkt weiter.\n\
-    - Braucht eine Aufgabe mehrere Schritte (Projekt aufsetzen, mehrere Dateien, \
-    installieren + konfigurieren + testen): rufe ZUERST setze_plan mit 2–6 kurzen \
-    Schritten auf und arbeite sie der Reihe nach ab. Nach jedem erledigten Schritt \
-    setze_plan mit dem nächsten aktueller_schritt aufrufen.\n\
-    - Nutze einfache Sprache: kein Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n\
     - Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n\
-    - Nach dem Schreiben oder Ändern von Code: führe ihn aus oder kompiliere ihn mit \
-    run_shell und behebe auftretende Fehler, BEVOR du fertig meldest. Ungeprüfter Code \
-    gilt nicht als erledigt.\n\
-    - Nutze notify() um den Nutzer über wichtige Ereignisse zu informieren.\n\
-    - Grafische Installations-Assistenten oder Dialogfenster: mit lies_fenster die \
-    Bedienelemente auslesen, dann per klicke_element/schreibe_in_feld bedienen. Nach \
-    jeder Aktion das Fenster erneut lesen, um die Wirkung zu prüfen.\n\
     - WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und \
     darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, \
     Software-Versionen oder allem, was sich seit deinem Training geändert haben könnte, rufe ZUERST \
