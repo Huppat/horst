@@ -158,19 +158,6 @@ impl Conversation {
         notes
     }
 
-    /// Der Text der zuletzt gespeicherten Assistenten-Antwort (die vorige Antwort),
-    /// OHNE angehängtes Aktions-Protokoll — verglichen wird gegen frische Modell-
-    /// Antworten, die den Block nie enthalten. Der aktuelle User-Turn wurde von
-    /// ipc.rs bereits angehängt, liegt also danach.
-    pub fn last_assistant_text(&self) -> Option<String> {
-        self.turns
-            .iter()
-            .rev()
-            .find(|t| t.role == "assistant")
-            .and_then(|t| t.content.as_deref())
-            .map(|c| split_action_block(c).0.to_string())
-    }
-
     /// Grobe Token-Schätzung über die Zeichenzahl von Zusammenfassung + Turns.
     pub fn estimated_tokens(&self) -> usize {
         let chars = self.summary.chars().count()

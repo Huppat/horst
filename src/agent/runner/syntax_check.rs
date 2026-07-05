@@ -32,21 +32,6 @@ pub fn check_syntax(path: &Path) -> Option<Result<(), String>> {
     }
 }
 
-/// Zählt eine Datei als "ausführbarer Code", für den nach dem Schreiben eine
-/// Verifikation (Ausführen/Kompilieren) erwartet wird. HTML/CSS/JSON/Markdown
-/// zählen bewusst nicht — die kann man nicht sinnvoll per run_shell "starten".
-pub fn is_runnable_code_file(requested_path: &str) -> bool {
-    const CODE_EXTENSIONS: &[&str] = &[
-        "py", "js", "mjs", "cjs", "ts", "sh", "bash", "rs", "c", "cpp", "cc", "h", "hpp",
-        "java", "go", "php", "rb", "pl", "lua",
-    ];
-    Path::new(requested_path.trim())
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| CODE_EXTENSIONS.contains(&e.to_lowercase().as_str()))
-        .unwrap_or(false)
-}
-
 /// Führt ein Prüfwerkzeug aus. Startet es gar nicht erst (`None`), wenn das Programm
 /// fehlt — nur ein echtes Prüf-Ergebnis zählt.
 fn run_checker(program: &str, args: &[&str]) -> Option<Result<(), String>> {

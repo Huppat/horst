@@ -81,35 +81,14 @@ const FAILURE_THRESHOLD: usize = 4;
 /// Wie oft pro Task angestupst wird, bevor der Task ehrlich aufgibt.
 const MAX_TOOL_FAILURE_NUDGES: usize = 2;
 
-/// Wie oft das Modell pro Task bei einer Ankündigungs-Schleife angestupst wird.
-const MAX_REPEAT_NUDGES: usize = 1;
+/// Wie oft pro Task bei technisch leerer Modellantwort angestupst wird.
+const MAX_EMPTY_NUDGES: usize = 1;
 
-/// Laufzeit-Anstups (KEIN System-Prompt): zwingt das Modell vom Ankündigen zur Tat.
-/// Allgemein gehalten (nicht mehr nur write_file-spezifisch), weil dieser Anstups auch bei
-/// Ankündigungen ohne jeden Werkzeug-Aufruf greift, egal welches Werkzeug eigentlich gebraucht
-/// würde (z.B. "ich kompiliere jetzt" ohne run_shell-Aufruf).
-const REPEAT_NUDGE: &str = "Du hast die Aktion nur angekündigt, aber kein Werkzeug \
-    aufgerufen. Führe sie JETZT wirklich aus, mit dem passenden Werkzeug (z.B. run_shell zum \
-    Ausführen/Kompilieren/Testen, write_file/edit_file zum Schreiben). Bei sehr großem Inhalt \
-    erst das Grundgerüst, dann mit write_file (append=true) Stück für Stück ergänzen. Nur \
-    Ankündigen zählt nicht.";
-
-/// Ehrliche Meldung, wenn das Modell sich trotz Anstups weiter im Kreis dreht.
-const STUCK_MESSAGE: &str = "Ich drehe mich hier im Kreis und bekomme die Aufgabe so nicht \
-    in einem Stück hin. Sag mir, wie ich weitermachen soll — zum Beispiel in kleineren \
-    Schritten, als mehrere Dateien, oder mit einer einfacheren Variante.";
-
-/// Laufzeit-Anstups bei leerer Modellantwort (kein Text, kein Werkzeug-Aufruf).
+/// Laufzeit-Anstups bei leerer Modellantwort (kein Text, kein Werkzeug-Aufruf) — ein
+/// echter technischer Fehlschlag (Server lieferte nichts), keine Verhaltens-Vermutung.
 const EMPTY_NUDGE: &str = "Deine letzte Antwort kam leer zurück — ohne Text und ohne \
     Werkzeug-Aufruf. Mach mit der Aufgabe direkt weiter: rufe das nötige Werkzeug auf \
     oder schreib eine echte Antwort.";
-
-/// Laufzeit-Anstups, wenn Code geschrieben, aber nie ausgeführt/kompiliert wurde.
-/// Wird höchstens einmal pro Task ausgelöst — danach gilt die Antwort des Modells.
-const VERIFY_NUDGE: &str = "Du hast Code geschrieben, aber nichts davon ausgeführt oder \
-    kompiliert. Prüfe dein Ergebnis JETZT mit run_shell (Programm starten, kompilieren \
-    oder einen kurzen Testlauf machen) und behebe auftretende Fehler, bevor du fertig \
-    meldest.";
 
 /// Ehrliche Meldung, wenn die Antwort trotz Anstups weiter leer bleibt.
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
@@ -155,84 +134,6 @@ fn action_summary(files: &[String], commands: &[String]) -> Option<String> {
         parts.push(format!("Befehle ausgeführt: {}", list(commands, ACTION_COMMAND_MAX_CHARS)));
     }
     Some(format!("[Aktionen dieses Tasks — {}]", parts.join("; ")))
-}
-
-/// Erkennt, ob eine Antwort ohne Werkzeug-Aufruf in Wahrheit ein Stillstand VOR der
-/// eigentlichen Handlung ist — statt drei einzeln verdrahtete Flags zu pflegen, bündelt
-/// diese eine Funktion alle bisher live beobachteten Varianten:
-///
-/// 1. Text bricht mit ':' ab ("... füge ich jetzt ein:"), ohne einen Werkzeug-Aufruf zu
-///    machen — auch mitten in einem sonst erfolgreichen Task (2026-07-04).
-/// 2. Ausführung nur NACHGESPIELT: Befehlsblöcke oder ein imitiertes Aktions-Protokoll im
-///    Text, obwohl im GANZEN Task noch nie ein Werkzeug lief (2026-07-02: Modell schrieb
-///    dbus-Befehle als ```bash```-Block statt run_shell aufzurufen).
-/// 3. Reiner Ankündigungssatz ohne jede Handlung ("Lass mich die Config-Datei prüfen und
-///    korrigieren.", "Ich prüfe die Config-Datei."), ebenfalls nur relevant, wenn im
-///    GANZEN Task noch nie ein Werkzeug lief (2026-07-05).
-///
-/// Varianten 2/3 gelten bewusst nur, solange `tools_executed == 0` — nach echtem
-/// Fortschritt im Task soll ein Zwischensatz nicht denselben Alarm auslösen.
-fn stalls_before_acting(text: &str, tools_executed: usize) -> bool {
-    if text.trim_end().ends_with(':') {
-        return true;
-    }
-    if tools_executed > 0 {
-        return false;
-    }
-
-    let fakes_execution = text.contains("```bash")
-        || text.contains("```sh")
-        || text.contains("[Aktionen dieses Tasks");
-
-    // Ankündigungen sind fast immer kurz. Alles darüber ist meist echter Inhalt
-    // (Erklärung, Ergebnis) und wird bewusst nicht angefasst.
-    let announces_only = text.trim().chars().count() <= 220 && {
-        const MARKERS: &[&str] = &[
-            "lass mich",
-            "ich prüfe",
-            "ich schaue",
-            "ich werde jetzt",
-            "ich werde nun",
-            "ich kümmere mich",
-            "ich korrigiere",
-            "ich behebe",
-            "nächster schritt",
-            "ich passe",
-            "ich aktualisiere",
-            "ich richte",
-        ];
-        let lower = text.trim().to_lowercase();
-        MARKERS.iter().any(|m| lower.contains(m))
-    };
-
-    fakes_execution || announces_only
-}
-
-/// Normalisiert Text für den Wiederholungs-Vergleich: klein, Whitespace zusammengefasst.
-fn normalize_for_compare(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
-/// Erkennt, ob zwei Text-Antworten praktisch dieselbe sind. Trifft die typische
-/// Ankündigungs-Schleife (das Modell wiederholt fast wortgleich denselben Plan).
-/// Gleichheit nach Normalisierung ODER langer gemeinsamer Präfix (> 90 %) zählt als
-/// Wiederholung. Sehr kurze Texte werden ignoriert (zu fehleranfällig).
-fn is_near_repeat(a: &str, b: &str) -> bool {
-    let a = normalize_for_compare(a);
-    let b = normalize_for_compare(b);
-    if a.len() < 40 || b.len() < 40 {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    let common = a
-        .chars()
-        .zip(b.chars())
-        .take_while(|(x, y)| x == y)
-        .count();
-    let longer = a.chars().count().max(b.chars().count());
-    longer > 0 && (common as f64 / longer as f64) > 0.9
 }
 
 pub struct Runner {
@@ -499,29 +400,15 @@ impl Runner {
         // werden erst gebremst, dann abgebrochen. Keine feste Schrittgrenze — Horst
         // läuft, bis er eine echte Antwort hat oder ehrlich aufgibt.
         let mut tracker = action_tracker::ActionTracker::default();
-        // Wie viele Werkzeuge in diesem Task tatsächlich ausgeführt wurden.
-        let mut tools_executed: usize = 0;
 
         // Namen der Werkzeuge, deren letzte Aufrufe fehlschlugen (Validierung oder
         // Ausführung) — Häufigkeits-Fenster für `is_repeated_tool_failure`.
         let mut recent_failures: Vec<String> = Vec::new();
         let mut tool_failure_nudges: usize = 0;
 
-        // Wie oft eine "finale" Antwort, die in Wahrheit eine Auswahlfrage war, in den
-        // Auswahl-Dialog umgeleitet wurde (begrenzt, damit ein frage-wütiges Modell den
-        // Task nicht endlos verlängert).
-        let mut choice_rescues: usize = 0;
-
-        // Ankündigungs-Schleife über Task-Grenzen erkennen: die vorige Antwort als
-        // Vergleichsbasis, plus ein begrenzter Anstups-Zähler (max. einmal pro Task).
-        let mut last_final: Option<String> = self.conv.lock().unwrap().last_assistant_text();
-        let mut nudge_count: usize = 0;
-
-        // Verifikations-Nudge: Wurde in diesem Task Code geschrieben, aber nie etwas
-        // per run_shell ausgeführt, wird das Modell einmal zum Prüfen angestupst.
-        let mut code_written = false;
-        let mut shell_ran = false;
-        let mut verify_nudged = false;
+        // Wie oft bei technisch leerer Modellantwort (kein Text, kein Werkzeug-Aufruf)
+        // angestupst wurde (max. einmal pro Task).
+        let mut empty_nudge_count: usize = 0;
 
         // Aktions-Protokoll für die Conversation: was wurde angefasst, was lief.
         let mut files_touched: Vec<String> = Vec::new();
@@ -547,79 +434,28 @@ impl Runner {
 
                 // Leere Antwort ohne Werkzeug-Aufruf: nichts wurde getan, aber ohne
                 // Gegenmaßnahme würde der Task trotzdem als "fertig" gelten (leere
-                // Done-Nachricht, Task bricht kommentarlos ab).
+                // Done-Nachricht, Task bricht kommentarlos ab). Das ist ein echter
+                // technischer Fehlschlag (Server lieferte nichts), keine Verhaltens-
+                // Vermutung über den Wortlaut — deshalb bleibt nur diese eine Prüfung.
                 let is_empty = text.trim().is_empty();
 
-                // Gleicht die neue Antwort fast wortgleich der vorigen, hat das Modell
-                // nur angekündigt statt zu handeln.
-                let repeats = !is_empty
-                    && last_final.as_deref().map_or(false, |prev| is_near_repeat(prev, &text));
-
-                // Stillstand vor der eigentlichen Handlung (Doppelpunkt-Abbruch,
-                // vorgetäuschte Ausführung oder reine Ankündigung — siehe
-                // stalls_before_acting), live beobachtetes Muster: das Modell kündigt die
-                // Aktion an und hört dann auf, schon beim allerersten Versuch (kein
-                // Wiederholungsfall, daher greift `repeats` hier nicht).
-                let stalls = !is_empty && stalls_before_acting(&text, tools_executed);
-
-                // Einmal hart anstupsen und im selben Task einen echten Versuch erzwingen.
-                if (repeats || is_empty || stalls) && nudge_count < MAX_REPEAT_NUDGES {
-                    nudge_count += 1;
-                    if is_empty {
-                        warn!("Leere Modellantwort ohne Werkzeug-Aufruf — Modell wird angestupst");
-                        self.history.commit_user_message(EMPTY_NUDGE.to_string());
-                    } else {
-                        warn!("Ankündigungs-Schleife oder Abbruch vor der Aktion erkannt — Modell wird zum Werkzeug-Aufruf gestupst");
-                        last_final = Some(text);
-                        self.history.commit_user_message(REPEAT_NUDGE.to_string());
-                    }
+                if is_empty && empty_nudge_count < MAX_EMPTY_NUDGES {
+                    empty_nudge_count += 1;
+                    warn!("Leere Modellantwort ohne Werkzeug-Aufruf — Modell wird angestupst");
+                    self.history.commit_user_message(EMPTY_NUDGE.to_string());
                     continue;
                 }
 
-                // Code geschrieben, aber nie ausgeführt/kompiliert? Einmal zum
-                // Verifizieren anstupsen — danach zählt die Antwort des Modells
-                // (kein endloses Nachbohren, der Nutzer kann selbst nachfassen).
-                if !is_empty && !repeats && code_written && !shell_ran && !verify_nudged {
-                    verify_nudged = true;
-                    warn!("Code geschrieben, aber nie ausgeführt — Modell wird zur Verifikation gestupst");
-                    last_final = Some(text);
-                    self.history.commit_user_message(VERIFY_NUDGE.to_string());
-                    continue;
-                }
-
-                // Ist die "finale" Antwort in Wahrheit eine Auswahlfrage (nummerierte
-                // Kandidaten + Wahl-Aufforderung)? Modelle beenden Tasks hartnäckig mit
-                // so einer Text-Liste, statt frage_nutzer zu rufen — selbst mit expliziter
-                // System-Prompt-Regel (live gesehen 04.07.2026). Dann den Auswahl-Dialog
-                // vom Backend nachliefern und nach der Wahl WEITERarbeiten statt beenden.
-                if !is_empty && !repeats && !stalls && choice_rescues < 2 {
-                    if let Some((frage, optionen)) = interaction_tools::extract_choice_question(&text) {
-                        choice_rescues += 1;
-                        warn!("Finale Antwort ist eine Auswahlfrage — Auswahl-Dialog wird nachgeliefert");
-                        if let Some(answer) = self.ask_user_choice(&frage, optionen).await {
-                            self.history.commit_final_text(text.clone());
-                            self.history.commit_user_message(format!(
-                                "Der Nutzer hat gewählt: {answer}. Führe den Auftrag damit \
-                                direkt weiter aus — nicht erneut fragen."
-                            ));
-                            continue;
-                        }
-                        // Keine Antwort (abgebrochen/Timeout) → Task normal beenden.
-                    }
-                }
-
-                // Bei anhaltender Wiederholung/Leere: ehrliche Meldung statt eines
-                // stillen "fertig". Sonst die normale Antwort.
+                // Bei anhaltender Leere: ehrliche Meldung statt eines stillen "fertig".
+                // Sonst gilt die Antwort des Modells unverändert als Ergebnis — der Runner
+                // führt Werkzeuge aus und meldet echte Fehler zurück, er rät nicht am
+                // Wortlaut, ob die KI "wirklich" fertig ist.
                 let final_text = if is_empty {
                     EMPTY_STUCK_MESSAGE.to_string()
-                } else if repeats || stalls {
-                    STUCK_MESSAGE.to_string()
                 } else {
                     text.clone()
                 };
-                // Immer den Originaltext in die Conversation (nie STUCK_MESSAGE), damit der
-                // Cross-Task-Detektor beim nächsten Task korrekt vergleichen kann — plus
-                // das Aktions-Protokoll, damit der nächste Task weiß, was getan wurde.
+                // Das Aktions-Protokoll ergänzen, damit der nächste Task weiß, was getan wurde.
                 let conv_text = match action_summary(&files_touched, &commands_run) {
                     Some(a) if text.trim().is_empty() => a,
                     Some(a) => format!("{text}\n\n{a}"),
@@ -700,13 +536,11 @@ impl Runner {
                     Err(msg) => msg.clone(),
                 };
                 executed_in_round = true;
-                tools_executed += 1;
                 let ok = !result_content.starts_with("FEHLER:");
 
-                // Buchführung für Verifikations-Nudge und Aktions-Protokoll.
+                // Aktions-Protokoll: was wurde angefasst, was lief.
                 match tool_call.function.name.as_str() {
                     "run_shell" => {
-                        shell_ran = true;
                         if ok {
                             if let Some(c) = tool_call.function.arguments["command"].as_str() {
                                 let c = c.trim().to_string();
@@ -718,9 +552,6 @@ impl Runner {
                     }
                     "write_file" | "edit_file" if ok => {
                         if let Some(p) = tool_call.function.arguments["path"].as_str() {
-                            if syntax_check::is_runnable_code_file(p) {
-                                code_written = true;
-                            }
                             let p = p.trim().to_string();
                             if !p.is_empty() && !files_touched.contains(&p) {
                                 files_touched.push(p);
