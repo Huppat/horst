@@ -88,10 +88,17 @@ async fn main() -> Result<()> {
 
     let live_config: Arc<Mutex<HorstConfig>> = Arc::new(Mutex::new(horst_cfg));
 
+    // Ohne explizites HORST_WORKSPACE gilt der Ordner, aus dem Horsti gestartet wurde,
+    // als Zuhause für die ganze Sitzung (Verlauf, Shell-Arbeitsverzeichnis, relative
+    // Dateipfade, Debug-Dumps) — jeder Startordner bekommt so seinen eigenen Verlauf,
+    // statt dass alles in $HOME landet.
     let workspace = std::env::var("HORST_WORKSPACE")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            dirs_home().unwrap_or_else(|| PathBuf::from("/home"))
+            std::env::current_dir()
+                .ok()
+                .or_else(dirs_home)
+                .unwrap_or_else(|| PathBuf::from("/home"))
         });
 
     let port = std::env::var("HORST_WS_PORT")
