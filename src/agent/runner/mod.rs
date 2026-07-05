@@ -85,6 +85,15 @@ const MAX_TOOL_FAILURE_NUDGES: usize = 2;
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
     nicht weiter. Versuch es bitte nochmal oder sag mir, wie ich weitermachen soll.";
 
+/// Anweisung, die bei aktiviertem Plan-Modus für den ganzen Task an die System-
+/// Nachricht angehängt wird (temporary_instruction, wie plan_reminder).
+const PLAN_MODE_INSTRUCTION: &str = "Der Nutzer hat den Plan-Modus für diese \
+    Aufgabe aktiviert: Stelle ZUERST mehrere gezielte Klärungsfragen über \
+    frage_nutzer, eine nach der anderen (Ziel, Einschränkungen, \
+    Erfolgskriterium) — nicht alle auf einmal. Schlage danach kurz deinen \
+    Ansatz vor und hol dir eine Bestätigung. Rufe ERST DANACH setze_plan auf \
+    und beginne mit der Umsetzung.";
+
 /// Obergrenzen für die Aktions-Zusammenfassung am Task-Ende.
 const ACTION_SUMMARY_MAX_ITEMS: usize = 6;
 const ACTION_COMMAND_MAX_CHARS: usize = 100;
@@ -145,6 +154,9 @@ pub struct Runner {
     /// Hinweis bei wiederholtem Werkzeug-Fehlschlag — wird EINMALIG an die nächste
     /// Anfrage angehängt (wie plan_reminder), nie als gefälschte user-Nachricht.
     pending_tool_failure_note: Option<String>,
+    /// Anweisung für den Plan-Modus (Nutzer hat den Button aktiviert) — bleibt für
+    /// den ganzen Task gesetzt, bis setze_plan aufgerufen wird (siehe plan.rs).
+    plan_mode_instruction: Option<String>,
 }
 
 /// Schwellen für den semantischen Gedächtnis-Abruf: Chat-Modell-Embeddings sind
@@ -166,6 +178,7 @@ impl Runner {
         passwords: PasswordMap,
         sudo_password: SudoPassword,
         questions: QuestionMap,
+        plan_mode: bool,
     ) -> Result<Self> {
         let api_url = format!("{}{}", config.api_base, config.api_path);
         let client = LlmClient::new(
@@ -243,6 +256,11 @@ impl Runner {
             questions,
             current_plan: None,
             pending_tool_failure_note: None,
+            plan_mode_instruction: if plan_mode {
+                Some(PLAN_MODE_INSTRUCTION.to_string())
+            } else {
+                None
+            },
         })
     }
 
@@ -630,11 +648,20 @@ impl Runner {
         // als gefälschte user-Nachricht committet, und danach sofort geleert (einmalig).
         let plan_reminder = self.current_plan.as_ref().map(|p| p.reminder());
         let failure_note = self.pending_tool_failure_note.take();
-        let combined_instruction = match (&plan_reminder, &failure_note) {
-            (Some(p), Some(f)) => Some(format!("{p}\n\n{f}")),
-            (Some(p), None) => Some(p.clone()),
-            (None, Some(f)) => Some(f.clone()),
-            (None, None) => None,
+        let mut instruction_parts: Vec<String> = Vec::new();
+        if let Some(p) = &self.plan_mode_instruction {
+            instruction_parts.push(p.clone());
+        }
+        if let Some(p) = &plan_reminder {
+            instruction_parts.push(p.clone());
+        }
+        if let Some(f) = &failure_note {
+            instruction_parts.push(f.clone());
+        }
+        let combined_instruction = if instruction_parts.is_empty() {
+            None
+        } else {
+            Some(instruction_parts.join("\n\n"))
         };
         let messages = self.history.request_messages(combined_instruction.as_deref());
         let result = self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await;

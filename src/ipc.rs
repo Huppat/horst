@@ -43,7 +43,12 @@ use crate::openrouter::{HorstConfig, ModelInfo};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ElectronMsg {
-    Chat { id: String, text: String },
+    Chat {
+        id: String,
+        text: String,
+        #[serde(default)]
+        plan_mode: bool,
+    },
     Approve { id: String, approved: bool },
     Password { id: String, value: String },
     Answer { id: String, value: String },
@@ -431,13 +436,13 @@ async fn handle_connection(
                 });
             }
 
-            ElectronMsg::Chat { id, text } => {
+            ElectronMsg::Chat { id, text, plan_mode } => {
                 let config = build_runtime_config(&base_config, &live_config.lock().unwrap());
                 start_chat_task(
                     id, text, config, &workspace, msg_tx.clone(),
                     approvals.clone(), conversation.clone(), memory.clone(),
                     passwords.clone(), sudo_password.clone(), questions.clone(),
-                    running_tasks.clone(),
+                    running_tasks.clone(), plan_mode,
                 ).await;
             }
 
@@ -517,6 +522,7 @@ pub(crate) async fn start_chat_task(
     sudo_password: SudoPassword,
     questions: QuestionMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    plan_mode: bool,
 ) {
     // User-Turn in den persistenten Verlauf eintragen + speichern.
     // Der Runner liest den Verlauf danach selbst aus der Conversation.
@@ -538,6 +544,7 @@ pub(crate) async fn start_chat_task(
         passwords,
         sudo_password,
         questions,
+        plan_mode,
     ).await {
         Ok(r) => r,
         Err(e) => {

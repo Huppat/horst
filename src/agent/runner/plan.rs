@@ -83,6 +83,7 @@ impl Runner {
         // Zähler hinter dem letzten Schritt → Plan ist abgearbeitet.
         if current > steps.len() {
             self.current_plan = None;
+            self.plan_mode_instruction = None;
             return "Plan abgeschlossen — alle Schritte erledigt. Fasse jetzt das Ergebnis \
                 für den Nutzer zusammen."
                 .to_string();
@@ -91,6 +92,7 @@ impl Runner {
         let plan = TaskPlan { steps, current };
         let rendered = plan.render();
         self.current_plan = Some(plan);
+        self.plan_mode_instruction = None;
         format!("Plan gespeichert:\n{rendered}")
     }
 }

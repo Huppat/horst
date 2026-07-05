@@ -90,6 +90,7 @@ impl HorstiDbus {
             self.sudo_password.clone(),
             self.questions.clone(),
             self.running_tasks.clone(),
+            false,
         )
         .await;
 
