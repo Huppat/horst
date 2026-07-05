@@ -300,11 +300,17 @@ impl Runner {
         }
         let prompt = format!(
             "Bisherige Zusammenfassung:\n{existing}\n\nNeue Gesprächsabschnitte:\n{convo}\n\n\
-            Fasse den gesamten bisherigen Verlauf in wenigen knappen deutschen Sätzen zusammen. \
+            Fasse den bisherigen Verlauf zusammen. Behalte dabei konkret:\n\
+            - Wichtige Entscheidungen und ihre Begründung\n\
+            - Namen von Dateien, Befehlen, Programmen, Versionen — so genau wie im Verlauf angegeben\n\
+            - Fehler und wie sie behoben wurden\n\
+            - Den aktuellen Stand offener Aufgaben\n\
+            Lass weg: Smalltalk, Höflichkeitsfloskeln, Wiederholungen, vollständige \
+            Code-Schnipsel oder Dateiinhalte.\n\
             Gib nur die Zusammenfassung aus, ohne Einleitung."
         );
         let messages = vec![
-            WireMessage::text("system", "Du fasst Gesprächsverläufe knapp und sachlich zusammen."),
+            WireMessage::text("system", "Du fasst Gesprächsverläufe präzise zusammen — Fakten und Details gehen vor Kürze."),
             WireMessage::text("user", prompt),
         ];
         match self.client.chat_with_tools(messages, vec![], None, None).await {
