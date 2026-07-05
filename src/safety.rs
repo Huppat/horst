@@ -348,12 +348,17 @@ fn segment_is_forbidden_session_killer(segment: &str) -> bool {
         return true;
     }
 
-    // Desktop session quit commands
+    // Desktop session quit/logout commands — harte Sperre: diese Befehle melden den Nutzer
+    // SOFORT ab, ohne Bestätigung oder Warnung. Nur die "-quit"-Varianten fragen nach
+    // (die sind hier NICHT).
     if matches!(
         base,
-        "gnome-session-quit"
+        "gnome-session-logout"
+            | "cinnamon-session-logout"
+            | "mate-session-logout"
+            | "lxsession-logout"
+            | "gnome-session-quit"
             | "cinnamon-session-quit"
-            | "cinnamon-session-binary"
             | "xfce4-session-logout"
             | "lxde-logout"
             | "lxqt-leave"
@@ -374,20 +379,24 @@ fn segment_is_forbidden_session_killer(segment: &str) -> bool {
         }
     }
 
-    // loginctl terminate-*/kill-*
+    // loginctl terminate-*/kill-* — killt Sessions, Users oder Seats (alle Prozesse).
+    // terminate-seat ist besonders gefährlich: beendet ALLE Sessions auf einem Seat.
     if base == "loginctl" {
         if let Some(subcmd) = tokens.get(command_index + 1) {
             if matches!(
                 subcmd.as_str(),
-                "terminate-session" | "kill-session" | "terminate-user" | "kill-user"
+                "terminate-session" | "kill-session"
+                    | "terminate-user" | "kill-user"
+                    | "terminate-seat"
             ) {
                 return true;
             }
         }
     }
 
-    // systemctl poweroff/reboot/halt/suspend, and
-    // systemctl --user stop graphical-session.target
+    // systemctl poweroff/reboot/halt/suspend, und
+    // systemctl --user stop/restart Desktop-Session-Targets (sofortige Abmeldung).
+    // Fängt Cinnamon, GNOME, KDE/Plasma, XFCE, LXQt, LXDE, MATE ab.
     if base == "systemctl" {
         let args = &tokens[command_index + 1..];
         let non_flags: Vec<&str> = args
@@ -401,10 +410,23 @@ fn segment_is_forbidden_session_killer(segment: &str) -> bool {
         {
             return true;
         }
-        if non_flags.contains(&"stop")
-            && args.iter().any(|t| t.contains("graphical-session"))
-        {
-            return true;
+        // Desktop-Session-Target killen: `systemctl --user stop cinnamon-session.target` etc.
+        if non_flags.contains(&"stop") || non_flags.contains(&"restart") {
+            if args.iter().any(|t| {
+                let lower = t.to_ascii_lowercase();
+                lower.contains("graphical-session")
+                    || lower.contains("cinnamon-session")
+                    || lower.contains("gnome-session")
+                    || lower.contains("plasma-workspace")
+                    || lower.contains("kde-plasma-workspace")
+                    || lower.contains("xfce4-session")
+                    || lower.contains("lxqt-session")
+                    || lower.contains("lxde-session")
+                    || lower.contains("mate-session")
+                    || lower.contains("sway")
+            }) {
+                return true;
+            }
         }
     }
 
