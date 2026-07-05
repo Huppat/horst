@@ -142,6 +142,9 @@ pub struct Runner {
     questions: QuestionMap,
     /// Aktueller Arbeitsplan (per setze_plan gesetzt), task-gebunden.
     current_plan: Option<plan::TaskPlan>,
+    /// Hinweis bei wiederholtem Werkzeug-Fehlschlag — wird EINMALIG an die nächste
+    /// Anfrage angehängt (wie plan_reminder), nie als gefälschte user-Nachricht.
+    pending_tool_failure_note: Option<String>,
 }
 
 /// Schwellen für den semantischen Gedächtnis-Abruf: Chat-Modell-Embeddings sind
@@ -239,6 +242,7 @@ impl Runner {
             sudo_password,
             questions,
             current_plan: None,
+            pending_tool_failure_note: None,
         })
     }
 
@@ -576,8 +580,8 @@ impl Runner {
                 let failing_tool = failing_tool.to_string();
                 if tool_failure_nudges < MAX_TOOL_FAILURE_NUDGES {
                     tool_failure_nudges += 1;
-                    warn!("Werkzeug '{failing_tool}' scheitert wiederholt — Modell wird angestupst");
-                    self.history.commit_user_message(format!(
+                    warn!("Werkzeug '{failing_tool}' scheitert wiederholt — Hinweis für nächste Anfrage gesetzt");
+                    self.pending_tool_failure_note = Some(format!(
                         "Das Werkzeug '{failing_tool}' ist zuletzt mehrfach mit Fehler \
                         zurückgekommen (z.B. fehlende oder leere Pflichtangaben). Prüfe genau, \
                         welche Felder es braucht, bevor du es erneut aufrufst — oder nimm einen \
@@ -622,8 +626,17 @@ impl Runner {
 
         // Der aktuelle Planstand wird bei JEDER Anfrage mitgegeben (nicht in die
         // History committet) — so bleibt er im Blick, egal wie lang der Task wird.
+        // Ein evtl. gesetzter Werkzeug-Fehlschlag-Hinweis wird genauso angehängt statt
+        // als gefälschte user-Nachricht committet, und danach sofort geleert (einmalig).
         let plan_reminder = self.current_plan.as_ref().map(|p| p.reminder());
-        let messages = self.history.request_messages(plan_reminder.as_deref());
+        let failure_note = self.pending_tool_failure_note.take();
+        let combined_instruction = match (&plan_reminder, &failure_note) {
+            (Some(p), Some(f)) => Some(format!("{p}\n\n{f}")),
+            (Some(p), None) => Some(p.clone()),
+            (None, Some(f)) => Some(f.clone()),
+            (None, None) => None,
+        };
+        let messages = self.history.request_messages(combined_instruction.as_deref());
         let result = self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await;
 
         let response = match result {
@@ -646,7 +659,7 @@ impl Runner {
                 if freed == 0 {
                     return Err(e);
                 }
-                let messages = self.history.request_messages(plan_reminder.as_deref());
+                let messages = self.history.request_messages(combined_instruction.as_deref());
                 self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await?
             }
         };
@@ -661,7 +674,7 @@ impl Runner {
             // Transparenter stiller Neuversuch — kein Fake-Verlaufseintrag, dasselbe
             // Muster wie beim Kontext-Überlauf oben: einmal identisch neu anfragen.
             warn!("Leere Modellantwort — versuche einmal transparent erneut");
-            let retry_messages = self.history.request_messages(plan_reminder.as_deref());
+            let retry_messages = self.history.request_messages(combined_instruction.as_deref());
             if let Ok(retry_response) = self
                 .client
                 .chat_with_tools(retry_messages, tools.to_vec(), None, Some(&on_token))

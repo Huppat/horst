@@ -52,12 +52,6 @@ impl ModelHistory {
         self.messages.push(WireMessage::text("assistant", content));
     }
 
-    /// Einen Hinweis als User-Turn anhängen (z.B. bei erkannter Wiederholungs-Schleife),
-    /// damit das Modell ihn in der nächsten Runde sieht.
-    pub fn commit_user_message(&mut self, content: String) {
-        self.messages.push(WireMessage::text("user", content));
-    }
-
     pub fn len(&self) -> usize {
         self.messages.len()
     }
