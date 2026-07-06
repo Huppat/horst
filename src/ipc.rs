@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
-use crate::agent::runner::{ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, Runner, SudoPassword};
+use crate::agent::runner::{ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, Runner, SudoPassword, TaskAbortMap};
 use crate::config::AppConfig;
 use crate::conversation::Conversation;
 use crate::memory::Memory;
@@ -48,6 +48,10 @@ pub enum ElectronMsg {
         text: String,
         #[serde(default)]
         plan_mode: bool,
+        /// Per Dropdown im Eingabefeld gewählte Anleitung — gilt nur für diesen einen
+        /// Task, nicht dauerhaft. `None`/leer = kein erzwungener Skill.
+        #[serde(default)]
+        skill: Option<String>,
     },
     Approve { id: String, approved: bool },
     Password { id: String, value: String },
@@ -200,6 +204,11 @@ async fn handle_connection(
     let running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
+    // Task-gebundene Abbruch-Flags (task_id → AtomicBool): wird beim Stopp-Klick
+    // gesetzt, damit ein blockierender run_shell-Aufruf sofort gekillt wird —
+    // JoinHandle::abort() allein kann eine synchrone Schleife nicht unterbrechen.
+    let task_abort_flags: TaskAbortMap = Arc::new(Mutex::new(HashMap::new()));
+
     // Persistenter Gesprächsverlauf + Langzeit-Gedächtnis (von Platte geladen)
     let conversation: ConversationLog = Arc::new(Mutex::new(Conversation::load(&workspace)));
     let memory: MemoryStore = Arc::new(Mutex::new(Memory::load()));
@@ -221,6 +230,7 @@ async fn handle_connection(
         sudo_password.clone(),
         questions.clone(),
         running_tasks.clone(),
+        task_abort_flags.clone(),
     ).await;
 
     // GPU-Prüfung: NVIDIA-Karte mit nouveau/fehlendem Treiber? Dann der UI eine
@@ -450,13 +460,13 @@ async fn handle_connection(
                 });
             }
 
-            ElectronMsg::Chat { id, text, plan_mode } => {
+            ElectronMsg::Chat { id, text, plan_mode, skill } => {
                 let config = build_runtime_config(&base_config, &live_config.lock().unwrap());
                 start_chat_task(
                     id, text, config, &workspace, msg_tx.clone(),
                     approvals.clone(), conversation.clone(), memory.clone(),
                     passwords.clone(), sudo_password.clone(), questions.clone(),
-                    running_tasks.clone(), plan_mode,
+                    running_tasks.clone(), plan_mode, task_abort_flags.clone(), skill,
                 ).await;
             }
 
@@ -487,6 +497,12 @@ async fn handle_connection(
             ElectronMsg::Cancel { id } => {
                 let _ = approvals.lock().unwrap().remove(&id);
                 let _ = questions.lock().unwrap().remove(&id);
+                // Sofort setzen, BEVOR der Task abgebrochen wird: ein laufender
+                // run_shell-Aufruf blockiert synchron und kann erst an dieser Stelle
+                // (nicht per JoinHandle::abort()) zum Kill des Kindprozesses bewegt werden.
+                if let Some(flag) = task_abort_flags.lock().unwrap().get(&id) {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 // Handle vor dem await holen — MutexGuard darf nicht über await hinaus leben.
                 let handle = running_tasks.lock().unwrap().remove(&id);
                 if let Some(h) = handle {
@@ -537,6 +553,8 @@ pub(crate) async fn start_chat_task(
     questions: QuestionMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     plan_mode: bool,
+    task_abort_flags: TaskAbortMap,
+    skill: Option<String>,
 ) {
     // User-Turn in den persistenten Verlauf eintragen + speichern.
     // Der Runner liest den Verlauf danach selbst aus der Conversation.
@@ -546,6 +564,9 @@ pub(crate) async fn start_chat_task(
         let _ = c.save();
         info!("Chat-Anfrage: id={id}, Verlauf={} Turns", c.turns.len());
     }
+
+    let task_abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    task_abort_flags.lock().unwrap().insert(id.clone(), task_abort.clone());
 
     let runner = match Runner::new(
         id.clone(),
@@ -559,9 +580,12 @@ pub(crate) async fn start_chat_task(
         sudo_password,
         questions,
         plan_mode,
+        task_abort,
+        skill,
     ).await {
         Ok(r) => r,
         Err(e) => {
+            task_abort_flags.lock().unwrap().remove(&id);
             let _ = msg_tx.send(BackendMsg::Error {
                 id,
                 message: format!("Runner konnte nicht gestartet werden: {e}"),
@@ -571,10 +595,12 @@ pub(crate) async fn start_chat_task(
     };
 
     let running_tasks_cleanup = running_tasks.clone();
+    let task_abort_flags_cleanup = task_abort_flags;
     let id_cleanup = id.clone();
     let handle = tokio::spawn(async move {
         runner.run().await;
         running_tasks_cleanup.lock().unwrap().remove(&id_cleanup);
+        task_abort_flags_cleanup.lock().unwrap().remove(&id_cleanup);
     });
     running_tasks.lock().unwrap().insert(id, handle);
 }

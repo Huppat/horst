@@ -2,6 +2,11 @@
 # Horst .deb-Installer bauen — Rust-Backend + Electron-Frontend in ein Paket.
 set -euo pipefail
 
+# Neue Rust-Version laden (falls installiert)
+if [ -f "$HOME/.cargo/env" ]; then
+  . "$HOME/.cargo/env"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 cd "$SCRIPT_DIR"
 

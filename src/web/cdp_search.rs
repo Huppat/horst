@@ -57,7 +57,28 @@ impl SearchEngine {
     }
 }
 
-pub async fn search_web(workspace: &Path, query: &str, engine: Option<&str>, debug: u8) -> Result<Vec<SearchResult>> {
+/// Sorgt dafür, dass `*session` einen laufenden Browser enthält — startet ihn nur,
+/// wenn noch keiner offen ist. So bleibt ein Fenster über mehrere Aufrufe (Suche,
+/// Seite lesen, Klick) hinweg offen, statt bei jedem Aufruf neu auf- und zuzugehen.
+async fn ensure_session<'a>(
+    session: &'a mut Option<BrowserSession>,
+    workspace: &Path,
+    debug: u8,
+    cdp_config: &CdpConfig,
+) -> Result<&'a mut BrowserSession> {
+    if session.is_none() {
+        *session = Some(BrowserSession::launch(workspace, debug, cdp_config).await?);
+    }
+    Ok(session.as_mut().expect("session was just ensured"))
+}
+
+pub async fn search_web(
+    session: &mut Option<BrowserSession>,
+    workspace: &Path,
+    query: &str,
+    engine: Option<&str>,
+    debug: u8,
+) -> Result<Vec<SearchResult>> {
     let cdp_config = CdpConfig::default();
     let query = query.trim();
     if query.is_empty() {
@@ -68,8 +89,8 @@ pub async fn search_web(workspace: &Path, query: &str, engine: Option<&str>, deb
         if debug >= 1 {
             println!("[DEBUG:web] mode=direct_url input={} normalized={}", query, url);
         }
-        let mut session = BrowserSession::launch(workspace, debug, &cdp_config).await?;
-        let run = session.read_page_extract(&url, 12000, debug);
+        let sess = ensure_session(session, workspace, debug, &cdp_config).await?;
+        let run = sess.read_page_extract(&url, 12000, debug);
         let page = tokio::select! {
             res = run => res,
             _ = tokio::signal::ctrl_c() => {
@@ -106,14 +127,14 @@ pub async fn search_web(workspace: &Path, query: &str, engine: Option<&str>, deb
             cdp_config.search_order.join(",")
         );
     }
-    let mut session = BrowserSession::launch(workspace, debug, &cdp_config).await?;
+    let sess = ensure_session(session, workspace, debug, &cdp_config).await?;
 
     for current in engines {
         if debug >= 1 {
             println!("[DEBUG:web] engine={} query={}", current.name(), query);
         }
 
-        let run = session.search_engine(current, query, debug);
+        let run = sess.search_engine(current, query, debug);
         let results = tokio::select! {
             res = run => res,
             _ = tokio::signal::ctrl_c() => {
@@ -140,7 +161,13 @@ pub async fn search_web(workspace: &Path, query: &str, engine: Option<&str>, deb
 }
 
 
-pub async fn read_url(workspace: &Path, url: &str, max_words: usize, debug: u8) -> Result<String> {
+pub async fn read_url(
+    session: &mut Option<BrowserSession>,
+    workspace: &Path,
+    url: &str,
+    max_words: usize,
+    debug: u8,
+) -> Result<String> {
     let cdp_config = CdpConfig::default();
     let raw_url = url.trim();
     if raw_url.is_empty() {
@@ -156,14 +183,48 @@ pub async fn read_url(workspace: &Path, url: &str, max_words: usize, debug: u8) 
     }
 
     let max_chars = max_words.saturating_mul(8).max(1);
-    let mut session = BrowserSession::launch(workspace, debug, &cdp_config).await?;
-    let run = session.read_page_url(&url, max_chars, debug);
+    let sess = ensure_session(session, workspace, debug, &cdp_config).await?;
+    let run = sess.read_page_url(&url, max_chars, debug);
     tokio::select! {
         res = run => res,
         _ = tokio::signal::ctrl_c() => {
             Err(anyhow!("browser_read cancelled by Ctrl+C"))
         }
     }
+}
+
+/// Klickt auf ein Element der aktuell offenen Seite (sichtbarer Text oder CSS-Selektor)
+/// und liest danach den neuen Seiteninhalt aus. Erfordert eine bereits offene Seite
+/// (über search_web/read_url) — es wird kein Browser dafür neu gestartet.
+pub async fn click_link(
+    session: &mut Option<BrowserSession>,
+    target: &str,
+    max_words: usize,
+    debug: u8,
+) -> Result<String> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err(anyhow!("click_link target is empty"));
+    }
+    let sess = session
+        .as_mut()
+        .ok_or_else(|| anyhow!("keine Seite offen — erst web_search oder read_url aufrufen, bevor geklickt werden kann"))?;
+
+    let max_chars = max_words.min(10_000).saturating_mul(8).max(1);
+    let run = sess.click_element(target, debug);
+    let page = tokio::select! {
+        res = run => res,
+        _ = tokio::signal::ctrl_c() => {
+            return Err(anyhow!("click_link cancelled by Ctrl+C"));
+        }
+    }?;
+
+    let mut text = serde_json::to_string_pretty(&page).unwrap_or_else(|_| page_snippet(&page, max_chars));
+    if text.chars().count() > max_chars {
+        text = text.chars().take(max_chars).collect::<String>();
+        text.push('…');
+    }
+    Ok(text)
 }
 
 
@@ -340,7 +401,7 @@ fn requested_engines(engine: Option<&str>, config: &CdpConfig) -> Vec<SearchEngi
     engines
 }
 
-struct BrowserSession {
+pub(crate) struct BrowserSession {
     child: Child,
     cdp: CdpClient,
     port: u16,
@@ -532,6 +593,106 @@ impl BrowserSession {
         urls.into_iter()
             .find(|url| url.starts_with("http://") || url.starts_with("https://"))
             .ok_or_else(|| anyhow!("no downloadable image candidate found for query '{}'", query))
+    }
+
+    /// Sucht ein Element per CSS-Selektor oder sichtbarem Text, klickt es per JS an.
+    /// Wenn sich danach nichts an der URL ändert (Klick ohne erkennbare Wirkung),
+    /// wird zur Sicherheit zusätzlich ein echter Maus-Klick auf die Koordinaten des
+    /// Elements ausgelöst — für Seiten, die synthetische JS-Klicks ignorieren.
+    async fn click_element(&mut self, target: &str, debug: u8) -> Result<PageExtract> {
+        if debug >= 1 {
+            println!("[DEBUG:web] mode=click_element target={}", target);
+        }
+
+        let target_json = serde_json::to_string(target)?;
+        let locate_expr = format!(
+            r##"(() => {{
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const target = {target_json};
+  let el = null;
+  try {{ el = document.querySelector(target); }} catch (_) {{ el = null; }}
+  if (!el) {{
+    const needle = target.toLowerCase();
+    const candidates = Array.from(document.querySelectorAll('a, button, [role="button"], input[type="submit"]'));
+    el = candidates.find(c => c.offsetParent && clean(c.innerText || c.value || c.getAttribute('aria-label') || '').toLowerCase().includes(needle));
+  }}
+  if (!el) return JSON.stringify({{ found: false }});
+  el.scrollIntoView({{ block: "center" }});
+  const rect = el.getBoundingClientRect();
+  const hrefBefore = location.href;
+  el.click();
+  return JSON.stringify({{
+    found: true,
+    hrefBefore,
+    x: rect.left + rect.width / 2,
+    y: rect.top + rect.height / 2,
+    label: clean(el.innerText || el.value || el.getAttribute('aria-label') || '')
+  }});
+}})()"##
+        );
+
+        #[derive(Deserialize)]
+        struct ClickInfo {
+            found: bool,
+            #[serde(default)]
+            #[serde(rename = "hrefBefore")]
+            href_before: String,
+            #[serde(default)]
+            x: f64,
+            #[serde(default)]
+            y: f64,
+            #[serde(default)]
+            label: String,
+        }
+
+        let raw = self.evaluate_string(&locate_expr).await?;
+        let info: ClickInfo = serde_json::from_str(&raw)
+            .with_context(|| format!("parse click_element JSON: {}", raw))?;
+        if !info.found {
+            return Err(anyhow!("kein anklickbares Element gefunden für '{}'", target));
+        }
+        if debug >= 1 {
+            println!("[DEBUG:web] click_element matched label='{}' at ({}, {})", info.label, info.x, info.y);
+        }
+
+        sleep(Duration::from_millis(1400)).await;
+        let href_after = self.evaluate_string("location.href").await.unwrap_or_default();
+
+        if href_after == info.href_before {
+            if debug >= 1 {
+                println!("[DEBUG:web] JS-Klick ohne erkennbare Wirkung — echter Maus-Klick als Fallback");
+            }
+            let _ = self.cdp.call("Input.dispatchMouseEvent", json!({
+                "type": "mouseMoved", "x": info.x, "y": info.y
+            })).await;
+            let _ = self.cdp.call("Input.dispatchMouseEvent", json!({
+                "type": "mousePressed", "x": info.x, "y": info.y, "button": "left", "clickCount": 1
+            })).await;
+            let _ = self.cdp.call("Input.dispatchMouseEvent", json!({
+                "type": "mouseReleased", "x": info.x, "y": info.y, "button": "left", "clickCount": 1
+            })).await;
+            sleep(Duration::from_millis(1400)).await;
+        }
+
+        let dismissed = self.evaluate_string(DISMISS_OVERLAYS_JS).await.unwrap_or_default();
+        if dismissed != "0" && !dismissed.is_empty() {
+            sleep(Duration::from_millis(400)).await;
+        }
+
+        let blocked = self.evaluate_string(BLOCK_DETECT_JS).await.unwrap_or_default();
+        if blocked == "blocked" {
+            return Err(anyhow!("page challenge/captcha detected after click"));
+        }
+
+        let raw_page = self.evaluate_string(EXTRACT_PAGE_TEXT_JS).await?;
+        let page: PageExtract = serde_json::from_str(&raw_page)
+            .with_context(|| format!("parse extracted page JSON after click on '{}'", target))?;
+
+        if page.text.trim().is_empty() && page.description.trim().is_empty() {
+            return Err(anyhow!("nach dem Klick auf '{}' wurde kein lesbarer Text gefunden", target));
+        }
+
+        Ok(page)
     }
 
     async fn evaluate_string(&mut self, expression: &str) -> Result<String> {

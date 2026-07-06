@@ -745,6 +745,26 @@ body {
 #user-input:focus { border-color: var(--accent); }
 #user-input::placeholder { color: var(--text-dim); }
 
+#send-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-self: stretch;
+  gap: 6px;
+}
+
+#skill-select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 4px 6px;
+  max-width: 140px;
+  cursor: pointer;
+}
+#skill-select:focus { border-color: var(--accent); }
+
 #btn-send {
   background: var(--accent);
   color: #1a1a2e;

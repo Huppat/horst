@@ -31,6 +31,7 @@ fn required_string_fields(name: &str) -> Option<&'static [&'static str]> {
         "notify" => &["title", "message"],
         "web_search" => &["query"],
         "read_url" => &["url"],
+        "click_link" => &["target"],
         "download_image" => &["source", "output_path"],
         "search_files" => &["query"],
         "search_in_files" => &["query"],

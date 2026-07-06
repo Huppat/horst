@@ -597,7 +597,11 @@ function sendMessage() {
     // Gilt nur für diese eine Nachricht — Button danach sofort zurücksetzen.
     planModeActive = false;
     document.getElementById('btn-plan-mode').classList.remove('active');
-    window.horst.send({ type: 'chat', id: currentTaskId, text, plan_mode: planMode });
+    // Skill-Dropdown gilt ebenfalls nur für diese eine Nachricht.
+    const skillSelect = document.getElementById('skill-select');
+    const skill = skillSelect.value || undefined;
+    skillSelect.value = '';
+    window.horst.send({ type: 'chat', id: currentTaskId, text, plan_mode: planMode, skill });
 }
 
 sendBtn.addEventListener('click', () => {
@@ -784,7 +788,32 @@ function renderSkillsList(skills) {
         details.appendChild(pre);
         list.appendChild(details);
     });
+    populateSkillSelect(skills);
 }
+
+// Dropdown neben "Senden": Anleitung für die nächste Aufgabe erzwingen.
+// Bewahrt eine evtl. schon getroffene Auswahl, falls die Liste neu geladen wird.
+function populateSkillSelect(skills) {
+    const select = document.getElementById('skill-select');
+    const previous = select.value;
+    select.textContent = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'Kein Skill';
+    select.appendChild(noneOpt);
+    (skills || []).forEach((s) => {
+        const opt = document.createElement('option');
+        opt.value = s.name;
+        opt.textContent = s.name;
+        select.appendChild(opt);
+    });
+    if (Array.from(select.options).some((o) => o.value === previous)) {
+        select.value = previous;
+    }
+}
+
+// Skill-Liste einmal beim Start laden, damit das Dropdown von Anfang an gefüllt ist.
+window.horst.send({ type: 'get_skills' });
 
 // Einstellungen schließen
 document.getElementById('btn-settings-close').addEventListener('click', closeSettings);

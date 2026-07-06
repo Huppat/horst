@@ -17,7 +17,7 @@ use tracing::warn;
 use zbus::object_server::SignalContext;
 
 use crate::agent::runner::{
-    ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, SudoPassword,
+    ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, SudoPassword, TaskAbortMap,
 };
 use crate::config::AppConfig;
 use crate::ipc::{build_runtime_config, start_chat_task, BackendMsg};
@@ -40,6 +40,7 @@ pub struct HorstiDbus {
     sudo_password: SudoPassword,
     questions: QuestionMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    task_abort_flags: TaskAbortMap,
 }
 
 #[zbus::interface(name = "de.huppat.Horsti1")]
@@ -91,6 +92,8 @@ impl HorstiDbus {
             self.questions.clone(),
             self.running_tasks.clone(),
             false,
+            self.task_abort_flags.clone(),
+            None,
         )
         .await;
 
@@ -129,6 +132,7 @@ pub async fn register(
     sudo_password: SudoPassword,
     questions: QuestionMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    task_abort_flags: TaskAbortMap,
 ) -> Option<(zbus::Connection, zbus::object_server::InterfaceRef<HorstiDbus>)> {
     let dbus_iface = HorstiDbus {
         base_config,
@@ -142,6 +146,7 @@ pub async fn register(
         sudo_password,
         questions,
         running_tasks,
+        task_abort_flags,
     };
 
     let builder = match zbus::connection::Builder::session() {

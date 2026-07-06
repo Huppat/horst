@@ -28,9 +28,9 @@ fn format_search_results(query: &str, results: &[SearchResult], note: Option<&st
 
 impl Runner {
     /// Websuche über das CDP-Modul.
-    pub(super) async fn execute_web_search(&self, args: &Value) -> String {
+    pub(super) async fn execute_web_search(&mut self, args: &Value) -> String {
         // Pflichtfeld "query" ist bereits durch den Validierungs-Funnel geprüft.
-        let query = args["query"].as_str().unwrap_or("").trim();
+        let query = args["query"].as_str().unwrap_or("").trim().to_string();
 
         let _ = self.tx.send(BackendMsg::ToolResult {
             id: self.task_id.clone(),
@@ -41,16 +41,17 @@ impl Runner {
         }).await;
 
         let debug = if self.config.debug { 1 } else { 0 };
-        match crate::web::search_web(&self.workspace, query, None, debug).await {
-            Ok(results) if !results.is_empty() => format_search_results(query, &results, None),
+        match crate::web::search_web(&mut self.browser_session, &self.workspace, &query, None, debug).await {
+            Ok(results) if !results.is_empty() => format_search_results(&query, &results, None),
             Ok(_) => format!("Keine Treffer für \"{query}\" gefunden."),
             // Browser-Suche gescheitert (kein Browser installiert, CDP-Fehler, Timeout):
             // browserlose Ersatzsuche versuchen, bevor ein Fehler gemeldet wird.
             Err(cdp_err) => {
                 tracing::warn!("Browser-Suche fehlgeschlagen ({cdp_err}) — versuche Ersatzsuche ohne Browser");
-                match crate::web::fallback_search::search_fallback(query).await {
+                self.browser_session = None;
+                match crate::web::fallback_search::search_fallback(&query).await {
                     Ok(results) => format_search_results(
-                        query,
+                        &query,
                         &results,
                         Some("Hinweis: Browser-Suche war nicht möglich — Ergebnisse stammen aus der einfachen Ersatzsuche."),
                     ),
@@ -63,14 +64,14 @@ impl Runner {
     }
 
     /// Eine konkrete Webseite (oder PDF-URL) auslesen.
-    pub(super) async fn execute_read_url(&self, args: &Value) -> String {
+    pub(super) async fn execute_read_url(&mut self, args: &Value) -> String {
         // Pflichtfeld "url" ist bereits durch den Validierungs-Funnel geprüft.
-        let url = args["url"].as_str().unwrap_or("").trim();
+        let url = args["url"].as_str().unwrap_or("").trim().to_string();
 
         let debug = if self.config.debug { 1 } else { 0 };
 
         // PDF-Seiten separat behandeln: herunterladen + Text extrahieren statt Browser-Render.
-        if crate::web::pdf_read::is_probably_pdf_url(url) {
+        if crate::web::pdf_read::is_probably_pdf_url(&url) {
             let _ = self.tx.send(BackendMsg::ToolResult {
                 id: self.task_id.clone(),
                 ok: true,
@@ -78,7 +79,7 @@ impl Runner {
                 label: None,
                 output: format!("📕 Lese PDF: {url}"),
             }).await;
-            return match crate::web::pdf_read::read_pdf_url(&self.workspace, url, 2000, debug).await {
+            return match crate::web::pdf_read::read_pdf_url(&self.workspace, &url, 2000, debug).await {
                 Ok(text) if !text.trim().is_empty() => text,
                 Ok(_) => format!("Das PDF {url} wurde geladen, enthielt aber keinen lesbaren Text."),
                 Err(e) => format!("FEHLER beim Lesen des PDF: {e}"),
@@ -93,13 +94,14 @@ impl Runner {
             output: format!("📄 Lese Seite: {url}"),
         }).await;
 
-        match crate::web::read_url(&self.workspace, url, 2000, debug).await {
+        match crate::web::read_url(&mut self.browser_session, &self.workspace, &url, 2000, debug).await {
             Ok(text) if !text.trim().is_empty() => text,
             Ok(_) => format!("Die Seite {url} wurde geöffnet, enthielt aber keinen lesbaren Text."),
             // Browser nicht verfügbar/gescheitert → einfaches Lesen ohne Browser versuchen.
             Err(cdp_err) => {
                 tracing::warn!("Browser-Lesen fehlgeschlagen ({cdp_err}) — versuche Lesen ohne Browser");
-                match crate::web::fallback_search::read_url_fallback(url, 2000).await {
+                self.browser_session = None;
+                match crate::web::fallback_search::read_url_fallback(&url, 2000).await {
                     Ok(text) => format!(
                         "[Hinweis: ohne Browser gelesen — JS-Inhalte fehlen eventuell]\n{text}"
                     ),
@@ -107,6 +109,30 @@ impl Runner {
                         "FEHLER beim Lesen der Seite: {cdp_err} (Lesen ohne Browser scheiterte ebenfalls: {fb_err})"
                     ),
                 }
+            }
+        }
+    }
+
+    /// Klickt auf ein Element der zuletzt geöffneten Seite und liest die neue Seite aus.
+    pub(super) async fn execute_click_link(&mut self, args: &Value) -> String {
+        // Pflichtfeld "target" ist bereits durch den Validierungs-Funnel geprüft.
+        let target = args["target"].as_str().unwrap_or("").trim().to_string();
+
+        let _ = self.tx.send(BackendMsg::ToolResult {
+            id: self.task_id.clone(),
+            ok: true,
+            tool: String::new(),
+            label: None,
+            output: format!("🖱️ Klicke: {target}"),
+        }).await;
+
+        let debug = if self.config.debug { 1 } else { 0 };
+        match crate::web::click_link(&mut self.browser_session, &target, 2000, debug).await {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => format!("Nach dem Klick auf \"{target}\" wurde kein lesbarer Text gefunden."),
+            Err(e) => {
+                tracing::warn!("click_link fehlgeschlagen ({e})");
+                format!("FEHLER beim Klicken auf \"{target}\": {e}")
             }
         }
     }

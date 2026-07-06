@@ -174,6 +174,28 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
+                name: "click_link".to_string(),
+                description: "Klickt auf einen Link/Button der zuletzt mit web_search oder \
+                    read_url geöffneten Seite und liest danach den neuen Seiteninhalt aus. \
+                    Nutze dies, um innerhalb der aktuellen Seite weiterzunavigieren (z.B. ein \
+                    Suchergebnis anklicken, eine Detailseite öffnen), statt eine neue Suche zu \
+                    starten. Es muss vorher schon eine Seite offen sein."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "description": "Der sichtbare Linktext (oder Teil davon) oder ein CSS-Selektor des Elements, auf das geklickt werden soll"
+                        }
+                    },
+                    "required": ["target"]
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
                 name: "download_image".to_string(),
                 description: "Lädt ein Bild aus dem Internet herunter und speichert es lokal. \
                     'source' kann eine direkte Bild-URL oder ein Suchbegriff sein."
@@ -702,7 +724,9 @@ pub fn system_prompt(
     (unklares Ziel: WELCHE Datei, WELCHES Programm?) oder unumkehrbar (löschen, \
     überschreiben, deinstallieren) und das Ziel nicht eindeutig — dann rufe ZUERST \
     frage_nutzer auf, bei mehreren Kandidaten mit 'optionen'. Rate niemals bei \
-    unumkehrbaren Aktionen.\n\
+    unumkehrbaren Aktionen. Programm öffnen ist nicht unumkehrbar — sofort tun, \
+    nicht erst fragen.\n\
+    - Erfolg nur melden, wenn im selben Zug wirklich ein Werkzeug lief — sonst erfunden.\n\
     - Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n\
     - WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und \
     darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, \

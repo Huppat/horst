@@ -216,10 +216,9 @@ impl Runner {
 
         // Normale Ausführung
         let shell = ShellManager::new("bash".to_string());
-        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let skip = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-        match shell.run_command_interruptible(&command, Some(&self.workspace), skip, abort, timeout_secs) {
+        match shell.run_command_interruptible(&command, Some(&self.workspace), skip, self.task_abort.clone(), timeout_secs) {
             Ok(output) => {
                 let mut result = String::new();
                 if !output.stdout.is_empty() {

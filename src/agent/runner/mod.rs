@@ -46,6 +46,10 @@ pub type PasswordMap = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
 pub type SudoPassword = Arc<Mutex<Option<String>>>;
 /// Ausstehende frage_nutzer-Anfragen: task_id → Empfänger für die Antwort.
 pub type QuestionMap = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
+/// Task-gebundenes Abbruch-Flag (task_id → Flag): wird beim "Stopp"-Klick auf
+/// `true` gesetzt, damit ein laufender run_shell-Befehl (blockierend, kein
+/// `.await`) sofort gekillt wird, statt erst auf sein Timeout zu warten.
+pub type TaskAbortMap = Arc<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>>;
 
 /// Kurze Kennung (Pfad/URL) für Werkzeuge, deren Ausgabe im Chat lang werden kann.
 /// `None` heißt: normale, unmittelbare Anzeige in der UI (kein Einklappen).
@@ -53,6 +57,7 @@ fn tool_display_label(name: &str, args: &serde_json::Value) -> Option<String> {
     let field = match name {
         "read_file" | "list_dir" | "search_files" | "search_in_files" => "path",
         "read_url" => "url",
+        "click_link" => "target",
         _ => return None,
     };
     args[field].as_str().map(|s| s.to_string())
@@ -93,6 +98,30 @@ const PLAN_MODE_INSTRUCTION: &str = "Der Nutzer hat den Plan-Modus für diese \
     Erfolgskriterium) — nicht alle auf einmal. Schlage danach kurz deinen \
     Ansatz vor und hol dir eine Bestätigung. Rufe ERST DANACH setze_plan auf \
     und beginne mit der Umsetzung.";
+
+/// Einmaliger Hinweis für die erste Runde eines Tasks, wenn die letzte Antwort des
+/// vorigen Tasks mit einem Fragezeichen endete — der Nutzer antwortet darauf oft nur
+/// kurz ("ja"), und ohne diesen Anstoß behauptet das Modell gern einen Erfolg, statt
+/// die zuvor vorgeschlagene Aktion tatsächlich per Werkzeug auszuführen.
+const PENDING_QUESTION_INSTRUCTION: &str = "Deine letzte Antwort im vorigen Task endete \
+    mit einer Frage an den Nutzer. Diese Nachricht ist vermutlich seine Antwort darauf. \
+    Falls das eine Zustimmung zu einer vorgeschlagenen Aktion ist: führe sie JETZT mit \
+    einem echten Werkzeug-Aufruf aus. Melde eine Aktion niemals als erledigt, ohne sie \
+    in genau dieser Antwort per Werkzeug ausgeführt zu haben.";
+
+/// Einmaliger Retry, wenn trotz PENDING_QUESTION_INSTRUCTION wieder kein Werkzeug
+/// aufgerufen wurde — rein technisch geprüft (tool_calls leer), kein Wortlaut-Raten.
+const PENDING_QUESTION_RETRY_INSTRUCTION: &str =
+    "Du hast kein Werkzeug aufgerufen. Tu es jetzt WIRKLICH!";
+
+/// Einmaliger Retry, wenn ein Task bisher noch KEIN einziges Werkzeug aufgerufen hat
+/// und die Antwort trotzdem als fertig durchgehen würde — z.B. eine Aktion melden,
+/// ohne sie ausgeführt zu haben. Rein technisch geprüft (noch nie ein Tool-Call in
+/// diesem Task), kein Raten am Wortlaut der Antwort.
+const NO_TOOL_USED_RETRY_INSTRUCTION: &str =
+    "Du hast in diesem Task noch kein einziges Werkzeug aufgerufen, meldest aber \
+    offenbar eine erledigte Aktion. Führe sie jetzt WIRKLICH mit einem echten \
+    Werkzeug-Aufruf aus, bevor du antwortest.";
 
 /// Obergrenzen für die Aktions-Zusammenfassung am Task-Ende. Großzügig bemessen
 /// (Kontextfenster von 143k+ Tokens macht die alten, knappen Werte unnötig).
@@ -156,9 +185,26 @@ pub struct Runner {
     /// Hinweis bei wiederholtem Werkzeug-Fehlschlag — wird EINMALIG an die nächste
     /// Anfrage angehängt (wie plan_reminder), nie als gefälschte user-Nachricht.
     pending_tool_failure_note: Option<String>,
+    /// Hinweis, wenn der Task bisher noch kein Werkzeug benutzt hat und die Antwort
+    /// trotzdem als fertig gelten würde — EINMALIG angehängt, wie pending_tool_failure_note.
+    pending_no_tool_note: Option<String>,
     /// Anweisung für den Plan-Modus (Nutzer hat den Button aktiviert) — bleibt für
     /// den ganzen Task gesetzt, bis setze_plan aufgerufen wird (siehe plan.rs).
     plan_mode_instruction: Option<String>,
+    /// Anweisung für eine per Dropdown erzwungene Anleitung (Nutzer hat vor dem
+    /// Senden einen Skill gewählt) — bleibt wie plan_mode_instruction für den
+    /// ganzen Task gesetzt, damit sie nicht in der Verlaufs-History versickert.
+    forced_skill_instruction: Option<String>,
+    /// Einmalig für die erste Runde gesetzt, wenn die letzte Antwort des vorigen Tasks
+    /// mit '?' endete (siehe PENDING_QUESTION_INSTRUCTION) — danach per `.take()` geleert.
+    pending_question_instruction: Option<String>,
+    /// Offene Browser-Session für Websuche/Seiten lesen/Klicken — bleibt über
+    /// mehrere Werkzeugaufrufe hinweg offen (ein Fenster pro Task statt pro Aufruf)
+    /// und wird beim Task-Ende automatisch geschlossen (Drop for BrowserSession).
+    browser_session: Option<crate::web::BrowserSession>,
+    /// Wird beim "Stopp"-Klick von außen (ipc.rs Cancel-Handler) auf `true` gesetzt —
+    /// von run_shell geprüft, um einen laufenden Befehl sofort zu killen.
+    task_abort: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Schwellen für den semantischen Gedächtnis-Abruf: Chat-Modell-Embeddings sind
@@ -181,6 +227,8 @@ impl Runner {
         sudo_password: SudoPassword,
         questions: QuestionMap,
         plan_mode: bool,
+        task_abort: Arc<std::sync::atomic::AtomicBool>,
+        skill: Option<String>,
     ) -> Result<Self> {
         let api_url = format!("{}{}", config.api_base, config.api_path);
         let client = LlmClient::new(
@@ -217,6 +265,18 @@ impl Runner {
             let m = memory.lock().unwrap();
             (m.titles(), m.recall_for_task(&current_user_text))
         };
+
+        // Endete die letzte Antwort des VORIGEN Tasks mit einer Frage? Dann ist diese
+        // Nutzer-Nachricht vermutlich nur eine kurze Antwort darauf (z.B. "ja") — siehe
+        // PENDING_QUESTION_INSTRUCTION. Der letzte Turn ist immer die aktuelle
+        // Nutzernachricht selbst, also den davor liegenden Assistenten-Turn suchen.
+        let last_answer_was_question = turns
+            .iter()
+            .rev()
+            .skip(1)
+            .find(|t| t.role == "assistant")
+            .and_then(|t| t.content.as_deref())
+            .is_some_and(|c| c.trim_end().ends_with('?'));
 
         // Semantischer Zusatz-Abruf über Embeddings (Mutex nie über await halten).
         // Liefert der Server keine Embeddings (kein --embeddings-Flag, OpenRouter),
@@ -258,11 +318,27 @@ impl Runner {
             questions,
             current_plan: None,
             pending_tool_failure_note: None,
+            pending_no_tool_note: None,
             plan_mode_instruction: if plan_mode {
                 Some(PLAN_MODE_INSTRUCTION.to_string())
             } else {
                 None
             },
+            forced_skill_instruction: skill.as_deref().and_then(|name| {
+                crate::skills::read_skill(name).map(|content| {
+                    format!(
+                        "Der Nutzer hat für diese Aufgabe ausdrücklich die Anleitung \
+                        \"{name}\" ausgewählt — befolge sie verbindlich:\n\n{content}"
+                    )
+                })
+            }),
+            pending_question_instruction: if last_answer_was_question {
+                Some(PENDING_QUESTION_INSTRUCTION.to_string())
+            } else {
+                None
+            },
+            browser_session: None,
+            task_abort,
         })
     }
 
@@ -434,7 +510,20 @@ impl Runner {
         // Hinweis: Der Verdichtungs-Aufruf (summarize) meldet bewusst keine Usage —
         // kein Task-Bezug, selten.
 
+        // Einmaliger Retry, wenn PENDING_QUESTION_INSTRUCTION nicht half (siehe unten) —
+        // verhindert eine Endlosschleife, falls das Modell weiter kein Werkzeug aufruft.
+        let mut pending_question_retry_used = false;
+        // Einmaliger Retry, wenn der Task bisher noch keine einzige Mutation (Datei
+        // geschrieben, Befehl ausgeführt) hatte und die Antwort trotzdem als fertig
+        // durchgehen würde (siehe unten). Lesende Werkzeuge (z.B. read_file) zählen
+        // bewusst NICHT als Beleg — genau das war die Lücke, die den ersten Anlauf
+        // dieses Fixes noch durchrutschen ließ (Modell las die Datei, schrieb aber nie).
+        let mut no_tool_retry_used = false;
+
         loop {
+            // Merken, BEVOR chat_with_recovery die Instruktion per `.take()` konsumiert —
+            // nur so lässt sich hinterher feststellen, ob diese Runde damit angestoßen wurde.
+            let had_pending_question = self.pending_question_instruction.is_some();
             let response = self.chat_with_recovery(&tools).await?;
 
             // Echte Token-Zählung der soeben beendeten Runde an die UI melden.
@@ -455,6 +544,28 @@ impl Runner {
                 // technischer Fehlschlag (Server lieferte nichts), keine Verhaltens-
                 // Vermutung über den Wortlaut — deshalb bleibt nur diese eine Prüfung.
                 let is_empty = text.trim().is_empty();
+
+                // War diese Runde durch PENDING_QUESTION_INSTRUCTION angestoßen (Antwort
+                // auf eine offene Frage) und trotzdem wieder kein Werkzeug aufgerufen?
+                // Rein technische Prüfung (tool_calls leer) — kein Raten am Wortlaut.
+                // Genau EIN Retry mit verschärftem Hinweis, danach normal weiter.
+                if had_pending_question && !is_empty && !pending_question_retry_used {
+                    pending_question_retry_used = true;
+                    self.pending_question_instruction =
+                        Some(PENDING_QUESTION_RETRY_INSTRUCTION.to_string());
+                    continue;
+                }
+
+                // Noch keine einzige Mutation in diesem Task (kein Datei-Schreiben, kein
+                // Befehl gelaufen), Antwort behauptet aber offenbar eine erledigte Aktion —
+                // rein technische Prüfung (files_touched/commands_run leer), kein Raten am
+                // Wortlaut. Genau EIN Retry, danach normal weiter.
+                let no_mutation_yet = files_touched.is_empty() && commands_run.is_empty();
+                if no_mutation_yet && !is_empty && !no_tool_retry_used {
+                    no_tool_retry_used = true;
+                    self.pending_no_tool_note = Some(NO_TOOL_USED_RETRY_INSTRUCTION.to_string());
+                    continue;
+                }
 
                 // Bei anhaltender Leere: ehrliche Meldung statt eines stillen "fertig".
                 // Sonst gilt die Antwort des Modells unverändert als Ergebnis — der Runner
@@ -656,9 +767,21 @@ impl Runner {
         // als gefälschte user-Nachricht committet, und danach sofort geleert (einmalig).
         let plan_reminder = self.current_plan.as_ref().map(|p| p.reminder());
         let failure_note = self.pending_tool_failure_note.take();
+        // Einmalig — gilt nur für die erste Runde des Tasks, danach geleert.
+        let pending_question_note = self.pending_question_instruction.take();
+        let no_tool_note = self.pending_no_tool_note.take();
         let mut instruction_parts: Vec<String> = Vec::new();
         if let Some(p) = &self.plan_mode_instruction {
             instruction_parts.push(p.clone());
+        }
+        if let Some(s) = &self.forced_skill_instruction {
+            instruction_parts.push(s.clone());
+        }
+        if let Some(q) = &pending_question_note {
+            instruction_parts.push(q.clone());
+        }
+        if let Some(n) = &no_tool_note {
+            instruction_parts.push(n.clone());
         }
         if let Some(p) = &plan_reminder {
             instruction_parts.push(p.clone());
@@ -735,6 +858,7 @@ impl Runner {
             "notify" => self.execute_notify(args).await,
             "web_search" => self.execute_web_search(args).await,
             "read_url" => self.execute_read_url(args).await,
+            "click_link" => self.execute_click_link(args).await,
             "download_image" => self.execute_download_image(args).await,
             "search_files" => self.execute_search_files(args),
             "search_in_files" => self.execute_search_in_files(args),
