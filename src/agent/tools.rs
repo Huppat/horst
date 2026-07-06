@@ -21,6 +21,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "reason": {
                             "type": "string",
                             "description": "Kurze Erklärung für den Nutzer: was macht dieser Befehl und warum?"
+                        },
+                        "erwartete_dauer_sekunden": {
+                            "type": "integer",
+                            "description": "Nur setzen, wenn der Befehl absehbar länger als üblich braucht \
+                                (z.B. Kompilieren, große Downloads/Installationen). Standard 30 Sekunden, \
+                                danach wird abgebrochen. Für einen 5-Minuten-Kompiliervorgang z.B. 300 setzen."
                         }
                     },
                     "required": ["command", "reason"]

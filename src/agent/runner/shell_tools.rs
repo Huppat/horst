@@ -9,6 +9,12 @@ use super::Runner;
 use crate::safety;
 use crate::shell::manager::ShellManager;
 
+/// Standard-Timeout für einen Vordergrund-Shell-Befehl, falls die KI keinen
+/// eigenen Wert angibt. Obergrenze verhindert, dass ein einzelner Befehl den
+/// Task endlos blockiert (z.B. bei versehentlicher Dauerschleife).
+const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 30;
+const MAX_SHELL_TIMEOUT_SECS: u64 = 600;
+
 /// Zeichen-Obergrenzen für Shell-Ausgaben (~8k Tokens gesamt bei 4 Zeichen/Token).
 /// Anfang und Ende bleiben erhalten — Fehlermeldungen (Compiler, Tests) stehen fast
 /// immer am Ende, der Anfang zeigt, was überhaupt lief. Die Mitte wird ersetzt.
@@ -147,6 +153,12 @@ impl Runner {
         // Pflichtfelder "command"/"reason" sind bereits durch den Validierungs-Funnel geprüft.
         let command = args["command"].as_str().unwrap_or("").trim().to_string();
         let mut reason = args["reason"].as_str().unwrap_or("").to_string();
+        // KI kann für absehbar lange Befehle (Kompilieren, große Downloads) einen
+        // höheren Wert angeben, statt dass der Runner das aus dem Befehlstext errät.
+        let timeout_secs = args["erwartete_dauer_sekunden"]
+            .as_u64()
+            .map(|v| v.clamp(1, MAX_SHELL_TIMEOUT_SECS))
+            .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS);
 
         let uses_sudo = safety::command_uses_sudo(&command);
 
@@ -207,7 +219,7 @@ impl Runner {
         let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let skip = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-        match shell.run_command_interruptible(&command, Some(&self.workspace), skip, abort, self.config.cdp_timeout_secs.max(30)) {
+        match shell.run_command_interruptible(&command, Some(&self.workspace), skip, abort, timeout_secs) {
             Ok(output) => {
                 let mut result = String::new();
                 if !output.stdout.is_empty() {

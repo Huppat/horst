@@ -172,8 +172,6 @@ pub struct AppConfig {
     pub top_p: f32,
     /// Sampling-Parameter top_k
     pub top_k: u32,
-    /// CDP operation timeout in seconds
-    pub cdp_timeout_secs: u64,
     /// Allowed outbound URL prefixes (empty = allow all)
     pub whitelist: Vec<String>,
     /// Blocked outbound URL prefixes
@@ -192,7 +190,6 @@ impl Default for AppConfig {
             temperature: None,
             top_p: 0.95,
             top_k: 40,
-            cdp_timeout_secs: 30,
             whitelist: Vec::new(),
             blacklist: Vec::new(),
             debug: false,
