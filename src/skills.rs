@@ -17,7 +17,13 @@ fn skills_dir() -> PathBuf {
 
 /// Die mitgelieferte Plan-Anleitung — die abgespeckte Essenz eines
 /// "Implementierungsplan schreiben"-Workflows, zugeschnitten auf Horsts Werkzeuge.
+/// Deckt nur das SCHREIBEN des Plans ab; das Abarbeiten steht in DEFAULT_PLAN_ABARBEITEN
+/// (analog zur Trennung writing-plans/executing-plans im Original-Vorbild).
 const DEFAULT_PLANEN: &str = include_str!("skills/planen.md");
+
+/// Die mitgelieferte Anleitung zum Abarbeiten eines bereits geschriebenen Plans —
+/// Gegenstück zu DEFAULT_PLANEN, verdichtet aus Claude Codes "executing-plans"-Skill.
+const DEFAULT_PLAN_ABARBEITEN: &str = include_str!("skills/plan-abarbeiten.md");
 
 /// Verdichtet aus Claude Codes "systematic-debugging"-Skill: Ursache finden, statt
 /// wild herumzuprobieren — zugeschnitten auf Horstis Werkzeuge (run_shell, read_file).
@@ -45,6 +51,7 @@ pub fn ensure_default_skills() {
     }
     for (file, content) in [
         ("planen.md", DEFAULT_PLANEN),
+        ("plan-abarbeiten.md", DEFAULT_PLAN_ABARBEITEN),
         ("lokalen-ki-server-installieren.md", DEFAULT_KI_SERVER),
         ("fehler-systematisch-beheben.md", DEFAULT_DEBUG),
         ("vor-fertig-melden-pruefen.md", DEFAULT_VERIFY),
