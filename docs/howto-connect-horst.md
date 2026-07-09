@@ -24,9 +24,76 @@ lsof -i -P -n | grep horst
 Beispiel-Ausgabe:
 ```
 LISTEN 0 128 127.0.0.1:44489 0.0.0.0:* users:(("horst",pid=554826,fd=9))
+LISTEN 0 128 127.0.0.1:35607 0.0.0.0:* users:(("horst",pid=645507,fd=15))
 ```
 
-## 2. Connecten mit websocat
+**Zwei Instanzen?** Die installierte Electron-UI nutzt meist Port 35607, die Dev-Instanz Port 44489.
+
+## 2. Live-Ausgabe mit IPC-Sniffer (empfohlen)
+
+Der **IPC-Sniffer** ist ein Python-Script, das als zweiter Client auf den Horst-WebSocket connectet und **alle Nachrichten live anzeigt** — Tool-Calls, Token-Streaming, Tool-Results, Done.
+
+**Voraussetzung:** Python3 + `websockets`-Paket:
+```bash
+pip3 install websockets
+```
+
+**Starten:**
+```bash
+python3 tools/ipc-sniffer.py [PORT]
+```
+
+**Beispiel:**
+```bash
+# Port finden
+PORT=$(ss -tlnp | grep horst | grep -oP '\d+/\)' | head -1 | tr -d '/)')
+
+# Sniffer starten
+python3 tools/ipc-sniffer.py $PORT
+```
+
+**Live-Ausgabe (Beispiel):**
+```
+📊 msg-1783622084126-2: 📊 USAGE (2214 Tokens)
+🔧 msg-1783622084126-2: 🔧 edit_file
+   Args: {"new":"...", "old":"...", "path":"..."}
+✅ msg-1783622084126-2: ❌ FEHLER (edit_file)
+   Output: FEHLER: Syntax-Prüfung fehlgeschlagen in ...
+📊 msg-1783622084126-2: 📊 USAGE (81 Tokens)
+🔧 msg-1783622084126-2: 🔧 read_file
+   Args: {"path":"..."}
+✅ msg-1783622084126-2: ✅ OK (read_file)
+   Output: ...
+```
+
+**Emoji-Legende:**
+| Emoji | Typ | Bedeutung |
+|-------|-----|-----------|
+| 🔧 | `llm_tool_call` | KI will ein Werkzeug ausführen |
+| 🔤 | `token` | Text-Schnipsel (Streaming) |
+| ✅ | `tool_result` | Werkzeug-Ergebnis (✅ OK / ❌ FEHLER) |
+| 🏁 | `done` | Task abgeschlossen |
+| ❌ | `error` | Fehler |
+| 📊 | `usage` | Token-Verbrauch pro Runde |
+| 💬 | `chat` | Chat-Nachricht vom Nutzer |
+| ❓ | `tool_request` | Tool-Anfrage (Approval nötig) |
+
+**Live-Ausgabe interpretieren:**
+
+1. **📊 USAGE** — Token-Verbrauch. ~2000+ Tokens = KI denkt intensiv nach. ~50-200 = kurze Antwort.
+2. **🔧 edit_file / read_file / run_shell** — KI führt ein Werkzeug aus.
+3. **✅ OK** — Werkzeug erfolgreich.
+4. **❌ FEHLER** — Werkzeug-Fehler. Die KI muss korrigieren.
+5. **🔤 (Streaming)** — Jeder Text-Schnipsel. Leere Schnipsel = Rauschen.
+6. **🏁 DONE** — Task abgeschlossen.
+
+**Sniffer als Hintergrund-Prozess:**
+```bash
+python3 tools/ipc-sniffer.py 35607 > /tmp/horst-sniffer.log 2>&1 &
+tail -f /tmp/horst-sniffer.log
+```
+
+## 3. Connecten mit websocat
 
 [websocat](https://github.com/vi/websocat) ist ein CLI-WebSocket-Client:
 
@@ -38,7 +105,7 @@ websocat ws://127.0.0.1:44489
 websocat -r ws://127.0.0.1:44489
 ```
 
-## 3. Protokoll
+## 4. Protokoll
 
 ### Client → Server (Nachrichten senden)
 
@@ -102,7 +169,7 @@ websocat -r ws://127.0.0.1:44489
 {"type":"pong"}
 ```
 
-## 4. Beispiel-Sitzung
+## 5. Beispiel-Sitzung
 
 ```bash
 # 1. Port finden
@@ -124,7 +191,7 @@ websocat -r ws://127.0.0.1:$PORT
 Ctrl+C
 ```
 
-## 5. Mit Python connecten
+## 6. Mit Python connecten
 
 ```python
 import asyncio
@@ -151,7 +218,7 @@ async def main():
 asyncio.run(main())
 ```
 
-## 6. Mit Node.js connecten
+## 7. Mit Node.js connecten
 
 ```javascript
 const WebSocket = require('ws');
@@ -175,7 +242,7 @@ ws.on('message', (data) => {
 });
 ```
 
-## 7. Mehrere Instanzen
+## 8. Mehrere Instanzen
 
 Es können mehrere Horst-Instanzen parallel laufen, jede mit eigenem Port:
 
@@ -190,10 +257,10 @@ HORST_WS_PORT=0 ./target/release/horst &
 ss -tlnp | grep horst
 ```
 
-## 8. Debugging
+## 9. Debugging
 
 ```bash
-# Live-Log der Horst-Ausgabe
+# Live-Log der Horst-Ausgabe (stdout)
 tail -f /proc/$(pgrep -f 'target/release/horst' | head -1)/fd/1
 
 # WebSocket-Verbindungen prüfen
@@ -203,10 +270,11 @@ ss -tlnp | grep horst
 ls -lt /home/hubi/tmp/horst-bg-*.log | head -5
 ```
 
-## 9. Wichtige Hinweise
+## 10. Wichtige Hinweise
 
 - **ID**: Jede Aufgabe bekommt eine eindeutige `id`. Alle Antworten zu einer Aufgabe haben dieselbe ID.
 - **Token-Streaming**: `token`-Nachrichten kommen fortlaufend — die KI antwortet live.
 - **Tool-Approval**: Bei `tool_request` musst du `approve` senden, bevor das Tool ausgeführt wird.
 - **Done**: `done` signalisiert das Ende einer Aufgabe. Danach ist die Antwort final.
 - **Error**: `error` mit `ok:false` bedeutet ein Tool-Fehler. Die KI kann darauf reagieren.
+- **IPC-Sniffer**: Der beste Weg, Horsts Kommunikation live zu beobachten. Zeigt Tool-Calls, Token-Streaming und Ergebnisse in Echtzeit.
