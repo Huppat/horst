@@ -50,19 +50,19 @@ impl Runner {
     }
 
     /// Hängt das Ergebnis der automatischen Syntax-Prüfung an eine Erfolgsmeldung an.
-    /// Die Schreiboperation selbst war erfolgreich — ein Syntaxfehler ist eine Warnung
-    /// im Ergebnis (kein "FEHLER:"-Präfix), damit sie nicht als Werkzeug-Fehlschlag
-    /// in die Schleifen-Erkennung läuft.
+    /// Syntaxfehler werden als echter Fehler gemeldet (FEHLER:-Präfix), damit die
+    /// KI sie sofort korrigiert und nicht in eine Endlosschleife läuft.
     fn with_syntax_check(&self, message: String, requested_path: &str) -> String {
         let Ok(abs) = fs::path::resolve_workspace_path(&self.workspace, requested_path) else {
             return message;
         };
         match super::syntax_check::check_syntax(&abs) {
             Some(Ok(())) => format!("{message} — Syntax OK"),
-            Some(Err(err)) => format!(
-                "{message}\n⚠️ Automatische Syntax-Prüfung fehlgeschlagen — behebe das \
-                sofort mit edit_file:\n{err}"
-            ),
+            Some(Err(err)) => {
+                // message (z.B. "Datei geändert: ...") ist Kontext — wir ignorieren sie,
+                // da der FEHLER:-Präfix die KI direkt zur Korrektur zwingt.
+                format!("FEHLER: Syntax-Prüfung fehlgeschlagen in {requested_path}:\n{err}")
+            }
             None => message,
         }
     }

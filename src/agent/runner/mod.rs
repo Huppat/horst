@@ -173,7 +173,7 @@ pub struct Runner {
     history: ModelHistory,
     workspace: std::path::PathBuf,
     config: AppConfig,
-    tx: tokio::sync::mpsc::Sender<BackendMsg>,
+    tx: tokio::sync::broadcast::Sender<BackendMsg>,
     approvals: ApprovalMap,
     conv: ConversationLog,
     memory: MemoryStore,
@@ -219,7 +219,7 @@ impl Runner {
         task_id: String,
         config: AppConfig,
         workspace: &Path,
-        tx: tokio::sync::mpsc::Sender<BackendMsg>,
+        tx: tokio::sync::broadcast::Sender<BackendMsg>,
         approvals: ApprovalMap,
         conv: ConversationLog,
         memory: MemoryStore,
@@ -230,6 +230,9 @@ impl Runner {
         task_abort: Arc<std::sync::atomic::AtomicBool>,
         skill: Option<String>,
     ) -> Result<Self> {
+        // Tool-Definitionen und Validierung müssen synchron bleiben.
+        validate::check_exhaustivity();
+
         let api_url = format!("{}{}", config.api_base, config.api_path);
         let client = LlmClient::new(
             api_url,
@@ -413,7 +416,7 @@ impl Runner {
             let mut map = self.passwords.lock().unwrap();
             map.insert(self.task_id.clone(), tx);
         }
-        if self.tx.send(BackendMsg::PasswordRequest { id: self.task_id.clone() }).await.is_err() {
+        if self.tx.send(BackendMsg::PasswordRequest { id: self.task_id.clone() }).is_err() {
             return None;
         }
 
@@ -443,7 +446,7 @@ impl Runner {
             id: self.task_id.clone(),
             question: question.to_string(),
             options,
-        }).await.is_err() {
+        }).is_err() {
             return None;
         }
         match tokio::time::timeout(std::time::Duration::from_secs(600), rx).await {
@@ -458,7 +461,7 @@ impl Runner {
             let _ = self.tx.send(BackendMsg::Error {
                 id: self.task_id.clone(),
                 message: format!("Interner Fehler: {e}"),
-            }).await;
+            });
         }
     }
 
@@ -483,7 +486,7 @@ impl Runner {
         let _ = self.tx.send(BackendMsg::Done {
             id: self.task_id.clone(),
             text: done_text,
-        }).await;
+        });
 
         // Verlauf bei Bedarf verdichten (nach dem Senden, blockiert nicht)
         self.maybe_compact().await;
@@ -497,6 +500,7 @@ impl Runner {
         // werden erst gebremst, dann abgebrochen. Keine feste Schrittgrenze — Horst
         // läuft, bis er eine echte Antwort hat oder ehrlich aufgibt.
         let mut tracker = action_tracker::ActionTracker::default();
+        let mut last_result_ok: bool = true; // erste Iteration: kein vorheriger Fehler
 
         // Namen der Werkzeuge, deren letzte Aufrufe fehlschlugen (Validierung oder
         // Ausführung) — Häufigkeits-Fenster für `is_repeated_tool_failure`.
@@ -531,7 +535,7 @@ impl Runner {
                 let _ = self.tx.send(BackendMsg::Usage {
                     id: self.task_id.clone(),
                     round_tokens: usage.completion_tokens,
-                }).await;
+                });
             }
 
             // ── Nur Text → fertig (oder Ankündigungs-Schleife/leere Antwort) ────
@@ -593,6 +597,12 @@ impl Runner {
             // in der nächsten Runde mit frischem Zwischenstand.
             let mut executed_in_round = false;
             for tool_call in response.tool_calls {
+                // LlmToolCall an alle IPC-Clients broadcasten (Live-Monitoring).
+                let _ = self.tx.send(BackendMsg::LlmToolCall {
+                    id: self.task_id.clone(),
+                    tool: tool_call.function.name.clone(),
+                    arguments: tool_call.function.arguments.to_string(),
+                });
                 self.history.commit_tool_call(tool_call.clone());
 
                 if executed_in_round {
@@ -615,24 +625,25 @@ impl Runner {
                 );
                 let fingerprint = match &validation {
                     Ok(v) => v.fingerprint.clone(),
-                    Err(_) => format!("{}::invalid", tool_call.function.name),
+                    Err(msg) => format!("{}::invalid: {msg}", tool_call.function.name),
                 };
 
                 // Wiederholungs-Schutz: exakt dieselbe Aktion wird nach
                 // zu vielen Durchläufen NICHT mehr ausgeführt — erst Anstupser, dann
-                // ehrliches Aufgeben. Jede andere Aktion setzt alles zurück.
-                match tracker.register(fingerprint) {
+                // ehrliches Aufgeben. Zusätzlich: gleicher Fehler über verschiedene
+                // Aktionen hinweg wird erkannt. Jede andere Aktion setzt Fingerprint-
+                // Streak zurück, aber Fehler-Muster bleiben bestehen.
+                match tracker.register(fingerprint.clone(), last_result_ok) {
                     action_tracker::RepeatCheck::Proceed => {}
                     action_tracker::RepeatCheck::Nudge => {
-                        warn!("Identische Aktion zu oft wiederholt — Ausführung blockiert, Modell wird angestupst");
+                        warn!("Wiederholung erkannt — Ausführung blockiert, Modell wird angestupst");
                         self.history.commit_tool_result(
                             &tool_call.id,
                             &tool_call.function.name,
-                            "FEHLER: Du hast exakt dieselbe Aktion mehrfach ohne neues \
-                            Ergebnis wiederholt — sie wurde jetzt NICHT erneut ausgeführt. \
+                            "FEHLER: Du wiederholst dieselbe Aktion oder denselben Fehler \
+                            mehrfach ohne Fortschritt — dieser Aufruf wurde NICHT ausgeführt. \
                             Wähle einen klar anderen Weg, oder gib eine endgültige Antwort, \
-                            wenn du genug weißt oder feststeckst. Diesen identischen Aufruf \
-                            nicht noch einmal senden."
+                            wenn du genug weißt oder feststeckst."
                                 .to_string(),
                         );
                         continue;
@@ -658,6 +669,7 @@ impl Runner {
                 };
                 executed_in_round = true;
                 let ok = !result_content.starts_with("FEHLER:");
+                last_result_ok = ok;
 
                 // Aktions-Protokoll: was wurde angefasst, was lief.
                 match tool_call.function.name.as_str() {
@@ -694,7 +706,7 @@ impl Runner {
                     tool: tool_call.function.name.clone(),
                     label,
                     output: result_content.clone(),
-                }).await;
+                });
 
                 self.history.commit_tool_result(
                     &tool_call.id,
@@ -755,7 +767,11 @@ impl Runner {
         let tx = self.tx.clone();
         let task_id = self.task_id.clone();
         let on_token = move |text: &str| {
-            let _ = tx.try_send(BackendMsg::Token {
+            // Leere Tokens überspringen — sie erzeugen im UI nur "leere Luftblasen".
+            if text.is_empty() {
+                return;
+            }
+            let _ = tx.send(BackendMsg::Token {
                 id: task_id.clone(),
                 text: text.to_string(),
             });
@@ -893,7 +909,7 @@ impl Runner {
             id: self.task_id.clone(),
             command,
             reason,
-        }).await;
+        });
 
         if sent.is_err() {
             return Err("FEHLER: Verbindung zu Electron unterbrochen".to_string());

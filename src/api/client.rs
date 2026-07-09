@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
+use tracing::info;
 
 use crate::api::request_debug::RequestDebugLogger;
 use crate::api::types::{
@@ -322,6 +323,16 @@ impl LlmClient {
                 }
             })
             .collect();
+
+        // Debug: Tool-Calls vom LLM loggen (für Live-Monitoring über IPC)
+        if !tool_calls.is_empty() {
+            for tc in &tool_calls {
+                info!(
+                    "LLM tool_call: id={} function={} arguments={}",
+                    tc.id, tc.function.name, tc.function.arguments
+                );
+            }
+        }
 
         // Rettungsanker: Tool-Call als roher Text (<tool_call>…</tool_call>) statt über
         // die API-Struktur — typisch für lokales Qwen. Herausfischen und als echten

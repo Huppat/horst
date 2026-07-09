@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::mpsc;
+use tokio::sync::broadcast;
 use tracing::warn;
 use zbus::object_server::SignalContext;
 
@@ -32,7 +32,7 @@ pub struct HorstiDbus {
     base_config: AppConfig,
     live_config: Arc<Mutex<HorstConfig>>,
     workspace: PathBuf,
-    msg_tx: mpsc::Sender<BackendMsg>,
+    msg_tx: broadcast::Sender<BackendMsg>,
     approvals: ApprovalMap,
     conversation: ConversationLog,
     memory: MemoryStore,
@@ -73,8 +73,7 @@ impl HorstiDbus {
             .send(BackendMsg::ExternalTask {
                 id: id.clone(),
                 text: text.clone(),
-            })
-            .await;
+            });
 
         let config = build_runtime_config(&self.base_config, &self.live_config.lock().unwrap());
 
@@ -124,7 +123,7 @@ pub async fn register(
     base_config: AppConfig,
     live_config: Arc<Mutex<HorstConfig>>,
     workspace: PathBuf,
-    msg_tx: mpsc::Sender<BackendMsg>,
+    msg_tx: broadcast::Sender<BackendMsg>,
     approvals: ApprovalMap,
     conversation: ConversationLog,
     memory: MemoryStore,

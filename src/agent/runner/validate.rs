@@ -11,6 +11,57 @@ use std::hash::{Hash, Hasher};
 
 use serde_json::Value;
 
+/// Kanonische Liste aller Werkzeug-Namen — dient als Referenz für den
+/// Exhaustivitätstest bei `check_exhaustivity()`.
+const TOOL_NAMES: &[&str] = &[
+    "run_shell",
+    "read_file",
+    "write_file",
+    "list_dir",
+    "notify",
+    "web_search",
+    "read_url",
+    "click_link",
+    "download_image",
+    "search_files",
+    "search_in_files",
+    "edit_file",
+    "view_image",
+    "list_background",
+    "stop_background",
+    "dbus_call",
+    "dbus_introspect",
+    "setze_plan",
+    "frage_nutzer",
+    "merke_dir",
+    "erinnere_dich",
+    "lies_anleitung",
+    "lies_fenster",
+    "klicke_element",
+    "schreibe_in_feld",
+];
+
+/// Stellt sicher, dass `required_string_fields()` alle Tools aus `tools::tool_definitions()`
+/// abdeckt — und umgekehrt. Panik bei Divergenz, damit Synchronisation nicht schleichend
+/// zerfällt.
+pub fn check_exhaustivity() {
+    let defs = crate::agent::tools::tool_definitions();
+    let defined: std::collections::HashSet<&str> = defs.iter().map(|t| t.function.name.as_str()).collect();
+    let validated: std::collections::HashSet<&str> = TOOL_NAMES.iter().copied().collect();
+
+    let missing_in_validate = defined.iter().filter(|n| !validated.contains(*n)).collect::<Vec<_>>();
+    let missing_in_tools = validated.iter().filter(|n| !defined.contains(*n)).collect::<Vec<_>>();
+
+    if !missing_in_validate.is_empty() || !missing_in_tools.is_empty() {
+        panic!(
+            "validate.rs TOOL_NAMES divergiert von tools::tool_definitions():\n\
+             fehlend in validate: {:?}\n\
+             fehlend in tools:   {:?}",
+            missing_in_validate, missing_in_tools
+        );
+    }
+}
+
 /// Ergebnis einer erfolgreichen Vorab-Prüfung.
 pub struct Validated {
     /// Kanonischer Fingerabdruck: Tool-Name + normalisierte Argumente. Lange Textwerte sind

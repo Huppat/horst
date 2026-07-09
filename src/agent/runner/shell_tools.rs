@@ -238,12 +238,22 @@ impl Runner {
                         stattdessen 'file <pfad>' um den Dateityp zu bestimmen."
                         .to_string();
                 }
-                // Exit-Code ≠ 0 klar als Fehler kennzeichnen — sonst sieht das Modell
-                // eine stderr-Meldung als normales Ergebnis und behauptet Erfolg
-                // (live beobachtet: dbus-send scheiterte, galt aber als "ausgeführt").
+                // Exit-Code ≠ 0 klar als Fehler kennzeichnen — stdout und stderr
+                // werden getrennt gezeigt, damit das Modell Fehlermeldungen sofort
+                // erkennt (live beobachtet: stderr wurde als "Erfolg" interpretiert).
                 if output.status != 0 {
+                    let mut error_detail = String::new();
+                    if !output.stdout.is_empty() {
+                        error_detail.push_str(&format!("Standard-Ausgabe:\n{}\n", cap_shell_output(output.stdout)));
+                    }
+                    if !output.stderr.is_empty() {
+                        error_detail.push_str(&format!("Fehler-Ausgabe:\n{}\n", cap_shell_output(output.stderr)));
+                    }
+                    if error_detail.is_empty() {
+                        error_detail = "Keine Ausgabe.".to_string();
+                    }
                     return cap_shell_output(format!(
-                        "FEHLER: Befehl fehlgeschlagen (Exit-Code {}):\n{result}",
+                        "FEHLER: Befehl fehlgeschlagen (Exit-Code {}):\n{error_detail}",
                         output.status
                     ));
                 }
@@ -330,8 +340,18 @@ impl Runner {
                 .to_string();
         }
         if code != 0 {
+            let mut error_detail = String::new();
+            if !stdout.is_empty() {
+                error_detail.push_str(&format!("Standard-Ausgabe:\n{}\n", cap_shell_output(stdout.to_string())));
+            }
+            if !stderr.trim().is_empty() {
+                error_detail.push_str(&format!("Fehler-Ausgabe:\n{}\n", cap_shell_output(stderr.to_string())));
+            }
+            if error_detail.is_empty() {
+                error_detail = "Keine Ausgabe.".to_string();
+            }
             return cap_shell_output(format!(
-                "FEHLER: Befehl fehlgeschlagen (Exit-Code {code}):\n{result}"
+                "FEHLER: Befehl fehlgeschlagen (Exit-Code {code}):\n{error_detail}"
             ));
         }
         cap_shell_output(result)

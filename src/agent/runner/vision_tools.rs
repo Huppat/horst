@@ -18,7 +18,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🖼️ Betrachte Bild: {source}"),
-        }).await;
+        });
 
         match crate::api::vision::describe_image(
             &self.config,

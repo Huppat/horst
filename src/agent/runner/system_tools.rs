@@ -66,7 +66,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("⚙️ Systemsteuerung: {interface}.{method}"),
-        }).await;
+        });
 
         match dbus::dbus_call(&bus, &service, &object_path, &interface, &method, &call_args) {
             Ok(text) => text,

@@ -38,7 +38,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🔍 Suche im Internet: {query}"),
-        }).await;
+        });
 
         let debug = if self.config.debug { 1 } else { 0 };
         match crate::web::search_web(&mut self.browser_session, &self.workspace, &query, None, debug).await {
@@ -78,7 +78,7 @@ impl Runner {
                 tool: String::new(),
                 label: None,
                 output: format!("📕 Lese PDF: {url}"),
-            }).await;
+            });
             return match crate::web::pdf_read::read_pdf_url(&self.workspace, &url, 2000, debug).await {
                 Ok(text) if !text.trim().is_empty() => text,
                 Ok(_) => format!("Das PDF {url} wurde geladen, enthielt aber keinen lesbaren Text."),
@@ -92,7 +92,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("📄 Lese Seite: {url}"),
-        }).await;
+        });
 
         match crate::web::read_url(&mut self.browser_session, &self.workspace, &url, 2000, debug).await {
             Ok(text) if !text.trim().is_empty() => text,
@@ -124,7 +124,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🖱️ Klicke: {target}"),
-        }).await;
+        });
 
         let debug = if self.config.debug { 1 } else { 0 };
         match crate::web::click_link(&mut self.browser_session, &target, 2000, debug).await {
@@ -149,7 +149,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🖼️ Lade Bild: {source}"),
-        }).await;
+        });
 
         let debug = if self.config.debug { 1 } else { 0 };
         match crate::web::download_image(&self.workspace, source, output_path, debug).await {

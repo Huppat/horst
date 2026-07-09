@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::broadcast;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
@@ -86,6 +86,8 @@ pub enum ElectronMsg {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BackendMsg {
     Token { id: String, text: String },
+    /// Tool-Calls vom LLM (vor der Genehmigung) — für Live-Monitoring.
+    LlmToolCall { id: String, tool: String, arguments: String },
     ToolRequest { id: String, command: String, reason: String },
     PasswordRequest { id: String },
     /// `options` leer = Freitext-Antwort; sonst zeigt die UI eine wählbare Liste
@@ -157,12 +159,17 @@ pub async fn serve(
     println!("HORST_WS_PORT={port}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
 
+    // Broadcast-Kanal: BackendMsg wird an ALLE verbundenen Clients gesendet.
+    // Kapazität 128 reicht für Token-Streaming + Statusmeldungen.
+    let (broadcast_tx, _broadcast_rx) = broadcast::channel::<BackendMsg>(128);
+
     while let Ok((stream, peer)) = listener.accept().await {
         info!("Neue Verbindung von {peer}");
         let base_config = base_config.clone();
         let workspace = workspace.clone();
         let live_config = live_config.clone();
-        tokio::spawn(handle_connection(stream, base_config, workspace, live_config));
+        let broadcast_tx = broadcast_tx.clone();
+        tokio::spawn(handle_connection(stream, base_config, workspace, live_config, broadcast_tx));
     }
 
     Ok(())
@@ -175,6 +182,7 @@ async fn handle_connection(
     base_config: AppConfig,
     workspace: PathBuf,
     live_config: Arc<Mutex<HorstConfig>>,
+    broadcast_tx: broadcast::Sender<BackendMsg>,
 ) {
     let ws = match accept_async(stream).await {
         Ok(ws) => ws,
@@ -187,8 +195,11 @@ async fn handle_connection(
     // Hintergrund-Befehle auf.
     let _bg_guard = crate::shell::background::BackgroundCleanupGuard::new();
 
-    // Kanal: Runner → WebSocket-Sink
-    let (msg_tx, mut msg_rx) = mpsc::channel::<BackendMsg>(64);
+    // Broadcast-Empfänger: dieser Client erhält alle BackendMsg-Nachrichten.
+    let mut broadcast_rx = broadcast_tx.subscribe();
+
+    // Kanal: Runner → Broadcast-Sender (nicht mehr lokaler Kanal).
+    let msg_tx = broadcast_tx.clone();
 
     // Approval-Map: task_id → oneshot-Sender
     let approvals: ApprovalMap = Arc::new(Mutex::new(HashMap::new()));
@@ -240,7 +251,7 @@ async fn handle_connection(
         tokio::spawn(async move {
             let problem = tokio::task::spawn_blocking(crate::nvidia::check).await.ok().flatten();
             if let Some(p) = problem {
-                let _ = tx.send(BackendMsg::GpuWarning { message: p.message }).await;
+                let _ = tx.send(BackendMsg::GpuWarning { message: p.message });
             }
         });
     }
@@ -265,7 +276,7 @@ async fn handle_connection(
                     .unwrap_or(false),
                 Err(_) => false,
             };
-            let _ = tx.send(BackendMsg::Welcome { server_found }).await;
+            let _ = tx.send(BackendMsg::Welcome { server_found });
         });
     }
 
@@ -314,12 +325,13 @@ async fn handle_connection(
         );
     }
 
-    // Sink-Forwarding-Task: empfängt BackendMsg, sendet sie per WebSocket UND
-    // spiegelt Done/Error als D-Bus-Signal (falls der Dienst registriert ist) —
-    // unabhängig davon, ob die Aufgabe über D-Bus oder die UI gestartet wurde.
+    // Sink-Forwarding-Task: empfängt BackendMsg aus dem Broadcast-Kanal,
+    // sendet sie per WebSocket UND spiegelt Done/Error als D-Bus-Signal
+    // (falls der Dienst registriert ist) — unabhängig davon, ob die Aufgabe
+    // über D-Bus oder die UI gestartet wurde.
     let sink_task = {
         tokio::spawn(async move {
-            while let Some(msg) = msg_rx.recv().await {
+            while let Ok(msg) = broadcast_rx.recv().await {
                 if let Some((_conn, iface_ref)) = &dbus_registration {
                     let ctxt = iface_ref.signal_context();
                     match &msg {
@@ -363,22 +375,21 @@ async fn handle_connection(
                 let _ = msg_tx.send(BackendMsg::Error {
                     id: "?".to_string(),
                     message: format!("Ungültige Nachricht: {e}"),
-                }).await;
+                });
                 continue;
             }
         };
 
         match msg {
             ElectronMsg::Ping => {
-                let _ = msg_tx.send(BackendMsg::Pong).await;
+                let _ = msg_tx.send(BackendMsg::Pong);
             }
 
             ElectronMsg::RunDriverSetup => {
                 // Sichtbares Terminal mit dem autarken Setup-Skript — kein KI-Aufruf.
                 if let Err(e) = crate::nvidia::run_setup_in_terminal() {
                     let _ = msg_tx
-                        .send(BackendMsg::Error { id: "driver-setup".to_string(), message: e })
-                        .await;
+                        .send(BackendMsg::Error { id: "driver-setup".to_string(), message: e });
                 }
             }
 
@@ -394,7 +405,7 @@ async fn handle_connection(
                     top_p: cfg.top_p,
                     top_k: cfg.top_k,
                     compact_percent: cfg.compact_percent,
-                }).await;
+                });
             }
 
             ElectronMsg::SaveConfig {
@@ -430,7 +441,7 @@ async fn handle_connection(
                     conversation.lock().unwrap().set_compact_threshold(threshold);
                     info!("Verdichtungsschwelle aktualisiert: ~{threshold} Tokens ({effective_percent} % von {n_ctx})");
                 }
-                let _ = msg_tx.send(BackendMsg::ConfigSaved).await;
+                let _ = msg_tx.send(BackendMsg::ConfigSaved);
             }
 
             ElectronMsg::GetSkills => {
@@ -440,7 +451,7 @@ async fn handle_connection(
                         crate::skills::read_skill(&name).map(|content| SkillEntry { name, content })
                     })
                     .collect();
-                let _ = msg_tx.send(BackendMsg::Skills { skills }).await;
+                let _ = msg_tx.send(BackendMsg::Skills { skills });
             }
 
             ElectronMsg::FetchModels { api_key } => {
@@ -448,13 +459,13 @@ async fn handle_connection(
                 tokio::spawn(async move {
                     match crate::openrouter::fetch_models(&api_key).await {
                         Ok(models) => {
-                            let _ = tx.send(BackendMsg::Models { models }).await;
+                            let _ = tx.send(BackendMsg::Models { models });
                         }
                         Err(e) => {
                             let _ = tx.send(BackendMsg::Error {
                                 id: "models".to_string(),
                                 message: format!("Modelle konnten nicht geladen werden: {e}"),
-                            }).await;
+                            });
                         }
                     }
                 });
@@ -510,7 +521,7 @@ async fn handle_connection(
                     let _ = msg_tx.send(BackendMsg::Done {
                         id,
                         text: "Abgebrochen.".to_string(),
-                    }).await;
+                    });
                 }
                 info!("Task abgebrochen");
             }
@@ -522,7 +533,7 @@ async fn handle_connection(
                     let _ = c.save();
                 }
                 info!("Gesprächsverlauf gelöscht");
-                let _ = msg_tx.send(BackendMsg::HistoryCleared).await;
+                let _ = msg_tx.send(BackendMsg::HistoryCleared);
             }
         }
     }
@@ -544,7 +555,7 @@ pub(crate) async fn start_chat_task(
     text: String,
     config: AppConfig,
     workspace: &Path,
-    msg_tx: mpsc::Sender<BackendMsg>,
+    msg_tx: broadcast::Sender<BackendMsg>,
     approvals: ApprovalMap,
     conversation: ConversationLog,
     memory: MemoryStore,
@@ -589,7 +600,7 @@ pub(crate) async fn start_chat_task(
             let _ = msg_tx.send(BackendMsg::Error {
                 id,
                 message: format!("Runner konnte nicht gestartet werden: {e}"),
-            }).await;
+            });
             return;
         }
     };
