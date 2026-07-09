@@ -269,6 +269,13 @@ pub struct ModelInfo {
     pub price_label: String,
 }
 
+/// Bekannte Free-Modelle, die trotz Tool-Support unzuverlässig sind (häufige 429,
+/// leere Antworten, Disconnects). Sie werden aus der Liste gefiltert.
+const BLACKLISTED_FREE_MODELS: &[&str] = &[
+    "google/gemma-4-31b-it:free",
+    "google/gemini-4-26b-a4b-it:free",
+];
+
 /// Lädt die Liste der verfügbaren Modelle von OpenRouter.
 pub async fn fetch_models(api_key: &str) -> Result<Vec<ModelInfo>> {
     if api_key.trim().is_empty() {
@@ -289,6 +296,9 @@ pub async fn fetch_models(api_key: &str) -> Result<Vec<ModelInfo>> {
         .await?;
 
     let mut raw = resp.data;
+
+    // Bekannte unzuverlässige Free-Modelle herausfiltern.
+    raw.retain(|m| !BLACKLISTED_FREE_MODELS.contains(&m.id.as_str()));
 
     // Sortierung: erst nach Gruppe (gratis+Tools → günstig+Tools → Rest), dann innerhalb.
     raw.sort_by(|a, b| group_of(a).cmp(&group_of(b)).then_with(|| within_group_cmp(a, b)));
