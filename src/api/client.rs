@@ -13,6 +13,18 @@ use crate::api::types::{
 };
 use crate::net::NetworkPolicy;
 
+/// Modelle, die komplett gesperrt sind — nie verwenden, auch nicht über Free-Accounts.
+/// Sie sind unzuverlässig (429, leere Antworten, Disconnects) und verschleudern API-Guthaben.
+const BLACKLISTED_MODELS: &[&str] = &[
+    "google/gemma-4-31b-it:free",
+    "google/gemini-4-26b-a4b-it:free",
+];
+
+/// Prüft, ob ein Modellname auf der Blacklist steht.
+fn is_blacklisted(model: &str) -> bool {
+    BLACKLISTED_MODELS.iter().any(|b| model == *b)
+}
+
 pub struct LlmClient {
     client: Client,
     api_url: String,
@@ -38,6 +50,17 @@ impl LlmClient {
         network_policy: NetworkPolicy,
         workspace: &Path,
     ) -> Result<Self> {
+        // Blacklist-Prüfung: verbotene Modelle sofort ablehnen.
+        if let Some(ref m) = model {
+            if is_blacklisted(m) {
+                return Err(anyhow!(
+                    "FEHLER: Modell '{}' ist gesperrt (unzuverlässig, ständige 429/leere Antworten). \
+                     Wähle ein anderes Modell.",
+                    m
+                ));
+            }
+        }
+
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
             .build()?;
