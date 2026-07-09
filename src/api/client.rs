@@ -18,6 +18,7 @@ use crate::net::NetworkPolicy;
 const BLACKLISTED_MODELS: &[&str] = &[
     "google/gemma-4-31b-it:free",
     "google/gemini-4-26b-a4b-it:free",
+    "qwen/qwen3-next-80b-a3b-instruct:free",
 ];
 
 /// Prüft, ob ein Modellname auf der Blacklist steht.
