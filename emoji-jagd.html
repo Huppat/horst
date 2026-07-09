@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎯 Emoji-Jagd!</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  user-select: none;
+}
+
+h1 {
+  color: #fff;
+  font-size: 2.2rem;
+  margin-top: 18px;
+  text-shadow: 0 0 20px rgba(255,200,0,0.5);
+}
+
+#scoreboard {
+  display: flex;
+  gap: 30px;
+  margin: 12px 0;
+  font-size: 1.2rem;
+  color: #e0e0e0;
+}
+
+#scoreboard span { font-weight: bold; color: #ffd700; }
+
+#game-area {
+  position: relative;
+  width: 700px;
+  height: 420px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 20px;
+  border: 2px solid rgba(255,255,255,0.1);
+  margin-top: 10px;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.emoji-target {
+  position: absolute;
+  font-size: 3rem;
+  cursor: pointer;
+  transition: transform 0.1s;
+  animation: popIn 0.3s ease-out;
+  filter: drop-shadow(0 0 8px rgba(255,255,0,0.6));
+  z-index: 10;
+}
+
+.emoji-target:hover {
+  transform: scale(1.3);
+}
+
+.emoji-target.caught {
+  animation: catchAnim 0.3s ease-out forwards;
+  pointer-events: none;
+}
+
+@keyframes popIn {
+  0% { transform: scale(0) rotate(-30deg); opacity: 0; }
+  70% { transform: scale(1.2) rotate(5deg); }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+
+@keyframes catchAnim {
+  0% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.8) rotate(20deg); opacity: 0.7; }
+  100% { transform: scale(0) rotate(90deg); opacity: 0; }
+}
+
+.score-popup {
+  position: absolute;
+  font-size: 1.5rem;
+  font-weight: bold;
+  color: #ffd700;
+  text-shadow: 0 0 10px rgba(255,200,0,0.8);
+  pointer-events: none;
+  animation: floatUp 0.8s ease-out forwards;
+  z-index: 20;
+}
+
+@keyframes floatUp {
+  0% { transform: translateY(0) scale(1); opacity: 1; }
+  100% { transform: translateY(-60px) scale(1.5); opacity: 0; }
+}
+
+#start-screen, #game-over-screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0,0,0,0.85);
+  border-radius: 20px;
+  z-index: 50;
+}
+
+#start-screen h2, #game-over-screen h2 {
+  color: #ffd700;
+  font-size: 2rem;
+  margin-bottom: 10px;
+}
+
+#start-screen p, #game-over-screen p {
+  color: #ccc;
+  font-size: 1.1rem;
+  margin-bottom: 20px;
+  text-align: center;
+  max-width: 380px;
+  line-height: 1.5;
+}
+
+#final-score {
+  color: #ffd700;
+  font-size: 3rem;
+  font-weight: bold;
+  text-shadow: 0 0 30px rgba(255,200,0,0.6);
+  margin: 10px 0;
+}
+
+.btn {
+  padding: 14px 40px;
+  font-size: 1.2rem;
+  border: none;
+  border-radius: 50px;
+  cursor: pointer;
+  font-weight: bold;
+  transition: transform 0.15s, box-shadow 0.15s;
+  background: linear-gradient(135deg, #f7971e, #ffd200);
+  color: #1a1a2e;
+  box-shadow: 0 4px 20px rgba(255,200,0,0.4);
+}
+
+.btn:hover {
+  transform: scale(1.08);
+  box-shadow: 0 6px 30px rgba(255,200,0,0.6);
+}
+
+.combo-text {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 3rem;
+  font-weight: bold;
+  color: #ff4444;
+  text-shadow: 0 0 40px rgba(255,0,0,0.7);
+  pointer-events: none;
+  animation: comboAnim 0.6s ease-out forwards;
+  z-index: 30;
+}
+
+@keyframes comboAnim {
+  0% { transform: translate(-50%, -50%) scale(0.5); opacity: 1; }
+  50% { transform: translate(-50%, -50%) scale(1.3); opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1.5); opacity: 0; }
+}
+
+.emoji-target.bomb {
+  filter: drop-shadow(0 0 10px rgba(255,0,0,0.8));
+}
+
+#timer-bar-container {
+  width: 700px;
+  height: 10px;
+  background: rgba(255,255,255,0.1);
+  border-radius: 5px;
+  margin-top: 12px;
+  overflow: hidden;
+}
+
+#timer-bar {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #00b09b, #96c93d);
+  border-radius: 5px;
+  transition: width 0.1s linear;
+}
+
+#timer-bar.warning {
+  background: linear-gradient(90deg, #f12711, #f5af19);
+}
+
+#timer-bar.danger {
+  background: linear-gradient(90deg, #ff0000, #cc0000);
+}
+
+#combo-display {
+  color: #ff6600;
+  font-size: 1rem;
+  margin-top: 4px;
+  min-height: 1.3rem;
+}
+
+</style>
+</head>
+<body>
+
+<h1>🎯 Emoji-Jagd!</h1>
+
+<div id="scoreboard">
+  <div>Punkte: <span id="score">0</span></div>
+  <div>Zeit: <span id="timer">30</span>s</div>
+</div>
+
+<div id="combo-display"></div>
+
+<div id="game-area">
+  <div id="start-screen">
+    <h2>🎯 Emoji-Jagd!</h2>
+    <p>Klicke so viele Emojis wie möglich, bevor die Zeit abläuft!<br>
+    🍎🐱🦄 = Punkte &nbsp;|&nbsp; 💣 Bombe = Minuspunkte!<br>
+    Schnelle Klicks = Combo-Bonus! 💥</p>
+    <button class="btn" onclick="startGame()">🚀 Start!</button>
+  </div>
+</div>
+
+<div id="timer-bar-container">
+  <div id="timer-bar"></div>
+</div>
+
+<script>
+const EMOJIS = ['🍎','🍊','🍋','🍇','🍓','🍒','🍑','🥝','🍌','🍉','🐱','🐶','🦄','🐸','🦊','🐼','🐨','🐯','🦁','🐮','🌟','⭐','💎','🎈','🎁','🌈','🔥','💫','🌸','🍕'];
+const BOMB_EMOJI = '💣';
+const GAME_DURATION = 30;
+const SPAWN_INTERVAL = 600;
+const TARGET_LIFETIME = 2000;
+
+let score = 0;
+let timeLeft = GAME_DURATION;
+let gameRunning = false;
+let spawnTimer = null;
+let countdownTimer = null;
+let combo = 0;
+let lastClickTime = 0;
+let targets = [];
+
+const gameArea = document.getElementById('game-area');
+const scoreEl = document.getElementById('score');
+const timerEl = document.getElementById('timer');
+const timerBar = document.getElementById('timer-bar');
+const comboDisplay = document.getElementById('combo-display');
+
+function startGame() {
+  document.getElementById('start-screen').style.display = 'none';
+  score = 0;
+  timeLeft = GAME_DURATION;
+  combo = 0;
+  lastClickTime = 0;
+  targets = [];
+  scoreEl.textContent = score;
+  timerEl.textContent = timeLeft;
+  comboDisplay.textContent = '';
+  timerBar.style.width = '100%';
+  timerBar.className = '';
+  gameRunning = true;
+
+  spawnTimer = setInterval(spawnTarget, SPAWN_INTERVAL);
+  countdownTimer = setInterval(updateTimer, 100);
+
+  // Spawn first target immediately
+  spawnTarget();
+}
+
+function updateTimer() {
+  if (!gameRunning) return;
+  timeLeft -= 0.1;
+  if (timeLeft <= 0) {
+    timeLeft = 0;
+    endGame();
+  }
+  timerEl.textContent = Math.ceil(timeLeft);
+  const pct = (timeLeft / GAME_DURATION) * 100;
+  timerBar.style.width = pct + '%';
+  if (pct < 20) {
+    timerBar.className = 'danger';
+  } else if (pct < 50) {
+    timerBar.className = 'warning';
+  } else {
+    timerBar.className = '';
+  }
+}
+
+function endGame() {
+  gameRunning = false;
+  clearInterval(spawnTimer);
+  clearInterval(countdownTimer);
+
+  // Remove all targets
+  targets.forEach(t => {
+    if (t.element.parentNode) t.element.parentNode.removeChild(t.element);
+  });
+  targets = [];
+
+  // Show game over screen
+  const screen = document.createElement('div');
+  screen.id = 'game-over-screen';
+  screen.innerHTML = `
+    <h2>⏰ Zeit abgelaufen!</h2>
+    <p>Dein Ergebnis:</p>
+    <div id="final-score">${score}</div>
+    <p>${score >= 500 ? '🏆 Unglaublich! Du bist ein Pro!' : score >= 200 ? '👏 Super gemacht!' : score >= 50 ? '👍 Nicht schlecht!' : '💪 Übe weiter, du schaffst das!'}</p>
+    <button class="btn" onclick="restartGame(this.parentElement)">🔄 Nochmal!</button>
+  `;
+  gameArea.appendChild(screen);
+}
+
+function restartGame(screen) {
+  screen.remove();
+  startGame();
+}
+
+function spawnTarget() {
+  if (!gameRunning) return;
+
+  const isBomb = Math.random() < 0.15; // 15% chance of bomb
+  const target = document.createElement('div');
+  target.className = 'emoji-target' + (isBomb ? ' bomb' : '');
+  target.textContent = isBomb ? BOMB_EMOJI : EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
+
+  const areaRect = gameArea.getBoundingClientRect();
+  const maxX = areaRect.width - 50;
+  const maxY = areaRect.height - 50;
+  const x = Math.random() * maxX;
+  const y = Math.random() * maxY;
+
+  target.style.left = x + 'px';
+  target.style.top = y + 'px';
+
+  // Points based on emoji type
+  let points = isBomb ? -50 : (Math.random() < 0.3 ? 30 : 10);
+
+  target.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!gameRunning || target.classList.contains('caught')) return;
+    target.classList.add('caught');
+
+    const now = Date.now();
+    if (now - lastClickTime < 500) {
+      combo++;
+    } else {
+      combo = 1;
+    }
+    lastClickTime = now;
+
+    let pointsGained = points;
+    if (combo >= 3 && !isBomb) {
+      pointsGained += combo * 5;
+      showCombo(combo);
+    }
+
+    score += pointsGained;
+    scoreEl.textContent = score;
+
+    // Show score popup
+    const popup = document.createElement('div');
+    popup.className = 'score-popup';
+    popup.textContent = (pointsGained > 0 ? '+' : '') + pointsGained;
+    popup.style.left = target.style.left;
+    popup.style.top = target.style.top;
+    if (isBomb) popup.style.color = '#ff4444';
+    gameArea.appendChild(popup);
+
+    setTimeout(() => {
+      if (target.parentNode) target.parentNode.removeChild(target);
+      if (popup.parentNode) popup.parentNode.removeChild(popup);
+    }, 800);
+
+    // Remove from targets
+    const idx = targets.findIndex(t => t.element === target);
+    if (idx !== -1) targets.splice(idx, 1);
+  });
+
+  gameArea.appendChild(target);
+  targets.push({ element: target, created: Date.now() });
+
+  // Auto-remove after lifetime
+  setTimeout(() => {
+    if (target.parentNode && !target.classList.contains('caught')) {
+      target.parentNode.removeChild(target);
+      // Reset combo on miss
+      combo = 0;
+      comboDisplay.textContent = '';
+    }
+    const idx = targets.findIndex(t => t.element === target);
+    if (idx !== -1) targets.splice(idx, 1);
+  }, TARGET_LIFETIME);
+}
+
+function showCombo(c) {
+  const existing = document.querySelector('.combo-text');
+  if (existing) existing.remove();
+
+  const el = document.createElement('div');
+  el.className = 'combo-text';
+  el.textContent = `🔥 ${c}x COMBO!`;
+  gameArea.appendChild(el);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, 600);
+
+  comboDisplay.textContent = `🔥 Combo: ${c}x`;
+}
+</script>
+
+</body>
+</html>

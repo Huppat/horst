@@ -1,0 +1,10 @@
+{
+  "claude-plugins-official": {
+    "source": {
+      "source": "github",
+      "repo": "anthropics/claude-plugins-official"
+    },
+    "installLocation": "/home/hubi/.claude/plugins/marketplaces/claude-plugins-official",
+    "lastUpdated": "2026-07-05T15:56:40.121Z"
+  }
+}

@@ -275,6 +275,8 @@ const BLACKLISTED_FREE_MODELS: &[&str] = &[
     "google/gemma-4-31b-it:free",
     "google/gemini-4-26b-a4b-it:free",
     "qwen/qwen3-next-80b-a3b-instruct:free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "qwen/qwen3-coder:free",
 ];
 
 /// Lädt die Liste der verfügbaren Modelle von OpenRouter.

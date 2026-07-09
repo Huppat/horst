@@ -1,0 +1,9 @@
+timestamp_unix_ms=1783604537636
+api_url=http://127.0.0.1:8082/api/v1/chat/completions
+phase=read_stream_chunk
+elapsed_ms=12473
+http_status=Some(200)
+details=error decoding response body
+
+response_body:
+(not available)

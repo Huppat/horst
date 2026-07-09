@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Space Shooter</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #0a0a2e;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+  overflow: hidden;
+  font-family: 'Segoe UI', Arial, sans-serif;
+}
+canvas {
+  border: 2px solid #4444ff;
+  border-radius: 8px;
+  box-shadow: 0 0 30px rgba(68, 68, 255, 0.4);
+}
+#ui {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: white;
+  font-size: 20px;
+  text-align: center;
+  text-shadow: 0 0 10px rgba(100, 200, 255, 0.8);
+  pointer-events: none;
+}
+#gameOver {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: white;
+  text-align: center;
+  display: none;
+  background: rgba(0, 0, 30, 0.9);
+  padding: 40px;
+  border-radius: 15px;
+  border: 2px solid #ff4444;
+  box-shadow: 0 0 40px rgba(255, 68, 68, 0.5);
+}
+#gameOver h1 { font-size: 48px; color: #ff4444; margin-bottom: 15px; }
+#gameOver p { font-size: 22px; margin: 10px 0; }
+#gameOver button {
+  margin-top: 20px;
+  padding: 12px 30px;
+  font-size: 20px;
+  background: linear-gradient(135deg, #ff4444, #ff6666);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  pointer-events: all;
+}
+#gameOver button:hover { background: linear-gradient(135deg, #ff6666, #ff8888); }
+#startScreen {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: white;
+  text-align: center;
+  background: rgba(0, 0, 30, 0.9);
+  padding: 40px;
+  border-radius: 15px;
+  border: 2px solid #4444ff;
+  box-shadow: 0 0 40px rgba(68, 68, 255, 0.5);
+}
+#startScreen h1 { font-size: 48px; color: #44aaff; margin-bottom: 15px; }
+#startScreen p { font-size: 18px; margin: 8px 0; color: #aaaacc; }
+#startScreen button {
+  margin-top: 20px;
+  padding: 12px 30px;
+  font-size: 20px;
+  background: linear-gradient(135deg, #4444ff, #6666ff);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+#startScreen button:hover { background: linear-gradient(135deg, #6666ff, #8888ff); }
+</style>
+</head>
+<body>
+<div id="ui">
+  <span id="score">Punkte: 0</span> |
+  <span id="highscore">Rekord: 0</span>
+</div>
+<canvas id="game" width="800" height="600"></canvas>
+<div id="startScreen">
+  <h1>🚀 Space Shooter</h1>
+  <p>Zerstöre die Asteroiden!</p>
+  <p>Pfeiltasten = Bewegen | Leertaste = Schießen</p>
+  <button onclick="startGame()">Spiel starten</button>
+</div>
+<div id="gameOver">
+  <h1>💥 Game Over</h1>
+  <p id="finalScore"></p>
+  <p id="finalHighscore"></p>
+  <button onclick="startGame()">Nochmal spielen</button>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const highscoreEl = document.getElementById('highscore');
+const gameOverEl = document.getElementById('gameOver');
+const startScreenEl = document.getElementById('startScreen');
+const finalScoreEl = document.getElementById('finalScore');
+const finalHighscoreEl = document.getElementById('finalHighscore');
+
+let ship, bullets, asteroids, particles, stars;
+let score, highscore, gameRunning, keys, shootCooldown;
+let animFrame;
+
+highscore = parseInt(localStorage.getItem('spaceShooterHighscore') || '0');
+highscoreEl.textContent = 'Rekord: ' + highscore;
+
+// Sterne im Hintergrund
+function createStars() {
+  stars = [];
+  for (let i = 0; i < 150; i++) {
+    stars.push({
+      x: Math.random() * canvas.width,
+      y: Math.random() * canvas.height,
+      size: Math.random() * 2 + 0.5,
+      speed: Math.random() * 1.5 + 0.3,
+      brightness: Math.random()
+    });
+  }
+}
+
+function drawStars() {
+  stars.forEach(s => {
+    s.y += s.speed;
+    if (s.y > canvas.height) { s.y = 0; s.x = Math.random() * canvas.width; }
+    s.brightness += (Math.random() - 0.5) * 0.05;
+    s.brightness = Math.max(0.3, Math.min(1, s.brightness));
+    ctx.fillStyle = `rgba(255, 255, 255, ${s.brightness})`;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+// Raumschiff
+function createShip() {
+  return {
+    x: canvas.width / 2,
+    y: canvas.height - 80,
+    width: 40,
+    height: 50,
+    speed: 5
+  };
+}
+
+function drawShip(s) {
+  // Flammeneffekt
+  const flameH = 10 + Math.random() * 10;
+  const gradient = ctx.createLinearGradient(s.x, s.y + s.height / 2, s.x, s.y + s.height / 2 + flameH);
+  gradient.addColorStop(0, '#ffaa00');
+  gradient.addColorStop(0.5, '#ff6600');
+  gradient.addColorStop(1, 'rgba(255, 0, 0, 0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.moveTo(s.x - 8, s.y + s.height / 2);
+  ctx.lineTo(s.x + 8, s.y + s.height / 2);
+  ctx.lineTo(s.x + 3, s.y + s.height / 2 + flameH);
+  ctx.lineTo(s.x - 3, s.y + s.height / 2 + flameH);
+  ctx.fill();
+
+  // Schiffkörper
+  ctx.fillStyle = '#66aaff';
+  ctx.beginPath();
+  ctx.moveTo(s.x, s.y - s.height / 2);
+  ctx.lineTo(s.x - s.width / 2, s.y + s.height / 2);
+  ctx.lineTo(s.x - s.width / 4, s.y + s.height / 3);
+  ctx.lineTo(s.x + s.width / 4, s.y + s.height / 3);
+  ctx.lineTo(s.x + s.width / 2, s.y + s.height / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#aaddff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Cockpit
+  ctx.fillStyle = '#aaffff';
+  ctx.beginPath();
+  ctx.arc(s.x, s.y - 5, 6, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// Schüsse
+function createBullet() {
+  return { x: ship.x, y: ship.y - ship.height / 2, speed: 8, radius: 3 };
+}
+
+function drawBullet(b) {
+  const gradient = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.radius + 4);
+  gradient.addColorStop(0, '#ffffff');
+  gradient.addColorStop(0.3, '#44ffff');
+  gradient.addColorStop(1, 'rgba(0, 255, 255, 0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.radius + 4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// Asteroiden
+function createAsteroid() {
+  const size = Math.random() * 25 + 15;
+  const types = [
+    { color: '#8B4513', dark: '#654321' },
+    { color: '#808080', dark: '#606060' },
+    { color: '#cc4444', dark: '#992222' }
+  ];
+  const type = types[Math.floor(Math.random() * types.length)];
+  return {
+    x: Math.random() * (canvas.width - size * 2) + size,
+    y: -size,
+    size: size,
+    speed: Math.random() * 2 + 1,
+    rotation: Math.random() * Math.PI * 2,
+    rotSpeed: (Math.random() - 0.5) * 0.05,
+    color: type.color,
+    dark: type.dark,
+    vertices: generateAsteroidVertices(size)
+  };
+}
+
+function generateAsteroidVertices(size) {
+  const verts = [];
+  const numVerts = 8 + Math.floor(Math.random() * 5);
+  for (let i = 0; i < numVerts; i++) {
+    const angle = (i / numVerts) * Math.PI * 2;
+    const r = size * (0.7 + Math.random() * 0.3);
+    verts.push({ x: Math.cos(angle) * r, y: Math.sin(angle) * r });
+  }
+  return verts;
+}
+
+function drawAsteroid(a) {
+  ctx.save();
+  ctx.translate(a.x, a.y);
+  ctx.rotate(a.rotation);
+  ctx.fillStyle = a.color;
+  ctx.strokeStyle = a.dark;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(a.vertices[0].x, a.vertices[0].y);
+  for (let i = 1; i < a.vertices.length; i++) {
+    ctx.lineTo(a.vertices[i].x, a.vertices[i].y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Partikel
+function createParticles(x, y, color) {
+  const parts = [];
+  for (let i = 0; i < 12; i++) {
+    parts.push({
+      x: x, y: y,
+      vx: (Math.random() - 0.5) * 6,
+      vy: (Math.random() - 0.5) * 6,
+      life: 1,
+      color: color,
+      size: Math.random() * 4 + 2
+    });
+  }
+  return parts;
+}
+
+function drawParticles(p) {
+  p.life -= 0.02;
+  p.x += p.vx;
+  p.y += p.vy;
+  if (p.life <= 0) return false;
+  ctx.globalAlpha = p.life;
+  ctx.fillStyle = p.color;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  return true;
+}
+
+// Kollision
+function checkCollision(a, b, type) {
+  if (type === 'circle') {
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    return dist < a.size + b.radius;
+  }
+  return false;
+}
+
+// Spiel starten
+function startGame() {
+  startScreenEl.style.display = 'none';
+  gameOverEl.style.display = 'none';
+  ship = createShip();
+  bullets = [];
+  asteroids = [];
+  particles = [];
+  score = 0;
+  keys = {};
+  shootCooldown = 0;
+  gameRunning = true;
+  scoreEl.textContent = 'Punkte: 0';
+  createStars();
+  if (animFrame) cancelAnimationFrame(animFrame);
+  gameLoop();
+}
+
+// Game Over
+function endGame() {
+  gameRunning = false;
+  if (score > highscore) {
+    highscore = score;
+    localStorage.setItem('spaceShooterHighscore', highscore);
+    highscoreEl.textContent = 'Rekord: ' + highscore;
+  }
+  finalScoreEl.textContent = 'Punkte: ' + score;
+  finalHighscoreEl.textContent = 'Rekord: ' + highscore;
+  gameOverEl.style.display = 'block';
+}
+
+// Haupt-Loop
+function gameLoop() {
+  if (!gameRunning) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Hintergrund
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  bgGrad.addColorStop(0, '#0a0a2e');
+  bgGrad.addColorStop(1, '#1a0a3e');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  drawStars();
+
+  // Schiff bewegen
+  if (keys['ArrowLeft'] || keys['a']) ship.x -= ship.speed;
+  if (keys['ArrowRight'] || keys['d']) ship.x += ship.speed;
+  if (keys['ArrowUp'] || keys['w']) ship.y -= ship.speed;
+  if (keys['ArrowDown'] || keys['s']) ship.y += ship.speed;
+  ship.x = Math.max(ship.width / 2, Math.min(canvas.width - ship.width / 2, ship.x));
+  ship.y = Math.max(ship.height / 2, Math.min(canvas.height - ship.height / 2, ship.y));
+
+  // Schießen
+  if (shootCooldown > 0) shootCooldown--;
+  if ((keys[' '] || keys['Space']) && shootCooldown <= 0) {
+    bullets.push(createBullet());
+    shootCooldown = 12;
+  }
+
+  // Schüsse bewegen
+  bullets = bullets.filter(b => {
+    b.y -= b.speed;
+    drawBullet(b);
+    return b.y > -10;
+  });
+
+  // Asteroiden spawnen
+  if (Math.random() < 0.03 + score * 0.0005) {
+    asteroids.push(createAsteroid());
+  }
+
+  // Asteroiden bewegen und zeichnen
+  asteroids = asteroids.filter(a => {
+    a.y += a.speed;
+    a.rotation += a.rotSpeed;
+    drawAsteroid(a);
+
+    // Kollision mit Schiff
+    if (checkCollision(a, ship, 'circle')) {
+      particles.push(...createParticles(ship.x, ship.y, '#ff4444'));
+      endGame();
+    }
+
+    // Kollision mit Schüssen
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      if (checkCollision(a, bullets[i], 'circle')) {
+        bullets.splice(i, 1);
+        score += 10;
+        scoreEl.textContent = 'Punkte: ' + score;
+        particles.push(...createParticles(a.x, a.y, a.color));
+        return false;
+      }
+    }
+
+    return a.y < canvas.height + a.size;
+  });
+
+  // Partikel
+  particles = particles.filter(p => drawParticles(p));
+
+  // Schiff zeichnen
+  drawShip(ship);
+
+  animFrame = requestAnimationFrame(gameLoop);
+}
+
+// Tasten
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === ' ') e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// Initial Sterne
+createStars();
+</script>
+</body>
+</html>

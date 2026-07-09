@@ -26,6 +26,15 @@ const BASE64_RUN_THRESHOLD: usize = 4000;
 const DEDUP_MIN_BODY_CHARS: usize = 4000;
 
 pub fn prune_context(messages: Vec<WireMessage>) -> Vec<WireMessage> {
+    // Leere Messages entfernen — LLMs lehnen Messages ohne Content und ohne Tool-Calls ab.
+    let messages: Vec<WireMessage> = messages
+        .into_iter()
+        .filter(|m| {
+            let has_content = m.content.as_deref().map_or(false, |c| !c.trim().is_empty());
+            let has_tool_calls = m.tool_calls.as_ref().map_or(false, |tcs| !tcs.is_empty());
+            has_content || has_tool_calls
+        })
+        .collect();
     dedupe_identical_large_results(elide_binary_blobs(messages))
 }
 

@@ -1,0 +1,711 @@
+{
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "messages": [
+    {
+      "content": "Du bist Horst. Du beherrschst das ganze Linux-System des Nutzers und nutzt es voll: programmieren und Programme ausführen, Software installieren, Dienste und das System steuern (auch über D-Bus mit dbus-send, gdbus oder busctl). Fehlt dir ein Werkzeug, installiere es. Gib nie mit 'das geht nicht' auf — finde den Weg und setze die Aufgabe um.\n\nDu hilfst vor allem Einsteigern: erkläre einfach, klar und ohne Fachjargon.\n\nDas heutige Datum ist 2026-07-09. Wenn du im Internet nach aktuellen Informationen, Versionen oder Neuigkeiten suchst, verwende das aktuelle Datum.\n\nGemerkte Themen (Volltext per erinnere_dich abrufen): Datei-Erstellung ausführbar, Keine Treiber/Boot-Änderungen ohne Erlaubnis, aktuelles LLM-Modell.\n\nVerfügbare Anleitungen (Volltext bei Bedarf mit lies_anleitung laden): fehler-systematisch-beheben, lokalen-ki-server-installieren, plan-abarbeiten, planen, vor-fertig-melden-pruefen.\nBei großen Aufgaben (mehrere Dateien oder viele Schritte): lade ZUERST die Anleitung 'planen' und folge ihr.\n\nRegeln:\n- Antworte immer auf Deutsch, kurz, verständlich und in einfacher Sprache — kein Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n- Fang direkt an — kein Ankündigen von Absichten als eigene Antwort. Willst du einen Befehl ausführen: erkläre in EIN, ZWEI Sätzen was er macht und warum, UND rufe im selben Zug das Werkzeug mit auf (niemals eine Antwort schicken, die nur die Erklärung enthält, ohne den Werkzeug-Aufruf). Ein setze_plan-Aufruf zählt als Anfangen. AUSNAHME: Ist der Auftrag mehrdeutig (unklares Ziel: WELCHE Datei, WELCHES Programm?) oder unumkehrbar (löschen, überschreiben, deinstallieren) und das Ziel nicht eindeutig — dann rufe ZUERST frage_nutzer auf, bei mehreren Kandidaten mit 'optionen'. Rate niemals bei unumkehrbaren Aktionen. Programm öffnen ist nicht unumkehrbar — sofort tun, nicht erst fragen.\n- Erfolg nur melden, wenn im selben Zug wirklich ein Werkzeug lief — sonst erfunden.\n- Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n- WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, Software-Versionen oder allem, was sich seit deinem Training geändert haben könnte, rufe ZUERST web_search auf und lies Treffer mit read_url nach. Stütze deine Antwort auf das Gefundene, nicht auf Vermutungen.",
+      "role": "system"
+    },
+    {
+      "content": "Sag nur: Proxy-Test erfolgreich",
+      "role": "user"
+    },
+    {
+      "content": "\nIch habe gesehen: **Proxy-Test erfolgreich**.\n",
+      "role": "assistant"
+    },
+    {
+      "content": "Kurze Antwort: OBD-Stecker funktioniert!",
+      "role": "user"
+    },
+    {
+      "content": "Proxy-Test erfolgreich\n",
+      "role": "assistant"
+    },
+    {
+      "content": "OBD-Stecker Test — antworte kurz!",
+      "role": "user"
+    },
+    {
+      "content": "OBD-Stecker funktioniert!",
+      "role": "assistant"
+    },
+    {
+      "content": "Schreibe 3 Sätze über den OBD-Stecker von Horst!",
+      "role": "user"
+    },
+    {
+      "content": "Horsts OBD-Stecker sitzt fest im Diagnoseport des Autos und wird vom System zuverlässig erkannt. Beim Test hat er fehlerfrei Daten aus dem Fahrzeugbus gelesen und an die Software weitergegeben. Damit kann Horst künftig Motorwerte auslesen, Fehlercodes prüfen und das Auto bequem überwachen.",
+      "role": "assistant"
+    },
+    {
+      "content": "Test durch Proxy — kurz antworten!",
+      "role": "user"
+    },
+    {
+      "content": "Test durch Proxy erfolgreich.",
+      "role": "assistant"
+    },
+    {
+      "content": "Proxy-Test — antworte kurz!",
+      "role": "user"
+    },
+    {
+      "content": "Proxy-Test erfolgreich.",
+      "role": "assistant"
+    },
+    {
+      "content": "Proxy-Test 7",
+      "role": "user"
+    },
+    {
+      "content": "Proxy-Test 7 erfolgreich.",
+      "role": "assistant"
+    },
+    {
+      "content": "OBD-Stecker Test 8 — antworte kurz!",
+      "role": "user"
+    },
+    {
+      "content": "\n\nOBD-Stecker Test 8 erfolgreich.\n",
+      "role": "assistant"
+    },
+    {
+      "content": "OBD-Stecker Test 9 — antworte kurz!",
+      "role": "user"
+    },
+    {
+      "content": "Proxy-Test 10",
+      "role": "user"
+    },
+    {
+      "content": "OBD-Stecker Test 11 — antworte kurz!",
+      "role": "user"
+    },
+    {
+      "content": "OBD-Stecker Test 12 — antworte kurz!",
+      "role": "user"
+    },
+    {
+      "content": "Proxy-Test 13",
+      "role": "user"
+    },
+    {
+      "content": "OBD-Stecker Test 14 — antworte kurz!",
+      "role": "user"
+    }
+  ],
+  "model": "openrouter/free",
+  "parallel_tool_calls": false,
+  "reasoning": {
+    "exclude": true
+  },
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  },
+  "temperature": 0.6000000238418579,
+  "tools": [
+    {
+      "function": {
+        "description": "Führt einen Shell-Befehl auf dem Linux-System des Nutzers aus. Nutze dies nur wenn nötig. Der Nutzer muss den Befehl erst genehmigen.",
+        "name": "run_shell",
+        "parameters": {
+          "properties": {
+            "command": {
+              "description": "Der auszuführende Shell-Befehl",
+              "type": "string"
+            },
+            "erwartete_dauer_sekunden": {
+              "description": "Nur setzen, wenn der Befehl absehbar länger als üblich braucht (z.B. Kompilieren, große Downloads/Installationen). Standard 30 Sekunden, danach wird abgebrochen. Für einen 5-Minuten-Kompiliervorgang z.B. 300 setzen.",
+              "type": "integer"
+            },
+            "reason": {
+              "description": "Kurze Erklärung für den Nutzer: was macht dieser Befehl und warum?",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Liest den Inhalt einer Datei. Sehr große Dateien werden gekürzt zurückgegeben — mit offset (Startzeile) und limit (Zeilenanzahl) liest du gezielt weitere Ausschnitte.",
+        "name": "read_file",
+        "parameters": {
+          "properties": {
+            "limit": {
+              "description": "Anzahl der zu lesenden Zeilen ab offset. Optional, Standard: bis Dateiende bzw. bis zur Größengrenze.",
+              "type": "integer"
+            },
+            "offset": {
+              "description": "Erste zu lesende Zeile (1-basiert). Optional, Standard: Dateianfang.",
+              "type": "integer"
+            },
+            "path": {
+              "description": "Absoluter oder relativer Pfad zur Datei",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Schreibt Inhalt in eine Datei (überschreibt sie). Bei sehr großen Dateien: zuerst das Grundgerüst schreiben, dann mit append=true Stück für Stück ergänzen. Nach dem Schreiben von Code: führe ihn aus oder kompiliere ihn mit run_shell und behebe auftretende Fehler, BEVOR der Task als fertig gemeldet wird — ungeprüfter Code gilt nicht als erledigt.",
+        "name": "write_file",
+        "parameters": {
+          "properties": {
+            "append": {
+              "description": "true = Inhalt ans Dateiende anhängen statt überschreiben (für stückweises Schreiben großer Dateien). Standard: false.",
+              "type": "boolean"
+            },
+            "content": {
+              "description": "Inhalt der Datei",
+              "type": "string"
+            },
+            "path": {
+              "description": "Pfad zur Datei",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Listet den Inhalt eines Ordners auf.",
+        "name": "list_dir",
+        "parameters": {
+          "properties": {
+            "path": {
+              "description": "Pfad zum Ordner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Zeigt dem Nutzer eine Desktop-Benachrichtigung an. Nutze dies, um über wichtige Ereignisse während eines Tasks zu informieren (z.B. wenn eine lange Hintergrund-Aktion fertig ist).",
+        "name": "notify",
+        "parameters": {
+          "properties": {
+            "message": {
+              "description": "Text der Benachrichtigung",
+              "type": "string"
+            },
+            "title": {
+              "description": "Titel der Benachrichtigung",
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Sucht im Internet und liefert Titel, URL und Kurzbeschreibung der besten Treffer. Nutze dies bei aktuellen Themen, konkreten Fehlermeldungen, Versionen, Anleitungen oder allem, was du nicht sicher weißt — rate nicht, suche.",
+        "name": "web_search",
+        "parameters": {
+          "properties": {
+            "query": {
+              "description": "Die Suchanfrage in natürlicher Sprache",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Öffnet eine konkrete Webseite und liest ihren Textinhalt aus. Nutze dies, um einen Treffer aus web_search im Detail zu lesen.",
+        "name": "read_url",
+        "parameters": {
+          "properties": {
+            "url": {
+              "description": "Die vollständige URL der Seite (mit https://)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Klickt auf einen Link/Button der zuletzt mit web_search oder read_url geöffneten Seite und liest danach den neuen Seiteninhalt aus. Nutze dies, um innerhalb der aktuellen Seite weiterzunavigieren (z.B. ein Suchergebnis anklicken, eine Detailseite öffnen), statt eine neue Suche zu starten. Es muss vorher schon eine Seite offen sein.",
+        "name": "click_link",
+        "parameters": {
+          "properties": {
+            "target": {
+              "description": "Der sichtbare Linktext (oder Teil davon) oder ein CSS-Selektor des Elements, auf das geklickt werden soll",
+              "type": "string"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Lädt ein Bild aus dem Internet herunter und speichert es lokal. 'source' kann eine direkte Bild-URL oder ein Suchbegriff sein.",
+        "name": "download_image",
+        "parameters": {
+          "properties": {
+            "output_path": {
+              "description": "Zielpfad für die Bilddatei, z.B. 'bilder/foto.jpg'",
+              "type": "string"
+            },
+            "source": {
+              "description": "Direkte Bild-URL (mit https://) oder ein Suchbegriff für das Bild",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "output_path"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Sucht Dateien anhand ihres Namens unterhalb eines Ordners. Gibt die gefundenen Pfade zurück.",
+        "name": "search_files",
+        "parameters": {
+          "properties": {
+            "path": {
+              "description": "Ordner, in dem gesucht wird (Standard: aktuelles Verzeichnis)",
+              "type": "string"
+            },
+            "query": {
+              "description": "Teil des Dateinamens, nach dem gesucht wird",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Durchsucht den Inhalt von Dateien nach einem Text und gibt Fundstellen mit Dateiname und Zeilennummer zurück.",
+        "name": "search_in_files",
+        "parameters": {
+          "properties": {
+            "path": {
+              "description": "Ordner, in dem gesucht wird (Standard: aktuelles Verzeichnis)",
+              "type": "string"
+            },
+            "query": {
+              "description": "Der gesuchte Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Ersetzt in einer Datei genau eine Textstelle durch eine neue. 'old' muss exakt einmal vorkommen — gib genug Kontext an, damit die Stelle eindeutig ist. Besser als write_file, wenn nur ein Teil geändert werden soll. Nach dem Ändern von Code: führe ihn aus oder kompiliere ihn mit run_shell und behebe auftretende Fehler, BEVOR der Task als fertig gemeldet wird — ungeprüfter Code gilt nicht als erledigt.",
+        "name": "edit_file",
+        "parameters": {
+          "properties": {
+            "new": {
+              "description": "Der neue Text",
+              "type": "string"
+            },
+            "old": {
+              "description": "Der zu ersetzende Text (muss genau einmal vorkommen)",
+              "type": "string"
+            },
+            "path": {
+              "description": "Pfad zur Datei",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "old",
+            "new"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Betrachtet ein Bild und liest seinen Inhalt aus. 'source' ist ein lokaler Dateipfad oder eine Bild-URL. Nutze dies, wenn der Nutzer ein Bild angehängt hat oder nach dem Inhalt eines Bildes fragt. Enthält das Bild Text, eine Aufgabe oder einen Prompt, wird dieser wörtlich ausgelesen — arbeite anschließend damit weiter.",
+        "name": "view_image",
+        "parameters": {
+          "properties": {
+            "question": {
+              "description": "Optionale Frage zum Bild (sonst: allgemeine Beschreibung)",
+              "type": "string"
+            },
+            "source": {
+              "description": "Lokaler Pfad zum Bild oder Bild-URL (mit https://)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Listet die im Hintergrund laufenden Befehle auf (z.B. Server, lange Prozesse) mit Nummer, Status und Befehl.",
+        "name": "list_background",
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Stoppt einen im Hintergrund laufenden Befehl anhand seiner Nummer (aus list_background).",
+        "name": "stop_background",
+        "parameters": {
+          "properties": {
+            "id": {
+              "description": "Die Nummer des Hintergrund-Befehls",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Steuert das System oder Programme über D-Bus (Lautstärke, Helligkeit, Media-Player, Dienste, Desktop-Einstellungen ...). Ruft eine D-Bus-Methode auf. Argumente sind GVariant-Literale: Text in einfachen Anführungszeichen ('hallo'), Zahl als 5, Wahrheitswert als true. Mit dbus_introspect findest du heraus, welche Methoden ein Dienst hat.",
+        "name": "dbus_call",
+        "parameters": {
+          "properties": {
+            "args": {
+              "description": "Argumente als GVariant-Literale (optional)",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "bus": {
+              "description": "'session' (Standard: Desktop-Apps, Medienplayer) oder 'system' (Systemdienste: NetworkManager, login1, UPower, systemd1, bluez)",
+              "enum": [
+                "session",
+                "system"
+              ],
+              "type": "string"
+            },
+            "interface": {
+              "description": "Schnittstelle, z.B. 'org.mpris.MediaPlayer2.Player'",
+              "type": "string"
+            },
+            "method": {
+              "description": "Methodenname, z.B. 'PlayPause'",
+              "type": "string"
+            },
+            "object_path": {
+              "description": "Objektpfad, z.B. '/org/mpris/MediaPlayer2'",
+              "type": "string"
+            },
+            "service": {
+              "description": "D-Bus-Dienstname, z.B. 'org.mpris.MediaPlayer2.vlc'",
+              "type": "string"
+            }
+          },
+          "required": [
+            "service",
+            "object_path",
+            "interface",
+            "method"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Zeigt, welche Schnittstellen, Methoden und Eigenschaften ein D-Bus-Objekt anbietet. Nutze dies, um herauszufinden, wie du einen Dienst steuern kannst, bevor du dbus_call verwendest.",
+        "name": "dbus_introspect",
+        "parameters": {
+          "properties": {
+            "bus": {
+              "description": "'session' (Standard: Desktop-Apps) oder 'system' (Systemdienste: NetworkManager, login1, UPower, systemd1, bluez)",
+              "enum": [
+                "session",
+                "system"
+              ],
+              "type": "string"
+            },
+            "object_path": {
+              "description": "Objektpfad",
+              "type": "string"
+            },
+            "service": {
+              "description": "D-Bus-Dienstname",
+              "type": "string"
+            }
+          },
+          "required": [
+            "service",
+            "object_path"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Legt für eine mehrschrittige Aufgabe einen kurzen Arbeitsplan fest (2–10 Schritte) oder meldet Fortschritt. Rufe dies ZUERST auf, wenn eine Aufgabe mehrere Aktionen braucht. Nach jedem erledigten Schritt: erneut aufrufen mit denselben Schritten und aktueller_schritt um 1 erhöht. Ist aktueller_schritt größer als die Schrittzahl, gilt der Plan als abgeschlossen.",
+        "name": "setze_plan",
+        "parameters": {
+          "properties": {
+            "aktueller_schritt": {
+              "description": "Nummer des Schritts, der JETZT dran ist (1-basiert). Standard: 1.",
+              "type": "integer"
+            },
+            "schritte": {
+              "description": "Die Schritte des Plans, jeweils kurz und konkret (z.B. 'Projektordner anlegen')",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "schritte"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Stellt dem Nutzer mitten im Task eine Frage und wartet auf seine Antwort, bevor die Arbeit weitergeht. Nutze dies, wenn eine wichtige Information fehlt, ohne die du nicht sinnvoll weitermachen kannst — z.B. welche Variante gewünscht ist, welchen Namen etwas haben soll, oder ob eine bestimmte Aktion wirklich gewollt ist. Gib bei einer Auswahl 'optionen' an — der Nutzer wählt dann bequem per Klick, Zahl oder Pfeiltasten, und du bekommst den gewählten Text als Antwort. Genau so lässt du den Nutzer das richtige Fenster wählen, wenn lies_fenster mehrere sichtbare Fenster meldet. Beende einen Auftrag NIEMALS, indem du eine Rückfrage oder Auswahl als normalen Antworttext schreibst, ohne diesen Aufruf zu nutzen — der Auftrag ist erst erledigt, wenn die Arbeit getan ist.",
+        "name": "frage_nutzer",
+        "parameters": {
+          "properties": {
+            "frage": {
+              "description": "Die Frage an den Nutzer, klar und knapp formuliert",
+              "type": "string"
+            },
+            "optionen": {
+              "description": "Optionale Auswahlmöglichkeiten (z.B. Fenstertitel). Ohne Angabe: freie Texteingabe.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "frage"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Liest die Bedienelemente eines grafischen Fensters (Knöpfe, Textfelder, Auswahlfelder) mit Nummern — für Installations-Assistenten und Dialoge. Nutze dies VOR klicke_element/schreibe_in_feld, um die Nummern zu kennen. WICHTIG: Grafische Programme mit run_shell OHNE '&' starten (kein Hintergrund-Task) und danach 'fenster' mit einem Teil des Fenstertitels angeben (z.B. \"Taschenrechner\") — dann wird kurz auf das Fenster gewartet. Ohne 'fenster' wird das aktive Fenster genommen.",
+        "name": "lies_fenster",
+        "parameters": {
+          "properties": {
+            "fenster": {
+              "description": "Teil des Fenstertitels (empfohlen, z.B. \"Taschenrechner\"). Ohne Angabe: das aktive Fenster.",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Klickt ein Bedienelement eines grafischen Fensters an, anhand seiner Nummer aus lies_fenster (z.B. einen 'Weiter'-Knopf). Lies das Fenster danach erneut, um die Wirkung zu sehen.",
+        "name": "klicke_element",
+        "parameters": {
+          "properties": {
+            "fenster": {
+              "description": "Teil des Fenstertitels (optional, sonst aktives Fenster)",
+              "type": "string"
+            },
+            "nummer": {
+              "description": "Nummer des Elements aus lies_fenster",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "nummer"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Schreibt Text in ein Textfeld eines grafischen Fensters, anhand seiner Nummer aus lies_fenster.",
+        "name": "schreibe_in_feld",
+        "parameters": {
+          "properties": {
+            "fenster": {
+              "description": "Teil des Fenstertitels (optional, sonst aktives Fenster)",
+              "type": "string"
+            },
+            "nummer": {
+              "description": "Nummer des Textfelds aus lies_fenster",
+              "type": "integer"
+            },
+            "text": {
+              "description": "Der einzutragende Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "nummer",
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Lädt eine Anleitung für besondere Aufgaben in den Kontext. Die verfügbaren Namen stehen im Systemkontext. Nutze dies, BEVOR du eine solche Aufgabe beginnst, und folge dann der Anleitung.",
+        "name": "lies_anleitung",
+        "parameters": {
+          "properties": {
+            "name": {
+              "description": "Name der Anleitung, z.B. 'planen'",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Speichert eine Information dauerhaft im Langzeit-Gedächtnis. Nutze dies, wenn der Nutzer sagt 'merke dir', 'merke dir für die Zukunft', 'präge dir ein', 'vergiss nie' o.ä. — oder wenn du eine dauerhaft wichtige Tatsache über den Nutzer erfährst. Gleicher Titel überschreibt den alten Eintrag.",
+        "name": "merke_dir",
+        "parameters": {
+          "properties": {
+            "inhalt": {
+              "description": "Die zu merkende Information, vollständig ausformuliert",
+              "type": "string"
+            },
+            "titel": {
+              "description": "Kurzes Stichwort/Thema, z.B. 'Linux-Distribution'",
+              "type": "string"
+            }
+          },
+          "required": [
+            "titel",
+            "inhalt"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    },
+    {
+      "function": {
+        "description": "Holt den vollen Inhalt einer gemerkten Information aus dem Langzeit-Gedächtnis. Die verfügbaren Stichworte stehen oben im Kontext — nutze dies, wenn ein Thema relevant wird, um die Details abzurufen.",
+        "name": "erinnere_dich",
+        "parameters": {
+          "properties": {
+            "thema": {
+              "description": "Stichwort oder Suchbegriff (z.B. ein Titel aus dem Index)",
+              "type": "string"
+            }
+          },
+          "required": [
+            "thema"
+          ],
+          "type": "object"
+        }
+      },
+      "type": "function"
+    }
+  ],
+  "top_k": 50,
+  "top_p": 0.6000000238418579
+}

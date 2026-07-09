@@ -1,5 +1,7 @@
 # How-To: Mit Horst connecten
 
+**Skill für lokales Horst-Debugging** — connecte mit einer lokalen Horst-Instanz, um Tool-Calls zu beobachten, Fehler zu analysieren und das Projekt zu verbessern.
+
 Horst startet einen **WebSocket-Server** auf `127.0.0.1` mit einem dynamischen Port.
 Das Protokoll ist JSON-basiert und einfach strukturiert.
 
@@ -28,6 +30,66 @@ LISTEN 0 128 127.0.0.1:35607 0.0.0.0:* users:(("horst",pid=645507,fd=15))
 ```
 
 **Zwei Instanzen?** Die installierte Electron-UI nutzt meist Port 35607, die Dev-Instanz Port 44489.
+
+## 1.5 KI-Modelle finden und blacklist
+
+### Modelle finden
+
+Horst lädt die verfügbaren Modelle automatisch von OpenRouter:
+
+1. **API-Key setzen**: `{"type":"save_config","api_key":"DEIN_KEY","model":"...", "mode":"openrouter","api_base":"https://openrouter.ai/api/v1"}`
+2. **Modelle laden**: `{"type":"fetch_models","api_key":"DEIN_KEY"}`
+3. **Antwort**: `{"type":"models","models":[{"name":"...", "id":"..."},...]}`
+
+**Filterung:** Nur Modelle mit `"tools"` in `supported_parameters` werden angezeigt.
+**Blacklist:** Modelle, die als unzuverlässig bekannt sind, werden automatisch ausgeblendet.
+
+### Blacklist: Unzuverlässige Modelle
+
+Bestimmte kostenlose Modelle von OpenRouter sind als unzuverlässig bekannt:
+- Sie liefern häufig **429-Ratenlimit-Fehler**
+- Sie senden **leere Antworten**
+- Sie **disconnecten** ständig
+
+Die Blacklist wirkt an **zwei Stellen**:
+
+| Datei | Wirkung |
+|-------|---------|
+| `src/openrouter.rs` | Filtert Modelle aus der OpenRouter-Dropdown-Liste (nicht sichtbar) |
+| `src/api/client.rs` | Verhindert die Nutzung auch bei manueller Eingabe (FEHLER-Meldung) |
+
+**Aktuelle Blacklist:**
+
+| Modell | Grund |
+|--------|-------|
+| `google/gemma-4-31b-it:free` | Unzuverlässig, leere Antworten |
+| `google/gemini-4-26b-a4b-it:free` | Unzuverlässig, leere Antworten |
+| `qwen/qwen3-next-80b-a3b-instruct:free` | Unzuverlässig, leere Antworten |
+| `meta-llama/llama-3.3-70b-instruct:free` | 429-Ratenlimit (Venice) |
+| `qwen/qwen3-coder:free` | 429-Ratenlimit (Venice) |
+
+**Neues Modell blacklist:**
+
+1. **Modell-Name aus Fehlermeldung ablesen** — im IPC-Sniffer oder im LLM-Log:
+   ```
+   LLM request failed with status 429 Too Many Requests
+   "qwen/qwen3-coder:free is temporarily rate-limited upstream"
+   ```
+2. **In `src/openrouter.rs`** → `BLACKLISTED_FREE_MODELS` eintragen
+3. **In `src/api/client.rs`** → `BLACKLISTED_MODELS` eintragen
+4. **Version bumpen** (Cargo.toml + electron/package.json)
+5. **Bauen und testen**
+
+### Lokaler Modus
+
+Für den lokalen Betrieb wird ein lokaler LLM-Server benötigt:
+
+```bash
+# llama.cpp Server starten
+./llama-server --model /pfad/zum/model.gguf --port 8082
+```
+
+Dann in Horst den Modus auf `"local"` stellen und die URL des lokalen Servers eintragen.
 
 ## 2. Live-Ausgabe mit IPC-Sniffer (empfohlen)
 
