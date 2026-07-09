@@ -99,8 +99,12 @@ pub enum BackendMsg {
     /// Eine Aufgabe kam von außen (D-Bus SendTask, nicht aus dem Fenster getippt) —
     /// die UI zeigt sie als eigene Blase, damit klar ist, woher die folgende Antwort kam.
     ExternalTask { id: String, text: String },
+    /// Beginn einer neuen Modell-Runde (vor dem Streaming) — für klare Trennung
+    /// zwischen Retry-Runden in der UI.
+    RoundStart { id: String },
     /// Tokens der soeben beendeten Modell-Runde (completion_tokens laut Server).
     /// Die UI zeigt sie als "aktueller Schritt" und akkumuliert selbst die Summe.
+    /// Nur einmal pro Task am Ende gesendet, nicht pro Runde.
     Usage { id: String, round_tokens: u64 },
     Config {
         mode: String,

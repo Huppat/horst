@@ -28,6 +28,7 @@ use tracing::warn;
 use crate::agent::history::ModelHistory;
 use crate::agent::tools;
 use crate::api::client::LlmClient;
+use crate::api::types::UsageInfo;
 use crate::api::types::{ToolCall, WireMessage};
 use crate::config::AppConfig;
 use crate::conversation::Conversation;
@@ -205,6 +206,8 @@ pub struct Runner {
     /// Wird beim "Stopp"-Klick von außen (ipc.rs Cancel-Handler) auf `true` gesetzt —
     /// von run_shell geprüft, um einen laufenden Befehl sofort zu killen.
     task_abort: Arc<std::sync::atomic::AtomicBool>,
+    /// Usage der letzten Runde — wird am Task-Ende als einzige USAGE-Meldung gesendet.
+    last_usage: Option<UsageInfo>,
 }
 
 /// Schwellen für den semantischen Gedächtnis-Abruf: Chat-Modell-Embeddings sind
@@ -342,6 +345,7 @@ impl Runner {
             },
             browser_session: None,
             task_abort,
+            last_usage: None,
         })
     }
 
@@ -483,6 +487,14 @@ impl Runner {
             let _ = c.save();
         }
 
+        // Einmalige USAGE-Meldung am Task-Ende (nicht pro Runde).
+        if let Some(usage) = &self.last_usage {
+            let _ = self.tx.send(BackendMsg::Usage {
+                id: self.task_id.clone(),
+                round_tokens: usage.completion_tokens,
+            });
+        }
+
         let _ = self.tx.send(BackendMsg::Done {
             id: self.task_id.clone(),
             text: done_text,
@@ -530,13 +542,8 @@ impl Runner {
             let had_pending_question = self.pending_question_instruction.is_some();
             let response = self.chat_with_recovery(&tools).await?;
 
-            // Echte Token-Zählung der soeben beendeten Runde an die UI melden.
-            if let Some(usage) = &response.usage {
-                let _ = self.tx.send(BackendMsg::Usage {
-                    id: self.task_id.clone(),
-                    round_tokens: usage.completion_tokens,
-                });
-            }
+            // Usage für den Task-Ende senden (nicht pro Runde).
+            self.last_usage = response.usage.clone();
 
             // ── Nur Text → fertig (oder Ankündigungs-Schleife/leere Antwort) ────
             if response.tool_calls.is_empty() {
@@ -557,6 +564,10 @@ impl Runner {
                     pending_question_retry_used = true;
                     self.pending_question_instruction =
                         Some(PENDING_QUESTION_RETRY_INSTRUCTION.to_string());
+                    // UI-Signal: neue Runde beginnt (klare Trennung zur vorherigen Antwort)
+                    let _ = self.tx.send(BackendMsg::RoundStart {
+                        id: self.task_id.clone(),
+                    });
                     continue;
                 }
 
@@ -568,6 +579,10 @@ impl Runner {
                 if no_mutation_yet && !is_empty && !no_tool_retry_used {
                     no_tool_retry_used = true;
                     self.pending_no_tool_note = Some(NO_TOOL_USED_RETRY_INSTRUCTION.to_string());
+                    // UI-Signal: neue Runde beginnt (klare Trennung zur vorherigen Antwort)
+                    let _ = self.tx.send(BackendMsg::RoundStart {
+                        id: self.task_id.clone(),
+                    });
                     continue;
                 }
 
