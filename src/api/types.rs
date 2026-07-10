@@ -106,6 +106,10 @@ pub struct ModelResponse {
     pub finish_reason: Option<String>,
     /// Echte Token-Zählung des Servers für diese Anfrage (None, wenn nicht geliefert).
     pub usage: Option<UsageInfo>,
+    /// Provider-Dialekt-Auffälligkeit (z.B. Modell steckt Antworttext trotz abgeschalteten
+    /// Reasonings ins `reasoning`-Feld statt `content`) — der Runner sendet das bei Bedarf
+    /// zusätzlich als `BackendMsg::DialectWarning` über IPC (vorher nur `tracing::warn!`).
+    pub dialect_warning: Option<String>,
 }
 
 // Used by vision.rs for non-streaming image description responses.

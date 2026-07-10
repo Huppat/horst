@@ -381,11 +381,14 @@ impl LlmClient {
         // Diagnose-Netz: Antwort leer, aber das Modell hat gedacht → das Modell hat seinen
         // Text ins Reasoning-Feld gesteckt (sollte durch "reasoning: enabled=false" im
         // Request nicht mehr passieren — falls doch, hier sichtbar machen).
+        let mut dialect_warning = None;
         if content_buf.is_empty() && tool_calls.is_empty() && reasoning_chars > 0 {
-            tracing::warn!(
+            let detail = format!(
                 "Modellantwort ohne Text/Tool-Calls, aber mit {reasoning_chars} Zeichen \
                 Reasoning — Modell ignoriert die Reasoning-Abschaltung"
             );
+            tracing::warn!("{detail}");
+            dialect_warning = Some(detail);
         }
 
         let content = if content_buf.is_empty() {
@@ -399,6 +402,7 @@ impl LlmClient {
             tool_calls,
             finish_reason,
             usage: last_usage,
+            dialect_warning,
         })
     }
 }

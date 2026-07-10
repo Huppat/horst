@@ -100,6 +100,27 @@ Der **IPC-Sniffer** ist ein Python-Script, das als zweiter Client auf den Horst-
 pip3 install websockets
 ```
 
+**WICHTIG — Vor dem Start: alte Monitore/Shells schließen**
+
+Bevor du einen neuen Sniffer oder Monitor startest, **musst du alle bestehenden prüfen und beenden** — sonst laufen mehrere Clients parallel auf demselben WebSocket, blockieren sich gegenseitig und verursachen stille Fehler (keine Nachrichten, abgebrochene Verbindungen):
+
+```bash
+# 1. Prüfen, ob noch alte Sniffer/Python-Prozesse laufen
+ps aux | grep "ipc-sniffer.py" | grep -v grep
+
+# 2. Prüfen, ob noch tail -f /tmp/horst-sniffer läuft
+ps aux | grep "tail -f /tmp/horst-sniffer" | grep -v grep
+
+# 3. Alles beenden
+pkill -f "ipc-sniffer.py"
+pkill -f "tail -f /tmp/horst-sniffer"
+
+# 4. Prüfen, ob noch alte WebSocket-Clients auf dem Port lauschen
+ss -tlnp | grep horst
+```
+
+**Erst wenn Schritt 3 und 4 sauber sind, den neuen Sniffer starten.**
+
 **Starten:**
 ```bash
 python3 tools/ipc-sniffer.py [PORT]
@@ -169,6 +190,9 @@ websocat -r ws://127.0.0.1:44489
 
 ## 4. Protokoll
 
+Quelle der Wahrheit: `src/ipc.rs`, Enums `ElectronMsg` (Client→Server) und `BackendMsg`
+(Server→Client). Serde-Tag `"type"` (snake_case), restliche Felder liegen flach im JSON.
+
 ### Client → Server (Nachrichten senden)
 
 ```json
@@ -178,11 +202,20 @@ websocat -r ws://127.0.0.1:44489
 // Plan-Modus
 {"type":"chat","id":"task-2","text":"Plane eine Dateisuche","plan_mode":true}
 
+// Chat mit erzwungenem Skill (per Dropdown gewählte Anleitung, gilt nur für diesen Task)
+{"type":"chat","id":"task-3","text":"...","skill":"planen"}
+
 // Approval (Tool-Anfrage bestätigen)
 {"type":"approve","id":"task-1","approved":true}
 
 // Approval ablehnen
 {"type":"approve","id":"task-1","approved":false}
+
+// Sudo-Passwort liefern (Antwort auf password_request)
+{"type":"password","id":"task-1","value":"geheim"}
+
+// Antwort auf eine Rückfrage liefern (Antwort auf question_request)
+{"type":"answer","id":"task-1","value":"Ja"}
 
 // Task abbrechen
 {"type":"cancel","id":"task-1"}
@@ -194,23 +227,54 @@ websocat -r ws://127.0.0.1:44489
 {"type":"get_config"}
 
 // Config speichern
-{"type":"save_config","api_key":"DEIN_KEY","model":"qwen/qwen3-235b-a22b","mode":"openrouter","api_base":"https://openrouter.ai/api/v1"}
+{"type":"save_config","mode":"openrouter","local_api_base":"http://127.0.0.1:8080","local_model":"","openrouter_api_key":"DEIN_KEY","openrouter_model":"qwen/qwen3-235b-a22b","temperature":0.7,"top_p":0.6,"top_k":50,"compact_percent":70}
 
-// Modelle abrufen
+// Modelle abrufen (von OpenRouter)
 {"type":"fetch_models","api_key":"DEIN_KEY"}
+
+// Verfügbare Anleitungen (Skills) abrufen
+{"type":"get_skills"}
+
+// Gesprächsverlauf löschen
+{"type":"clear_history"}
+
+// NVIDIA-Treiber-Setup in sichtbarem Terminal starten (kein KI-Aufruf)
+{"type":"run_driver_setup"}
 ```
 
 ### Server → Client (Nachrichten empfangen)
 
+Jede Nachricht trägt zusätzlich ein `seq`-Feld (monoton steigende, globale Sequenznummer) —
+damit lässt sich die Zustellreihenfolge bei mehreren Quellen (Broadcast + D-Bus-Signal)
+zweifelsfrei rekonstruieren, unabhängig von Timing-Zufällen beim Empfang. In den Beispielen
+unten der Übersicht halber weggelassen.
+
 ```json
+// Spiegelt eine eingehende chat-Nachricht an ALLE Clients (auch den sendenden) —
+// ohne dieses Echo sieht ein zweiter verbundener Client nie den Prompt-Text selbst
+{"type":"chat_echo","id":"task-1","text":"Schreibe eine Datei test.txt ..."}
+
 // Token-Streaming (jeder gesendete Text-Schnipsel)
 {"type":"token","id":"task-1","text":"Sch"}
 
-// Tool-Anfrage (KI will ein Werkzeug ausführen)
+// Tool-Call vom LLM (VOR der Genehmigung) — reines Live-Monitoring-Signal,
+// unabhängig von tool_request/tool_result
+{"type":"llm_tool_call","id":"task-1","tool":"run_shell","arguments":"{\"command\":\"ls /tmp\"}"}
+
+// Tool-Anfrage (KI will ein Werkzeug ausführen, braucht Genehmigung)
 {"type":"tool_request","id":"task-1","command":"ls /tmp","reason":"Dateiliste anzeigen"}
 
+// Sudo-Passwort-Anfrage — Antwort per {"type":"password",...} erforderlich,
+// sonst hängt der Task
+{"type":"password_request","id":"task-1"}
+
+// Rückfrage der KI (z.B. frage_nutzer) — Antwort per {"type":"answer",...}
+// erforderlich, sonst hängt der Task. options leer = Freitext erwartet,
+// sonst eine der options als value zurückschicken
+{"type":"question_request","id":"task-1","question":"Welche Datei meinst du?","options":["a.txt","b.txt"]}
+
 // Tool-Ergebnis
-{"type":"tool_result","id":"task-1","ok":true,"tool":"run_shell","label":"run_shell","output":"Datei1\nDatei2"}
+{"type":"tool_result","id":"task-1","ok":true,"tool":"run_shell","label":null,"output":"Datei1\nDatei2"}
 
 // Task abgeschlossen
 {"type":"done","id":"task-1","text":"Die Datei wurde erstellt."}
@@ -218,16 +282,55 @@ websocat -r ws://127.0.0.1:44489
 // Fehler
 {"type":"error","id":"task-1","message":"FEHLER: Datei nicht gefunden"}
 
-// Config-Daten
-{"type":"config","api_key":"...","model":"...","mode":"...","api_base":"..."}
+// Aufgabe kam von außen (z.B. D-Bus SendTask, nicht aus dem Chat-Fenster getippt)
+{"type":"external_task","id":"task-1","text":"..."}
 
-// Config gespeichert
+// Beginn einer neuen Modell-Runde — Horsts Runner hat einen Retry ausgelöst.
+// reason erklärt WARUM: "pending_question" (Antwort auf eine offene Frage kam
+// ohne Werkzeug-Aufruf) oder "no_tool_used" (Modell meldete eine erledigte
+// Aktion ohne echten Werkzeug-Aufruf, obwohl im Task noch nichts verändert wurde)
+{"type":"round_start","id":"task-1","reason":"no_tool_used"}
+
+// Provider-Dialekt-Auffälligkeit erkannt (z.B. Modell steckt Antworttext trotz
+// abgeschalteten Reasonings ins reasoning-Feld statt content) — vorher nur als
+// Server-Log sichtbar, jetzt zusätzlich über IPC
+{"type":"dialect_warning","id":"task-1","detail":"Modellantwort ohne Text/Tool-Calls, aber mit 340 Zeichen Reasoning — Modell ignoriert die Reasoning-Abschaltung"}
+
+// Gesprächsverlauf wurde verdichtet: die ältesten Turns wurden per KI-Aufruf (demselben
+// Modell, das Horst bedient!) in die rollierende Zusammenfassung gefaltet. failed:true =
+// die Zusammenfassung schlug fehl, der Verlauf blieb unverändert und wächst weiter — dann
+// sind tokens_before/tokens_after gleich und new_summary ist leer. Vorher komplett
+// unsichtbar; wichtig, um zu beurteilen, ob ein schwaches Modell beim Zusammenfassen
+// Details (Dateinamen, Entscheidungen, offene Aufgaben) verloren oder verfälscht hat.
+{"type":"compaction_event","id":"task-1","folded_turns":8,"tokens_before":125000,"tokens_after":31000,"old_summary":"...","new_summary":"...","failed":false}
+
+// Token-Verbrauch der Modell-Runde(n) — NUR EINMAL am Task-Ende gesendet
+// (nicht pro Runde, trotz des Feldnamens)
+{"type":"usage","id":"task-1","round_tokens":214}
+
+// Config-Daten (Antwort auf get_config)
+{"type":"config","mode":"local","local_api_base":"http://127.0.0.1:8080","local_model":"","openrouter_api_key":"","openrouter_model":"","temperature":null,"top_p":0.6,"top_k":50,"compact_percent":70}
+
+// Config gespeichert (Antwort auf save_config)
 {"type":"config_saved"}
 
-// Modell-Liste
-{"type":"models","models":[{"name":"qwen/qwen3-235b-a22b","id":"qwen/qwen3-235b-a22b"}]}
+// Gesprächsverlauf gelöscht (Antwort auf clear_history)
+{"type":"history_cleared"}
 
-// Pong
+// Modell-Liste (Antwort auf fetch_models)
+{"type":"models","models":[{"id":"qwen/qwen3-235b-a22b","name":"...","description":"...","context":"...","group":0,"free":true,"tools":true}]}
+
+// Verfügbare Anleitungen mit Volltext (Antwort auf get_skills)
+{"type":"skills","skills":[{"name":"planen","content":"..."}]}
+
+// NVIDIA-Karte ohne brauchbaren Treiber erkannt (best effort, unaufgefordert)
+{"type":"gpu_warning","message":"..."}
+
+// Allererster Start nach frischer Installation — UI zeigt Willkommens-Dialog.
+// server_found = auf 127.0.0.1:8080 antwortet bereits ein Server
+{"type":"welcome","server_found":false}
+
+// Pong (Antwort auf ping)
 {"type":"pong"}
 ```
 
@@ -337,6 +440,15 @@ ls -lt /home/hubi/tmp/horst-bg-*.log | head -5
 - **ID**: Jede Aufgabe bekommt eine eindeutige `id`. Alle Antworten zu einer Aufgabe haben dieselbe ID.
 - **Token-Streaming**: `token`-Nachrichten kommen fortlaufend — die KI antwortet live.
 - **Tool-Approval**: Bei `tool_request` musst du `approve` senden, bevor das Tool ausgeführt wird.
+- **Passwort-Anfrage**: Bei `password_request` musst du `{"type":"password",...}` senden, sonst hängt der Task (300s Timeout im Runner, danach FEHLER).
+- **Rückfrage**: Bei `question_request` musst du `{"type":"answer",...}` senden (einen der `options`-Werte, oder Freitext falls `options` leer ist), sonst hängt der Task ebenso.
 - **Done**: `done` signalisiert das Ende einer Aufgabe. Danach ist die Antwort final.
 - **Error**: `error` mit `ok:false` bedeutet ein Tool-Fehler. Die KI kann darauf reagieren.
+- **round_start mit Grund**: `round_start` trägt ein `reason`-Feld (`pending_question` oder `no_tool_used`) — ein Client sieht damit nicht nur DASS retryt wurde, sondern WARUM.
+- **chat_echo**: Die eingehende `chat`-Nachricht wird zusätzlich als `chat_echo` an ALLE Clients gespiegelt — ein zweiter verbundener Client (Sniffer, Analyse-Tool) sieht damit auch den ursprünglichen Prompt-Text, nicht nur die Antwort-Ereignisse danach.
+- **seq**: Jede Server→Client-Nachricht trägt eine monoton steigende, globale Sequenznummer — erlaubt zweifelsfreie Reihenfolge-Rekonstruktion unabhängig von Timing-Zufällen beim Empfang.
+- **dialect_warning**: Provider-Dialekt-Auffälligkeiten (z.B. Reasoning-Text landet im falschen Feld) sind jetzt auch über IPC sichtbar, nicht nur im Server-Log.
+- **compaction_event**: Jede Kontext-Verdichtung ist jetzt über IPC sichtbar — inklusive alter und neuer Zusammenfassung. Wichtig, weil dieselbe schwache lokale KI, die Horst ohnehin bedient, hier selbst entscheidet, was aus dem Verlauf erhalten bleibt; `failed:true` zeigt, wenn das schiefging und der Verlauf ungebremst weiterwächst.
+- **Kein Zustand bei Neuverbindung**: Der Broadcast-Kanal ist weiterhin reines Forward-Only — ein Client, der sich mitten in einem laufenden Task verbindet, bekommt keinen Snapshot des aktuellen Zustands (keine Liste laufender Tasks), nur was ab diesem Zeitpunkt neu passiert. (Noch offen, siehe unten.)
+- **Rohe Provider-Requests/Responses**: Weiterhin nicht über IPC sichtbar — nur bei Fehlern landen sie in Dateien (`RequestDebugLogger`, `src/api/request_debug.rs`). (Noch offen, siehe unten.)
 - **IPC-Sniffer**: Der beste Weg, Horsts Kommunikation live zu beobachten. Zeigt Tool-Calls, Token-Streaming und Ergebnisse in Echtzeit.

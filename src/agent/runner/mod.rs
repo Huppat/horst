@@ -351,25 +351,50 @@ impl Runner {
 
     /// Faltet die ältesten Turns per KI in die rollierende Zusammenfassung, wenn der
     /// Verlauf zu lang geworden ist. Bei einem KI-Fehler bleibt alles unverändert.
+    /// Sendet in JEDEM Fall (Erfolg wie Fehlschlag) ein `CompactionEvent` über IPC —
+    /// vorher war dieser Vorgang für einen Client komplett unsichtbar, obwohl genau
+    /// hier dasselbe schwache lokale Modell, das wir ohnehin misstrauisch beobachten,
+    /// entscheidet was aus dem Verlauf erhalten bleibt.
     async fn maybe_compact(&self) {
-        let (old_turns, existing) = {
+        let (old_turns, existing, tokens_before, folded_turns) = {
             let c = self.conv.lock().unwrap();
             if !c.needs_compaction() {
                 return;
             }
             // Dieselbe älteste Hälfte, die take_oldest_for_compaction gleich entfernt.
             let n = (c.turns.len() / 2).max(1);
-            (c.turns[..n].to_vec(), c.summary.clone())
+            (c.turns[..n].to_vec(), c.summary.clone(), c.estimated_tokens(), n)
         };
 
         let Some(new_summary) = self.summarize(&existing, &old_turns).await else {
+            let _ = self.tx.send(BackendMsg::CompactionEvent {
+                id: self.task_id.clone(),
+                folded_turns,
+                tokens_before,
+                tokens_after: tokens_before,
+                old_summary: existing,
+                new_summary: String::new(),
+                failed: true,
+            });
             return;
         };
 
         let mut c = self.conv.lock().unwrap();
         c.take_oldest_for_compaction();
-        c.set_summary(new_summary);
+        c.set_summary(new_summary.clone());
         let _ = c.save();
+        let tokens_after = c.estimated_tokens();
+        drop(c);
+
+        let _ = self.tx.send(BackendMsg::CompactionEvent {
+            id: self.task_id.clone(),
+            folded_turns,
+            tokens_before,
+            tokens_after,
+            old_summary: existing,
+            new_summary,
+            failed: false,
+        });
     }
 
     /// Erzeugt per KI eine aktualisierte Zusammenfassung aus alter Summary + alten Turns.
@@ -545,6 +570,15 @@ impl Runner {
             // Usage für den Task-Ende senden (nicht pro Runde).
             self.last_usage = response.usage.clone();
 
+            // Dialekt-Auffälligkeit (z.B. Reasoning-ins-falsche-Feld) zusätzlich über IPC
+            // sichtbar machen — vorher nur als tracing::warn! im Server-Log.
+            if let Some(detail) = &response.dialect_warning {
+                let _ = self.tx.send(BackendMsg::DialectWarning {
+                    id: self.task_id.clone(),
+                    detail: detail.clone(),
+                });
+            }
+
             // ── Nur Text → fertig (oder Ankündigungs-Schleife/leere Antwort) ────
             if response.tool_calls.is_empty() {
                 let text = response.content.unwrap_or_default();
@@ -567,6 +601,7 @@ impl Runner {
                     // UI-Signal: neue Runde beginnt (klare Trennung zur vorherigen Antwort)
                     let _ = self.tx.send(BackendMsg::RoundStart {
                         id: self.task_id.clone(),
+                        reason: "pending_question".to_string(),
                     });
                     continue;
                 }
@@ -582,6 +617,7 @@ impl Runner {
                     // UI-Signal: neue Runde beginnt (klare Trennung zur vorherigen Antwort)
                     let _ = self.tx.send(BackendMsg::RoundStart {
                         id: self.task_id.clone(),
+                        reason: "no_tool_used".to_string(),
                     });
                     continue;
                 }

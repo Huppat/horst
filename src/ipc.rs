@@ -1,24 +1,8 @@
-/// WebSocket-Server: Horst-Backend kommuniziert mit Electron über JSON-Nachrichten.
-///
-/// Protokoll Electron → Backend:
-///   { "type": "chat",         "id": "...", "text": "..." }
-///   { "type": "approve",      "id": "...", "approved": true/false }
-///   { "type": "cancel",       "id": "..." }
-///   { "type": "get_config" }
-///   { "type": "save_config",  "api_key": "...", "model": "...", "mode": "local|openrouter", "api_base": "..." }
-///   { "type": "fetch_models", "api_key": "..." }
-///   { "type": "ping" }
-///
-/// Protokoll Backend → Electron:
-///   { "type": "token",        "id": "...", "text": "..." }       (Streaming, kommt in v0.2)
-///   { "type": "tool_request", "id": "...", "command": "...", "reason": "..." }
-///   { "type": "tool_result",  "id": "...", "ok": true, "output": "..." }
-///   { "type": "done",         "id": "...", "text": "..." }
-///   { "type": "error",        "id": "...", "message": "..." }
-///   { "type": "config",       "api_key": "...", "model": "...", "mode": "...", "api_base": "..." }
-///   { "type": "config_saved" }
-///   { "type": "models",       "models": [...] }
-///   { "type": "pong" }
+/// WebSocket-Server: Horst-Backend kommuniziert mit Electron (und ggf. weiteren IPC-Clients
+/// wie Analyse-/Debug-Tools) über JSON-Nachrichten. Vollständiges, aktuelles Protokoll:
+/// siehe `ElectronMsg`/`BackendMsg` unten sowie `docs/howto-connect-horst.md`.
+/// Jede ausgehende Nachricht trägt zusätzlich ein `seq`-Feld (monoton, global) zur
+/// zweifelsfreien Reihenfolge-Rekonstruktion (siehe `BackendMsg::to_json`).
 
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
@@ -85,6 +69,11 @@ pub enum ElectronMsg {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BackendMsg {
+    /// Spiegelt eine eingehende `chat`-Nachricht zurück an ALLE IPC-Clients (auch den
+    /// sendenden) — reines Live-Monitoring-Signal. Ohne dieses Echo sieht ein zweiter
+    /// verbundener Client (z.B. ein Analyse-Tool) nur die Antwort-Ereignisse eines Tasks,
+    /// nie den ursprünglichen Prompt-Text selbst.
+    ChatEcho { id: String, text: String },
     Token { id: String, text: String },
     /// Tool-Calls vom LLM (vor der Genehmigung) — für Live-Monitoring.
     LlmToolCall { id: String, tool: String, arguments: String },
@@ -96,12 +85,37 @@ pub enum BackendMsg {
     ToolResult { id: String, ok: bool, tool: String, label: Option<String>, output: String },
     Done { id: String, text: String },
     Error { id: String, message: String },
+    /// Provider-Dialekt-Auffälligkeit erkannt (z.B. Modell steckt Antworttext trotz
+    /// abgeschalteten Reasonings ins `reasoning`-Feld statt `content`) — vorher nur als
+    /// `tracing::warn!` sichtbar, jetzt zusätzlich über IPC für Analyse-Tools/Sniffer.
+    DialectWarning { id: String, detail: String },
+    /// Der Gesprächsverlauf wurde verdichtet: die ältesten Turns wurden per KI-Aufruf
+    /// (demselben schwachen lokalen Modell, das Horst ohnehin bedient!) in die rollierende
+    /// Zusammenfassung gefaltet. Ohne dieses Ereignis war die Verdichtung komplett
+    /// unsichtbar — weder DASS sie stattfand noch WAS dabei aus dem Verlauf verschwand
+    /// war für einen IPC-Client erkennbar. `old_summary`/`new_summary` erlauben zu
+    /// beurteilen, ob das Modell beim Zusammenfassen wichtige Details (Dateinamen,
+    /// Entscheidungen, offene Aufgaben) verloren oder verfälscht hat. `failed` = die
+    /// KI-Zusammenfassung schlug fehl, der Verlauf blieb unverändert (siehe `summarize()`
+    /// im Runner) — dann bleiben die Turns einfach weiter wachsen, bis der nächste
+    /// Versuch klappt oder der Kontext hart überläuft.
+    CompactionEvent {
+        id: String,
+        folded_turns: usize,
+        tokens_before: usize,
+        tokens_after: usize,
+        old_summary: String,
+        new_summary: String,
+        failed: bool,
+    },
     /// Eine Aufgabe kam von außen (D-Bus SendTask, nicht aus dem Fenster getippt) —
     /// die UI zeigt sie als eigene Blase, damit klar ist, woher die folgende Antwort kam.
     ExternalTask { id: String, text: String },
     /// Beginn einer neuen Modell-Runde (vor dem Streaming) — für klare Trennung
-    /// zwischen Retry-Runden in der UI.
-    RoundStart { id: String },
+    /// zwischen Retry-Runden in der UI. `reason` benennt den auslösenden Sicherheitsnetz-
+    /// Fall (z.B. "pending_question" oder "no_tool_used"), damit ein Client nicht nur
+    /// sieht DASS retryt wurde, sondern WARUM.
+    RoundStart { id: String, reason: String },
     /// Tokens der soeben beendeten Modell-Runde (completion_tokens laut Server).
     /// Die UI zeigt sie als "aktueller Schritt" und akkumuliert selbst die Summe.
     /// Nur einmal pro Task am Ende gesendet, nicht pro Runde.
@@ -138,10 +152,22 @@ pub struct SkillEntry {
     pub content: String,
 }
 
+/// Monoton steigende Sequenznummer, global über alle Nachrichten und Verbindungen hinweg —
+/// erlaubt jedem IPC-Client, die Zustellreihenfolge zweifelsfrei zu rekonstruieren, auch
+/// wenn Nachrichten aus mehreren Quellen (Broadcast + D-Bus-Signal) zeitlich ineinanderlaufen.
+static SEQ_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl BackendMsg {
     pub fn to_json(&self) -> String {
-        serde_json::to_string(self)
-            .unwrap_or_else(|_| r#"{"type":"error","id":"?","message":"serialization failed"}"#.to_string())
+        let seq = SEQ_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(mut map)) => {
+                map.insert("seq".to_string(), serde_json::Value::from(seq));
+                serde_json::to_string(&map)
+                    .unwrap_or_else(|_| r#"{"type":"error","id":"?","message":"serialization failed"}"#.to_string())
+            }
+            _ => r#"{"type":"error","id":"?","message":"serialization failed"}"#.to_string(),
+        }
     }
 }
 
@@ -476,6 +502,13 @@ async fn handle_connection(
             }
 
             ElectronMsg::Chat { id, text, plan_mode, skill } => {
+                // An alle IPC-Clients spiegeln, BEVOR der Task startet — sonst sieht ein
+                // zweiter verbundener Client (Analyse-Tool/Sniffer) nie den Prompt-Text,
+                // nur die Antwort-Ereignisse danach.
+                let _ = msg_tx.send(BackendMsg::ChatEcho {
+                    id: id.clone(),
+                    text: text.clone(),
+                });
                 let config = build_runtime_config(&base_config, &live_config.lock().unwrap());
                 start_chat_task(
                     id, text, config, &workspace, msg_tx.clone(),
