@@ -160,6 +160,11 @@ fn desktop_dir() -> Option<std::path::PathBuf> {
 pub struct AppConfig {
     /// LLM API base URL (default: http://127.0.0.1:8080)
     pub api_base: String,
+    /// Eigene Adresse für einen dedizierten Embedding-Server (z.B. ein zweites
+    /// llama.cpp mit einem kleinen Embedding-Modell auf einer separaten GPU).
+    /// Leer = kein eigener Server konfiguriert, `api_base` (der Chat-Server) wird
+    /// stattdessen für Embeddings mitverwendet, falls der `--embeddings` unterstützt.
+    pub embedding_api_base: String,
     /// API path for completions
     pub api_path: String,
     /// Optional OpenRouter or llama.cpp API key
@@ -184,6 +189,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             api_base: "http://127.0.0.1:8080".to_string(),
+            embedding_api_base: String::new(),
             api_path: "/v1/chat/completions".to_string(),
             api_key: None,
             model: None,
@@ -193,6 +199,19 @@ impl Default for AppConfig {
             whitelist: Vec::new(),
             blacklist: Vec::new(),
             debug: false,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Zieladresse für Embedding-Aufrufe: der dedizierte Server, falls konfiguriert,
+    /// sonst der Chat-Server als Fallback (funktioniert nur, wenn der auch
+    /// `--embeddings` unterstützt).
+    pub fn embedding_url(&self) -> &str {
+        if self.embedding_api_base.is_empty() {
+            &self.api_base
+        } else {
+            &self.embedding_api_base
         }
     }
 }

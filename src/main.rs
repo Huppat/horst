@@ -69,6 +69,10 @@ async fn main() -> Result<()> {
             .filter(|s| !s.is_empty())
             .or_else(|| if !horst_cfg.local_api_base.is_empty() { Some(horst_cfg.local_api_base.clone()) } else { None })
             .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
+        embedding_api_base: std::env::var("HORST_EMBEDDING_API_BASE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| horst_cfg.embedding_api_base.clone()),
         api_path: "/v1/chat/completions".to_string(),
         api_key: std::env::var("HORST_API_KEY").ok(),
         model: std::env::var("HORST_MODEL")

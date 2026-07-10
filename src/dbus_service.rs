@@ -81,7 +81,7 @@ impl HorstiDbus {
             id.clone(),
             text,
             config,
-            &self.workspace,
+            self.workspace.clone(),
             self.msg_tx.clone(),
             self.approvals.clone(),
             self.conversation.clone(),
@@ -93,6 +93,7 @@ impl HorstiDbus {
             false,
             self.task_abort_flags.clone(),
             None,
+            true,
         )
         .await;
 

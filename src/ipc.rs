@@ -8,7 +8,9 @@ use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -57,6 +59,11 @@ pub enum ElectronMsg {
         /// Verdichtungsschwelle in % des Kontextfensters (None = unverändert lassen).
         #[serde(default)]
         compact_percent: Option<u8>,
+        /// Adresse eines dedizierten Embedding-Servers (None = unverändert lassen —
+        /// wichtig, damit eine ältere UI ohne dieses Feld nicht versehentlich einen
+        /// gesetzten Wert auf leer zurücksetzt).
+        #[serde(default)]
+        embedding_api_base: Option<String>,
     },
     FetchModels { api_key: String },
     GetSkills,
@@ -130,6 +137,7 @@ pub enum BackendMsg {
         top_p: f32,
         top_k: u32,
         compact_percent: u8,
+        embedding_api_base: String,
     },
     ConfigSaved,
     HistoryCleared,
@@ -315,7 +323,7 @@ async fn handle_connection(
     // Embedding-Server (kein --embeddings-Flag) passiert einfach nichts.
     {
         let memory = memory.clone();
-        let api_base = base_config.api_base.clone();
+        let embedding_api_base = base_config.embedding_url().to_string();
         tokio::spawn(async move {
             let missing = memory.lock().unwrap().missing_embeddings();
             if missing.is_empty() {
@@ -323,7 +331,7 @@ async fn handle_connection(
             }
             let mut done = 0usize;
             for (title, text) in missing {
-                let Some(v) = crate::api::embeddings::embed(&api_base, &text).await else {
+                let Some(v) = crate::api::embeddings::embed(&embedding_api_base, &text).await else {
                     return; // Server liefert keine Embeddings → gar nicht weiterprobieren
                 };
                 memory.lock().unwrap().set_embedding(&title, v);
@@ -435,12 +443,13 @@ async fn handle_connection(
                     top_p: cfg.top_p,
                     top_k: cfg.top_k,
                     compact_percent: cfg.compact_percent,
+                    embedding_api_base: cfg.embedding_api_base,
                 });
             }
 
             ElectronMsg::SaveConfig {
                 mode, local_api_base, local_model, openrouter_api_key, openrouter_model,
-                temperature, top_p, top_k, compact_percent,
+                temperature, top_p, top_k, compact_percent, embedding_api_base,
             } => {
                 let effective_percent = {
                     let mut cfg = live_config.lock().unwrap();
@@ -458,6 +467,9 @@ async fn handle_connection(
                     }
                     if let Some(p) = compact_percent {
                         cfg.compact_percent = p.clamp(30, 95);
+                    }
+                    if let Some(url) = embedding_api_base {
+                        cfg.embedding_api_base = url;
                     }
                     if let Err(e) = cfg.save() {
                         warn!("Konfiguration konnte nicht gespeichert werden: {e}");
@@ -511,10 +523,11 @@ async fn handle_connection(
                 });
                 let config = build_runtime_config(&base_config, &live_config.lock().unwrap());
                 start_chat_task(
-                    id, text, config, &workspace, msg_tx.clone(),
+                    id, text, config, workspace.clone(), msg_tx.clone(),
                     approvals.clone(), conversation.clone(), memory.clone(),
                     passwords.clone(), sudo_password.clone(), questions.clone(),
                     running_tasks.clone(), plan_mode, task_abort_flags.clone(), skill,
+                    true,
                 ).await;
             }
 
@@ -581,17 +594,38 @@ async fn handle_connection(
 
 // ── Hilfsfunktionen ───────────────────────────────────────────────────────────
 
+/// Wird der automatisch neu angestoßenen Nachricht vorangestellt, nachdem ein Task
+/// ehrlich aufgegeben hat (siehe unten). Ausformuliert statt nur den alten Text
+/// wortgleich zu wiederholen — der Verlauf ist zwar durch compact_after_give_up
+/// bereits bereinigt, aber die explizite Formulierung stößt einen wirklich frischen
+/// Denkvorgang an, statt bloß denselben (zuvor gescheiterten) Prompt erneut zu senden.
+const AUTO_REIGNITE_PREFIX: &str = "Neuer Versuch, gründlich von vorne: ";
+
 /// Startet einen Task exakt wie eine Chat-Nachricht aus der Electron-UI: Text in
 /// die persistente Conversation eintragen, Runner erzeugen, in running_tasks
 /// verfolgen. Wird sowohl vom WebSocket-Handler (ElectronMsg::Chat) als auch vom
 /// D-Bus-Dienst (SendTask) aufgerufen — beide laufen dadurch durch dieselbe
 /// Pipeline (Genehmigungsdialog, Gesprächsverlauf, UI-Sichtbarkeit über msg_tx).
+///
+/// `auto_retry`: erlaubt EINE automatische Neuzündung, falls der Task ehrlich mit
+/// RETRY_IGNORED_MESSAGE aufgibt (siehe Runner::run/gave_up) — der Nutzer muss die
+/// Aufgabe dann nicht selbst neu abschicken. Live beobachtet 2026-07-10: der Nutzer
+/// wollte genau das ("der muss neu gezündet werden, von alleine"). Die Rekursion
+/// selbst läuft mit `auto_retry=false`, damit maximal EIN automatischer Neuversuch
+/// pro ursprünglicher Anfrage passiert, keine Kettenreaktion.
+///
+/// Gibt ein gebox'tes Future zurück (statt `async fn` direkt), weil die Funktion
+/// sich selbst rekursiv aufruft — ohne Boxing kann der Compiler die (unendlich
+/// verschachtelte) Größe des Rückgabetyps nicht bestimmen. `workspace` ist bewusst
+/// `PathBuf` (nicht `&Path`) statt einer Referenz, damit das zurückgegebene Future
+/// vollständig `'static` ist (nötig für `tokio::spawn`, das den rekursiven Aufruf
+/// selbst wieder in einen `tokio::spawn` einbettet).
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn start_chat_task(
+pub(crate) fn start_chat_task(
     id: String,
     text: String,
     config: AppConfig,
-    workspace: &Path,
+    workspace: PathBuf,
     msg_tx: broadcast::Sender<BackendMsg>,
     approvals: ApprovalMap,
     conversation: ConversationLog,
@@ -603,54 +637,86 @@ pub(crate) async fn start_chat_task(
     plan_mode: bool,
     task_abort_flags: TaskAbortMap,
     skill: Option<String>,
-) {
-    // User-Turn in den persistenten Verlauf eintragen + speichern.
-    // Der Runner liest den Verlauf danach selbst aus der Conversation.
-    {
-        let mut c = conversation.lock().unwrap();
-        c.push_user(&text);
-        let _ = c.save();
-        info!("Chat-Anfrage: id={id}, Verlauf={} Turns", c.turns.len());
-    }
-
-    let task_abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    task_abort_flags.lock().unwrap().insert(id.clone(), task_abort.clone());
-
-    let runner = match Runner::new(
-        id.clone(),
-        config,
-        workspace,
-        msg_tx.clone(),
-        approvals,
-        conversation,
-        memory,
-        passwords,
-        sudo_password,
-        questions,
-        plan_mode,
-        task_abort,
-        skill,
-    ).await {
-        Ok(r) => r,
-        Err(e) => {
-            task_abort_flags.lock().unwrap().remove(&id);
-            let _ = msg_tx.send(BackendMsg::Error {
-                id,
-                message: format!("Runner konnte nicht gestartet werden: {e}"),
-            });
-            return;
+    auto_retry: bool,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        // User-Turn in den persistenten Verlauf eintragen + speichern.
+        // Der Runner liest den Verlauf danach selbst aus der Conversation.
+        {
+            let mut c = conversation.lock().unwrap();
+            c.push_user(&text);
+            let _ = c.save();
+            info!("Chat-Anfrage: id={id}, Verlauf={} Turns", c.turns.len());
         }
-    };
 
-    let running_tasks_cleanup = running_tasks.clone();
-    let task_abort_flags_cleanup = task_abort_flags;
-    let id_cleanup = id.clone();
-    let handle = tokio::spawn(async move {
-        runner.run().await;
-        running_tasks_cleanup.lock().unwrap().remove(&id_cleanup);
-        task_abort_flags_cleanup.lock().unwrap().remove(&id_cleanup);
-    });
-    running_tasks.lock().unwrap().insert(id, handle);
+        let task_abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        task_abort_flags.lock().unwrap().insert(id.clone(), task_abort.clone());
+
+        // Für die mögliche automatische Neuzündung vorher sichern — Runner::new
+        // konsumiert config/skill/approvals/conversation/memory/passwords/
+        // sudo_password/questions gleich per Wert.
+        let retry_config = config.clone();
+        let retry_skill = skill.clone();
+        let retry_workspace = workspace.clone();
+        let retry_approvals = approvals.clone();
+        let retry_conversation = conversation.clone();
+        let retry_memory = memory.clone();
+        let retry_passwords = passwords.clone();
+        let retry_sudo_password = sudo_password.clone();
+        let retry_questions = questions.clone();
+        let retry_running_tasks = running_tasks.clone();
+
+        let runner = match Runner::new(
+            id.clone(),
+            config,
+            &workspace,
+            msg_tx.clone(),
+            approvals,
+            conversation,
+            memory,
+            passwords,
+            sudo_password,
+            questions,
+            plan_mode,
+            task_abort,
+            skill,
+        ).await {
+            Ok(r) => r,
+            Err(e) => {
+                task_abort_flags.lock().unwrap().remove(&id);
+                let _ = msg_tx.send(BackendMsg::Error {
+                    id,
+                    message: format!("Runner konnte nicht gestartet werden: {e}"),
+                });
+                return;
+            }
+        };
+
+        let running_tasks_cleanup = running_tasks.clone();
+        let task_abort_flags_cleanup = task_abort_flags;
+        let id_cleanup = id.clone();
+        let handle = tokio::spawn(async move {
+            let gave_up = runner.run().await;
+            running_tasks_cleanup.lock().unwrap().remove(&id_cleanup);
+            task_abort_flags_cleanup.lock().unwrap().remove(&id_cleanup);
+
+            if gave_up && auto_retry {
+                let retry_id = format!("{id_cleanup}-auto");
+                let retry_text = format!("{AUTO_REIGNITE_PREFIX}{text}");
+                let _ = msg_tx.send(BackendMsg::ChatEcho {
+                    id: retry_id.clone(),
+                    text: retry_text.clone(),
+                });
+                start_chat_task(
+                    retry_id, retry_text, retry_config, retry_workspace, msg_tx,
+                    retry_approvals, retry_conversation, retry_memory, retry_passwords,
+                    retry_sudo_password, retry_questions, retry_running_tasks, plan_mode,
+                    task_abort_flags_cleanup.clone(), retry_skill, false,
+                ).await;
+            }
+        });
+        running_tasks.lock().unwrap().insert(id, handle);
+    })
 }
 
 /// Baut die effektive Laufzeit-Config aus Basis-Config + Live-Einstellungen.
@@ -672,6 +738,12 @@ pub(crate) fn build_runtime_config(base: &AppConfig, live: &HorstConfig) -> AppC
         }
         cfg.api_key = None;
         cfg.model = if live.local_model.is_empty() { None } else { Some(live.local_model.clone()) };
+    }
+
+    // Embedding-Adresse ist von Chat-Modus/-Umschalten unabhängig — eine feste
+    // Infrastruktur-Adresse, kein Teil von local/openrouter.
+    if !live.embedding_api_base.is_empty() {
+        cfg.embedding_api_base = live.embedding_api_base.clone();
     }
 
     // Temperatur-Override (None = Server entscheidet)

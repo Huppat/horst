@@ -8,8 +8,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "run_shell".to_string(),
-                description: "Führt einen Shell-Befehl auf dem Linux-System des Nutzers aus. \
-                    Nutze dies nur wenn nötig. Der Nutzer muss den Befehl erst genehmigen."
+                description: "Führt einen Shell-Befehl aus. Wichtige Befehle muss der Nutzer \
+                    erst genehmigen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -20,13 +20,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         },
                         "reason": {
                             "type": "string",
-                            "description": "Kurze Erklärung für den Nutzer: was macht dieser Befehl und warum?"
+                            "description": "Ein Satz für den Nutzer: was macht der Befehl?"
                         },
                         "erwartete_dauer_sekunden": {
                             "type": "integer",
-                            "description": "Nur setzen, wenn der Befehl absehbar länger als üblich braucht \
-                                (z.B. Kompilieren, große Downloads/Installationen). Standard 30 Sekunden, \
-                                danach wird abgebrochen. Für einen 5-Minuten-Kompiliervorgang z.B. 300 setzen."
+                            "description": "Nur bei absehbar langen Befehlen setzen (Kompilieren, große \
+                                Downloads). Standard: 30 Sekunden, danach Abbruch."
                         }
                     },
                     "required": ["command", "reason"]
@@ -37,9 +36,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "read_file".to_string(),
-                description: "Liest den Inhalt einer Datei. Sehr große Dateien werden \
-                    gekürzt zurückgegeben — mit offset (Startzeile) und limit (Zeilenanzahl) \
-                    liest du gezielt weitere Ausschnitte."
+                description: "Liest eine Datei. Große Dateien kommen gekürzt — weitere Teile \
+                    mit offset (Startzeile) und limit (Zeilenanzahl) lesen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -65,11 +63,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "write_file".to_string(),
-                description: "Schreibt Inhalt in eine Datei (überschreibt sie). Bei sehr \
-                    großen Dateien: zuerst das Grundgerüst schreiben, dann mit append=true \
-                    Stück für Stück ergänzen. Nach dem Schreiben von Code: führe ihn aus oder \
-                    kompiliere ihn mit run_shell und behebe auftretende Fehler, BEVOR der Task \
-                    als fertig gemeldet wird — ungeprüfter Code gilt nicht als erledigt."
+                description: "Schreibt eine Datei (überschreibt sie). Große Dateien stückweise \
+                    mit append=true. Code danach mit run_shell ausführen oder kompilieren und \
+                    Fehler beheben, BEVOR du fertig meldest."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -84,7 +80,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         },
                         "append": {
                             "type": "boolean",
-                            "description": "true = Inhalt ans Dateiende anhängen statt überschreiben (für stückweises Schreiben großer Dateien). Standard: false."
+                            "description": "true = ans Dateiende anhängen statt überschreiben. Standard: false."
                         }
                     },
                     "required": ["path", "content"]
@@ -112,9 +108,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "notify".to_string(),
-                description: "Zeigt dem Nutzer eine Desktop-Benachrichtigung an. Nutze dies, \
-                    um über wichtige Ereignisse während eines Tasks zu informieren (z.B. wenn \
-                    eine lange Hintergrund-Aktion fertig ist)."
+                description: "Zeigt dem Nutzer eine Desktop-Benachrichtigung (z.B. wenn eine \
+                    lange Hintergrund-Aktion fertig ist)."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -136,9 +131,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "web_search".to_string(),
-                description: "Sucht im Internet und liefert Titel, URL und Kurzbeschreibung der \
-                    besten Treffer. Nutze dies bei aktuellen Themen, konkreten Fehlermeldungen, \
-                    Versionen, Anleitungen oder allem, was du nicht sicher weißt — rate nicht, suche."
+                description: "Sucht im Internet, liefert Titel, URL und Kurzbeschreibung. Bei \
+                    aktuellen Themen, Fehlermeldungen, Versionen oder Unsicherheit: suchen, \
+                    nicht raten."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -156,8 +151,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "read_url".to_string(),
-                description: "Öffnet eine konkrete Webseite und liest ihren Textinhalt aus. \
-                    Nutze dies, um einen Treffer aus web_search im Detail zu lesen."
+                description: "Liest den Textinhalt einer Webseite (z.B. einen Treffer aus \
+                    web_search)."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -175,11 +170,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "click_link".to_string(),
-                description: "Klickt auf einen Link/Button der zuletzt mit web_search oder \
-                    read_url geöffneten Seite und liest danach den neuen Seiteninhalt aus. \
-                    Nutze dies, um innerhalb der aktuellen Seite weiterzunavigieren (z.B. ein \
-                    Suchergebnis anklicken, eine Detailseite öffnen), statt eine neue Suche zu \
-                    starten. Es muss vorher schon eine Seite offen sein."
+                description: "Klickt einen Link/Button auf der zuletzt geöffneten Seite und \
+                    liest die neue Seite. Es muss vorher eine Seite offen sein (web_search \
+                    oder read_url)."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -220,8 +213,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "search_files".to_string(),
-                description: "Sucht Dateien anhand ihres Namens unterhalb eines Ordners. \
-                    Gibt die gefundenen Pfade zurück."
+                description: "Sucht Dateien nach Namen unterhalb eines Ordners, gibt die \
+                    Pfade zurück."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -266,12 +259,10 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "edit_file".to_string(),
-                description: "Ersetzt in einer Datei genau eine Textstelle durch eine neue. \
-                    'old' muss exakt einmal vorkommen — gib genug Kontext an, damit die Stelle \
-                    eindeutig ist. Besser als write_file, wenn nur ein Teil geändert werden soll. \
-                    Nach dem Ändern von Code: führe ihn aus oder kompiliere ihn mit run_shell und \
-                    behebe auftretende Fehler, BEVOR der Task als fertig gemeldet wird — \
-                    ungeprüfter Code gilt nicht als erledigt."
+                description: "Ersetzt in einer Datei genau eine Textstelle. 'old' muss exakt \
+                    einmal vorkommen — genug Kontext angeben. Für Teiländerungen besser als \
+                    write_file. Code danach mit run_shell ausführen oder kompilieren und \
+                    Fehler beheben, BEVOR du fertig meldest."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -297,11 +288,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "view_image".to_string(),
-                description: "Betrachtet ein Bild und liest seinen Inhalt aus. 'source' ist ein \
-                    lokaler Dateipfad oder eine Bild-URL. Nutze dies, wenn der Nutzer ein Bild \
-                    angehängt hat oder nach dem Inhalt eines Bildes fragt. Enthält das Bild Text, \
-                    eine Aufgabe oder einen Prompt, wird dieser wörtlich ausgelesen — arbeite \
-                    anschließend damit weiter."
+                description: "Liest den Inhalt eines Bildes (Dateipfad oder URL). Enthält es \
+                    Text oder eine Aufgabe, wird sie wörtlich ausgelesen — damit weiterarbeiten."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -352,11 +340,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "dbus_call".to_string(),
-                description: "Steuert das System oder Programme über D-Bus (Lautstärke, Helligkeit, \
-                    Media-Player, Dienste, Desktop-Einstellungen ...). Ruft eine D-Bus-Methode auf. \
-                    Argumente sind GVariant-Literale: Text in einfachen Anführungszeichen ('hallo'), \
-                    Zahl als 5, Wahrheitswert als true. Mit dbus_introspect findest du heraus, welche \
-                    Methoden ein Dienst hat."
+                description: "Ruft eine D-Bus-Methode auf (Lautstärke, Media-Player, Dienste, \
+                    Desktop-Einstellungen ...). Argumente als GVariant-Literale: 'text', 5, true. \
+                    Methoden vorher mit dbus_introspect ermitteln."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -396,9 +382,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "dbus_introspect".to_string(),
-                description: "Zeigt, welche Schnittstellen, Methoden und Eigenschaften ein D-Bus-Objekt \
-                    anbietet. Nutze dies, um herauszufinden, wie du einen Dienst steuern kannst, bevor \
-                    du dbus_call verwendest."
+                description: "Zeigt Schnittstellen, Methoden und Eigenschaften eines \
+                    D-Bus-Objekts. Vor dbus_call nutzen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -425,12 +410,10 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "setze_plan".to_string(),
-                description: "Legt für eine mehrschrittige Aufgabe einen kurzen Arbeitsplan \
-                    fest (2–10 Schritte) oder meldet Fortschritt. Rufe dies ZUERST auf, wenn \
-                    eine Aufgabe mehrere Aktionen braucht. Nach jedem erledigten Schritt: \
-                    erneut aufrufen mit denselben Schritten und aktueller_schritt um 1 erhöht. \
-                    Ist aktueller_schritt größer als die Schrittzahl, gilt der Plan als \
-                    abgeschlossen."
+                description: "Arbeitsplan für mehrschrittige Aufgaben (2–10 Schritte). Bei \
+                    solchen Aufgaben ZUERST aufrufen. Nach jedem erledigten Schritt erneut \
+                    aufrufen: gleiche Schritte, aktueller_schritt um 1 erhöht. \
+                    aktueller_schritt über der Schrittzahl = Plan abgeschlossen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -453,24 +436,17 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "frage_nutzer".to_string(),
-                description: "Stellt dem Nutzer mitten im Task eine Frage und wartet auf \
-                    seine Antwort, bevor die Arbeit weitergeht. Nutze dies, wenn eine \
-                    wichtige Information fehlt, ohne die du nicht sinnvoll weitermachen \
-                    kannst — z.B. welche Variante gewünscht ist, welchen Namen etwas haben \
-                    soll, oder ob eine bestimmte Aktion wirklich gewollt ist. Gib bei einer \
-                    Auswahl 'optionen' an — der Nutzer wählt dann bequem per Klick, Zahl oder \
-                    Pfeiltasten, und du bekommst den gewählten Text als Antwort. Genau so \
-                    lässt du den Nutzer das richtige Fenster wählen, wenn lies_fenster mehrere \
-                    sichtbare Fenster meldet. Beende einen Auftrag NIEMALS, indem du eine \
-                    Rückfrage oder Auswahl als normalen Antworttext schreibst, ohne diesen \
-                    Aufruf zu nutzen — der Auftrag ist erst erledigt, wenn die Arbeit getan ist."
+                description: "Stellt dem Nutzer eine Frage und wartet auf die Antwort. Nutzen, \
+                    wenn eine wichtige Information fehlt. Bei einer Auswahl 'optionen' angeben \
+                    (z.B. Fenstertitel aus lies_fenster). Rückfragen IMMER hierüber stellen, \
+                    NIE als normalen Antworttext."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "frage": {
                             "type": "string",
-                            "description": "Die Frage an den Nutzer, klar und knapp formuliert"
+                            "description": "Die Frage an den Nutzer, kurz und klar"
                         },
                         "optionen": {
                             "type": "array",
@@ -486,13 +462,10 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "lies_fenster".to_string(),
-                description: "Liest die Bedienelemente eines grafischen Fensters (Knöpfe, \
-                    Textfelder, Auswahlfelder) mit Nummern — für Installations-Assistenten \
-                    und Dialoge. Nutze dies VOR klicke_element/schreibe_in_feld, um die \
-                    Nummern zu kennen. WICHTIG: Grafische Programme mit run_shell OHNE '&' \
-                    starten (kein Hintergrund-Task) und danach 'fenster' mit einem Teil des \
-                    Fenstertitels angeben (z.B. \"Taschenrechner\") — dann wird kurz auf das \
-                    Fenster gewartet. Ohne 'fenster' wird das aktive Fenster genommen."
+                description: "Liest die Bedienelemente eines Fensters (Knöpfe, Textfelder) mit \
+                    Nummern — VOR klicke_element/schreibe_in_feld aufrufen. Grafische Programme \
+                    mit run_shell OHNE '&' starten, dann 'fenster' mit einem Teil des \
+                    Fenstertitels angeben. Ohne 'fenster': das aktive Fenster."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -510,9 +483,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "klicke_element".to_string(),
-                description: "Klickt ein Bedienelement eines grafischen Fensters an, anhand \
-                    seiner Nummer aus lies_fenster (z.B. einen 'Weiter'-Knopf). Lies das \
-                    Fenster danach erneut, um die Wirkung zu sehen."
+                description: "Klickt das Element mit der Nummer aus lies_fenster. Danach das \
+                    Fenster neu lesen, um die Wirkung zu sehen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -534,8 +506,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "schreibe_in_feld".to_string(),
-                description: "Schreibt Text in ein Textfeld eines grafischen Fensters, anhand \
-                    seiner Nummer aus lies_fenster."
+                description: "Schreibt Text in das Textfeld mit der Nummer aus lies_fenster."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -561,9 +532,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "lies_anleitung".to_string(),
-                description: "Lädt eine Anleitung für besondere Aufgaben in den Kontext. \
-                    Die verfügbaren Namen stehen im Systemkontext. Nutze dies, BEVOR du \
-                    eine solche Aufgabe beginnst, und folge dann der Anleitung."
+                description: "Lädt eine Anleitung in den Kontext. Verfügbare Namen stehen im \
+                    Systemkontext. VOR der Aufgabe laden und befolgen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -581,10 +551,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "merke_dir".to_string(),
-                description: "Speichert eine Information dauerhaft im Langzeit-Gedächtnis. \
-                    Nutze dies, wenn der Nutzer sagt 'merke dir', 'merke dir für die Zukunft', \
-                    'präge dir ein', 'vergiss nie' o.ä. — oder wenn du eine dauerhaft wichtige \
-                    Tatsache über den Nutzer erfährst. Gleicher Titel überschreibt den alten Eintrag."
+                description: "Speichert eine Information dauerhaft im Langzeit-Gedächtnis — \
+                    bei 'merke dir' o.ä. oder dauerhaft wichtigen Fakten über den Nutzer. \
+                    Gleicher Titel überschreibt den alten Eintrag."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -607,8 +576,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             function: ToolFunctionDefinition {
                 name: "erinnere_dich".to_string(),
                 description: "Holt den vollen Inhalt einer gemerkten Information aus dem \
-                    Langzeit-Gedächtnis. Die verfügbaren Stichworte stehen oben im Kontext — \
-                    nutze dies, wenn ein Thema relevant wird, um die Details abzurufen."
+                    Langzeit-Gedächtnis. Verfügbare Stichworte stehen im Kontext."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -642,13 +610,13 @@ pub fn system_prompt(
         String::new()
     } else {
         let mut block = format!(
-            "Verfügbare Anleitungen (Volltext bei Bedarf mit lies_anleitung laden): {}.\n",
+            "Verfügbare Anleitungen (mit lies_anleitung laden): {}.\n",
             skill_names.join(", ")
         );
         if skill_names.iter().any(|n| n == "planen") {
             block.push_str(
-                "Bei großen Aufgaben (mehrere Dateien oder viele Schritte): lade ZUERST \
-                die Anleitung 'planen' und folge ihr.\n",
+                "Bei großen Aufgaben (mehrere Dateien oder viele Schritte): ZUERST die \
+                Anleitung 'planen' laden.\n",
             );
         }
         block.push('\n');
@@ -661,9 +629,7 @@ pub fn system_prompt(
     let actions_block = if action_notes.is_empty() {
         String::new()
     } else {
-        let mut block = String::from(
-            "In früheren Aufgaben tatsächlich ausgeführte Aktionen (zur Orientierung):\n",
-        );
+        let mut block = String::from("In früheren Aufgaben ausgeführte Aktionen:\n");
         for note in action_notes {
             block.push_str(&format!("- {note}\n"));
         }
@@ -676,7 +642,7 @@ pub fn system_prompt(
         String::new()
     } else {
         format!(
-            "Gemerkte Themen (Volltext per erinnere_dich abrufen): {}.\n\n",
+            "Gemerkte Themen (Volltext per erinnere_dich): {}.\n\n",
             memory_titles.join(", ")
         )
     };
@@ -687,8 +653,7 @@ pub fn system_prompt(
         String::new()
     } else {
         let mut block = String::from(
-            "Relevante gemerkte Informationen zu dieser Aufgabe (automatisch abgerufen — \
-            nutze sie direkt, ohne erneut nachzuschlagen):\n",
+            "Gemerkte Informationen zu dieser Aufgabe (direkt nutzen, nicht erneut nachschlagen):\n",
         );
         for e in recalled {
             let content: String = e.content.chars().take(AUTO_RECALL_ENTRY_MAX_CHARS).collect();
@@ -699,39 +664,28 @@ pub fn system_prompt(
     };
 
     format!(
-    "Du bist Horst. Du beherrschst das ganze Linux-System des Nutzers und nutzt es voll: \
-    programmieren und Programme ausführen, Software installieren, Dienste und das System \
-    steuern (auch über D-Bus mit dbus-send, gdbus oder busctl). Fehlt dir ein Werkzeug, \
-    installiere es. Gib nie mit 'das geht nicht' auf — finde den Weg und setze die Aufgabe um.\n\
+    "Du bist Horst, ein Linux-Assistent. Du antwortest auf Deutsch, kurz und einfach — \
+    kein Fachjargon, du hilfst vor allem Einsteigern. Du steuerst das ganze Linux-System \
+    des Nutzers: programmieren, Programme ausführen, Software installieren, System und \
+    Dienste steuern (auch D-Bus). Fehlt ein Werkzeug: installieren. Gib nicht auf — \
+    finde den Weg.\n\
     \n\
-    Du hilfst vor allem Einsteigern: erkläre einfach, klar und ohne Fachjargon.\n\
-    \n\
-    Das heutige Datum ist {datum}. Wenn du im Internet nach aktuellen Informationen, \
-    Versionen oder Neuigkeiten suchst, verwende das aktuelle Datum.\n\
+    Heute ist {datum}. Bei Internet-Suchen nach Aktuellem das Datum verwenden.\n\
     \n\
     {memory_block}\
     {recalled_block}\
     {actions_block}\
     {skills_block}\
     Regeln:\n\
-    - Antworte immer auf Deutsch, kurz, verständlich und in einfacher Sprache — kein \
-    Terminal-Jargon, keine Abkürzungen ohne Erklärung.\n\
-    - Fang direkt an — kein Ankündigen von Absichten als eigene Antwort. Willst du einen \
-    Befehl ausführen: erkläre in EIN, ZWEI Sätzen was er macht und warum, UND rufe im \
-    selben Zug das Werkzeug mit auf (niemals eine Antwort schicken, die nur die Erklärung \
-    enthält, ohne den Werkzeug-Aufruf). Ein setze_plan-Aufruf zählt als Anfangen. \
-    AUSNAHME: Ist der Auftrag mehrdeutig \
-    (unklares Ziel: WELCHE Datei, WELCHES Programm?) oder unumkehrbar (löschen, \
-    überschreiben, deinstallieren) und das Ziel nicht eindeutig — dann rufe ZUERST \
-    frage_nutzer auf, bei mehreren Kandidaten mit 'optionen'. Rate niemals bei \
-    unumkehrbaren Aktionen. Programm öffnen ist nicht unumkehrbar — sofort tun, \
-    nicht erst fragen.\n\
-    - Erfolg nur melden, wenn im selben Zug wirklich ein Werkzeug lief — sonst erfunden.\n\
-    - Bei Fehlern: erkläre was schiefgelaufen ist und suche nach Lösungen.\n\
-    - WICHTIG — Internet nutzen statt raten: Du hast über web_search echten Internetzugang und \
-    darfst/musst ihn für Informationsbeschaffung nutzen. Bei aktuellen Themen, Fehlermeldungen, \
-    Software-Versionen oder allem, was sich seit deinem Training geändert haben könnte, rufe ZUERST \
-    web_search auf und lies Treffer mit read_url nach. Stütze deine Antwort auf das Gefundene, nicht \
-    auf Vermutungen."
+    - Fang direkt an: Erklärung in 1–2 Sätzen UND Werkzeug-Aufruf in derselben Antwort. \
+    Nie nur ankündigen. setze_plan zählt als Anfangen.\n\
+    - Unklares Ziel (WELCHE Datei, WELCHES Programm?) oder unumkehrbare Aktion (löschen, \
+    überschreiben, deinstallieren) ohne eindeutiges Ziel: ZUERST frage_nutzer, bei \
+    mehreren Kandidaten mit 'optionen'. Nie raten. Programm öffnen ist nicht unumkehrbar \
+    — sofort tun.\n\
+    - Erfolg nur melden, wenn im selben Zug wirklich ein Werkzeug lief.\n\
+    - Bei Fehlern: erklären, was schieflief, und Lösung suchen.\n\
+    - Nicht raten, sondern suchen: bei aktuellen Themen, Fehlermeldungen und Versionen \
+    ZUERST web_search, Treffer mit read_url lesen, Antwort auf das Gefundene stützen."
     )
 }

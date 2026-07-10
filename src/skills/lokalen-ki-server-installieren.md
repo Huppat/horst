@@ -1,10 +1,8 @@
 # Anleitung: Lokalen KI-Server installieren (llama.cpp)
 
-Nutze diese Anleitung, wenn der Nutzer AUSDRÜCKLICH llama.cpp will — für alle
-anderen sind fertige Programme (Ollama, LM Studio, siehe Einstellungen) der
-einfachere Weg. Ablauf: Hardware prüfen → Abhängigkeiten → kompilieren → Modell
-laden → starten → Horsti umstellen. Informiere den Nutzer VORHER über Dauer
-(10–30 Minuten Kompilieren) und Speicherbedarf (Modell 3–20 GB).
+Nur wenn der Nutzer AUSDRÜCKLICH llama.cpp will — sonst sind fertige Programme
+(Ollama, LM Studio) der einfachere Weg. Nutzer VORHER informieren: 10–30 Minuten
+Kompilieren, Modell 3–20 GB Download.
 
 ## 1. Hardware erkennen
 - `nvidia-smi` funktioniert → NVIDIA-GPU: CUDA-Build. Prüfe auch `nvcc --version`;

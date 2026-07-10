@@ -18,6 +18,25 @@ ACTIONABLE_ROLES = {
     'list item', 'spin button', 'slider',
 }
 
+# Harte Sperre gegen versehentliches Abmelden/Herunterfahren über einen GUI-Klick.
+# safety.rs (Shell) und dbus.rs (D-Bus) haben je eine eigene Sperre für genau dieses
+# Risiko ("Lehre aus dem Cinnamon-Logout-Vorfall") — klicke_element lief bisher OHNE
+# jede Prüfung, welches Element getroffen wird. Dritter Weg, dieselbe Lehre.
+FORBIDDEN_CLICK_KEYWORDS = (
+    # Deutsch
+    'abmelden', 'ausloggen', 'sitzung beenden', 'sitzung schließen',
+    'herunterfahren', 'ausschalten', 'neu starten', 'neustart',
+    'energie sparen', 'ruhezustand', 'bereitschaft',
+    # Englisch
+    'log out', 'logout', 'log off', 'sign out', 'sign off',
+    'end session', 'shut down', 'shutdown', 'power off', 'poweroff',
+    'restart', 'reboot', 'suspend', 'hibernate',
+)
+
+def is_forbidden_click_target(name):
+    lowered = (name or '').strip().lower()
+    return bool(lowered) and any(kw in lowered for kw in FORBIDDEN_CLICK_KEYWORDS)
+
 def st(node, name):
     try:
         return node.get_state_set().contains(getattr(Atspi.StateType, name))
@@ -115,12 +134,9 @@ def no_window_error():
     if wins:
         liste = '; '.join(wins[:15])
         return ("FEHLER: Zielfenster nicht gefunden. Sichtbare Fenster: " + liste +
-                ". Gib den passenden Titel als 'fenster' mit. Wenn unklar ist, welches "
-                "gemeint ist, frage den Nutzer mit frage_nutzer und diesen Fenstertiteln "
-                "als 'optionen'.")
-    return ("FEHLER: AT-SPI sieht kein einziges Fenster. Entweder ist noch keins offen, "
-            "oder die Accessibility-Bridge greift noch nicht — dann das Zielprogramm einmal "
-            "neu starten.")
+                ". Passenden Titel als 'fenster' mitgeben. Bei Unklarheit: frage_nutzer "
+                "mit diesen Titeln als 'optionen'.")
+    return ("FEHLER: AT-SPI sieht kein Fenster. Zielprogramm ggf. einmal neu starten.")
 
 def walk(node, out, depth=0):
     """DFS in stabiler Reihenfolge — identisch bei read und click."""
@@ -187,6 +203,13 @@ def cmd_click(n, name_filter=None):
     if n < 1 or n > len(items):
         return f"FEHLER: Element {n} gibt es nicht (Fenster hat {len(items)} bedienbare Elemente). Lies das Fenster neu."
     el = items[n - 1]
+    try:
+        name = el.get_name() or ''
+    except Exception:
+        name = ''
+    if is_forbidden_click_target(name):
+        return (f'GESPERRT: "{name}" sieht nach Abmelden/Herunterfahren/Neustart aus — '
+                'blockiert, keine Ausnahme. Frage den Nutzer.')
     try:
         el.do_action(0)
         return f'Geklickt: {el.get_role_name()} "{el.get_name() or ""}"'

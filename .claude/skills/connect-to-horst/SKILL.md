@@ -107,6 +107,33 @@ Wichtige Nachrichtentypen, auf die du reagieren musst, sonst hängt der Task:
 - `password_request` → `{"type":"password","id":"t1","value":"..."}` senden (im unbeaufsichtigten
   Testlauf besser `cancel` senden statt echter Zugangsdaten)
 
+## Standardmodus beim Live-Mitlesen
+
+Sagt der Nutzer sinngemäß "connecte dich und guck mit" oder "schau, was Horst gerade macht",
+gilt ohne weitere Ansage:
+
+- **Gefiltert UND erklärt, nicht roh.** Nur die bedeutsamen Ereignistypen durchreichen
+  (`llm_tool_call`, `tool_result`, `round_start`, `compaction_event`, `question_request`,
+  `done`, `error` — siehe unten) und zu jedem in eigenen Worten sagen, was es bedeutet
+  (z.B. "Retry Stufe 3, das Modell hat wieder nur Text ohne Werkzeug geliefert" statt nur die
+  Zeile durchzureichen). Den kompletten Rohstream (inkl. `token`, `chat_echo`) nur zeigen, wenn
+  der Nutzer das ausdrücklich verlangt ("ich will den RAW-Stream sehen").
+- **Nicht schweigend beobachten.** "Still mitlesen" heißt: keine eigenen Test-Tasks
+  reinschicken (siehe unten) — nicht, dass nichts gemeldet wird. Jedes bedeutsame Ereignis kurz
+  einordnen, während es passiert, nicht erst am Ende zusammenfassen.
+- **Nur beobachten, nichts einspeisen**, solange nicht ausdrücklich nach einem Test gefragt
+  wird (siehe Memory `keine-testinstanzen-reflexartig`) — der Nutzer arbeitet an seiner echten
+  Sitzung, kein Grund, selbst Tasks zu senden.
+
+Technisch: ein `Monitor` auf die Ausgabedatei des Sniffer-Hintergrundprozesses mit einem
+`grep -E --line-buffered` auf die bedeutsamen Zeilen, `persistent: true` für die Dauer der
+Sitzung. Beispiel-Filter (an die tatsächlichen Präfixe des jeweiligen Sniffer-Skripts anpassen):
+
+```bash
+tail -f -n 0 <sniffer-output> | grep -E --line-buffered \
+  "CHAT|TOOL_CALL|TOOL_RESULT|RETRY-RUNDE|KOMPAKTIERUNG|RUECKFRAGE|DONE|ERROR"
+```
+
 ## Was du im Nachrichtenstrom siehst
 
 Jede Server→Client-Nachricht trägt ein `seq`-Feld (globale, monoton steigende Nummer) zur

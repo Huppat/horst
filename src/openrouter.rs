@@ -25,6 +25,12 @@ pub struct HorstConfig {
     #[serde(default)]
     pub local_model: String,
 
+    /// Adresse eines dedizierten Embedding-Servers (leer = Chat-Server mitverwenden,
+    /// siehe `AppConfig::embedding_url`). Unabhängig vom Modus (local/openrouter) —
+    /// eine feste Infrastruktur-Adresse, kein Teil des Chat-Umschaltens.
+    #[serde(default)]
+    pub embedding_api_base: String,
+
     /// OpenRouter API-Key.
     #[serde(default)]
     pub openrouter_api_key: String,
@@ -69,6 +75,7 @@ impl Default for HorstConfig {
             mode: default_mode(),
             local_api_base: default_api_base(),
             local_model: String::new(),
+            embedding_api_base: String::new(),
             openrouter_api_key: String::new(),
             openrouter_model: String::new(),
             temperature: None,

@@ -115,8 +115,8 @@ impl Runner {
                     return out.content;
                 }
                 format!(
-                    "{}\n[Ausschnitt: Zeilen {}–{} von {} ({} Zeichen gesamt). \
-                    Weitere Teile mit offset/limit lesen oder mit search_in_files gezielt suchen.]",
+                    "{}\n[Ausschnitt: Zeilen {}–{} von {} ({} Zeichen). Weiter mit \
+                    offset/limit oder search_in_files.]",
                     out.content, out.start_line, out.end_line, out.total_lines, out.total_chars
                 )
             }

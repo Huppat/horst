@@ -195,9 +195,8 @@ impl Runner {
         // über stdin ein und wartet auf die Ausgabe-Pipes — ein Hintergrund-Daemon hält
         // die offen oder stirbt still (live beobachtet mit 'sudo ./FirewallGuard &').
         if uses_sudo && command.trim_end().ends_with('&') {
-            return "FEHLER: Hintergrund-Ausführung (&) zusammen mit sudo wird nicht \
-                unterstützt. Starte den Befehl ohne '&' im Vordergrund — oder ohne sudo, \
-                wenn er im Hintergrund laufen soll."
+            return "FEHLER: '&' zusammen mit sudo wird nicht unterstützt. Ohne '&' im \
+                Vordergrund ausführen — oder ohne sudo, wenn Hintergrund nötig."
                 .to_string();
         }
 
@@ -233,9 +232,8 @@ impl Runner {
                 if result.is_empty() {
                     result = format!("Befehl abgeschlossen (Exit-Code {})", output.status);
                 } else if looks_binary(&result) {
-                    result = "FEHLER: Die Ausgabe enthält Binärdaten und wird nicht angezeigt \
-                        (z.B. eine kompilierte Datei oder ein .debug-Symbol-Archiv). Nutze \
-                        stattdessen 'file <pfad>' um den Dateityp zu bestimmen."
+                    result = "FEHLER: Ausgabe enthält Binärdaten — nicht angezeigt. Dateityp \
+                        mit 'file <pfad>' bestimmen."
                         .to_string();
                 }
                 // Exit-Code ≠ 0 klar als Fehler kennzeichnen — stdout und stderr

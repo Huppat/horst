@@ -326,10 +326,24 @@ fn normalize_preferred_commands(command: &str) -> String {
     out = bound_unbounded_ping_command(&out);
 
     if should_timeout_foreground_command(&out) {
-        out = format!("timeout --preserve-status 15s {}", out);
+        // `timeout` exect sein Argument direkt (execvp), OHNE eine Shell dazwischen.
+        // Bei einem mehrteiligen Befehl, dessen erster Teil ein Shell-Builtin ist
+        // (cd, export, source, ...), schlägt das fehl — "timeout: der Befehl »cd«
+        // konnte nicht ausgeführt werden", weil `cd` keine echte Programmdatei ist,
+        // die execvp finden kann (live beobachtet 2026-07-10 bei "cd /pfad && ...").
+        // Fix: den kompletten Originalbefehl in eine eigene `bash -c` einpacken —
+        // timeout exect dann ein echtes Programm (bash), das intern Builtins und
+        // Verkettungen (&&, ;, ...) korrekt behandelt.
+        out = format!("timeout --preserve-status 15s bash -c {}", shell_quote(&out));
     }
 
     out
+}
+
+/// Einfaches POSIX-Single-Quoting, um einen kompletten Shell-Befehl sicher als EIN
+/// Argument (z.B. an `bash -c`) weiterzureichen.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn bound_unbounded_ping_command(command: &str) -> String {

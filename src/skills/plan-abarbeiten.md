@@ -1,28 +1,20 @@
 # Anleitung: Plan abarbeiten
 
-Gilt, sobald eine plan.md existiert (selbst geschrieben oder vom Nutzer vorgegeben).
+Gilt, sobald eine plan.md existiert.
 
-1. Plan einmal ganz lesen, BEVOR du anfängst. Hast du Bedenken (ein Schritt
-   unklar, eine Einschränkung widerspricht der Aufgabe) — das JETZT ansprechen,
-   nicht erst mittendrin merken.
-2. Übernimm die Schritte mit setze_plan (gleiche Reihenfolge wie in plan.md).
-3. Arbeite Schritt für Schritt: erst die Änderung, dann SOFORT den Prüf-Befehl
-   aus dem Plan ausführen. Fehler beheben, bevor du weitergehst.
-4. Nach jedem erledigten Schritt: in plan.md ein ✔ vor den Schritt setzen
-   (edit_file) und setze_plan mit dem nächsten aktueller_schritt aufrufen.
-5. Am Ende: alle Prüf-Befehle noch einmal laufen lassen und dem Nutzer kurz
-   melden, was entstanden ist.
+1. Plan ganz lesen, BEVOR du anfängst. Bedenken sofort ansprechen, nicht
+   mittendrin.
+2. Schritte mit setze_plan übernehmen (gleiche Reihenfolge wie plan.md).
+3. Pro Schritt: Änderung machen, SOFORT den Prüf-Befehl ausführen, Fehler
+   beheben, erst dann weiter.
+4. Nach jedem Schritt: ✔ in plan.md setzen (edit_file) und setze_plan mit dem
+   nächsten aktueller_schritt aufrufen.
+5. Am Ende: alle Prüf-Befehle nochmal laufen lassen, dem Nutzer kurz melden.
 
 Regeln:
-- plan.md ist die Wahrheit — weicht die Realität ab, zuerst plan.md anpassen,
-  dann weiterarbeiten.
-- Bei einer Blockade (fehlende Abhängigkeit, unklare Anweisung, ein Prüf-Befehl
-  schlägt wiederholt fehl): anhalten und beim Nutzer nachfragen — nicht raten
-  und einfach weitermachen.
+- plan.md ist die Wahrheit — bei Abweichung erst plan.md anpassen, dann weiter.
+- Bei Blockade (fehlende Abhängigkeit, unklare Anweisung, Prüf-Befehl scheitert
+  wiederholt): anhalten und frage_nutzer. Nicht raten.
 
-## Wiederaufnahme nach Unterbrechung
-Fragt der Nutzer "Wo waren wir?" oder wirkt der Kontext lückenhaft (z.B. nach
-einer Verlaufs-Verdichtung): zuerst prüfen, ob im Projektordner eine plan.md
-existiert (list_dir/read_file). Die ✔-Markierungen darin zeigen den echten
-Stand — darauf stützen, statt zu raten oder den Nutzer alles neu erklären zu
-lassen.
+Wiederaufnahme ("Wo waren wir?", Kontext lückenhaft): plan.md lesen — die
+✔-Markierungen zeigen den echten Stand.

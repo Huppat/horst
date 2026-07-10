@@ -15,7 +15,7 @@ impl Runner {
         // Embedding VOR dem Lock holen (Mutex nie über await halten). Best effort:
         // ohne Embedding-Server wird der Eintrag trotzdem gespeichert.
         let embedding = crate::api::embeddings::embed(
-            &self.config.api_base,
+            self.config.embedding_url(),
             &crate::memory::embed_text(&titel, &inhalt),
         )
         .await;

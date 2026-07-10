@@ -93,36 +93,55 @@ const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich
 
 /// Anweisung, die bei aktiviertem Plan-Modus für den ganzen Task an die System-
 /// Nachricht angehängt wird (temporary_instruction, wie plan_reminder).
-const PLAN_MODE_INSTRUCTION: &str = "Der Nutzer hat den Plan-Modus für diese \
-    Aufgabe aktiviert: Stelle ZUERST mehrere gezielte Klärungsfragen über \
-    frage_nutzer, eine nach der anderen (Ziel, Einschränkungen, \
-    Erfolgskriterium) — nicht alle auf einmal. Schlage danach kurz deinen \
-    Ansatz vor und hol dir eine Bestätigung. Rufe ERST DANACH setze_plan auf \
-    und beginne mit der Umsetzung.";
+const PLAN_MODE_INSTRUCTION: &str = "Plan-Modus: ZUERST einzeln Klärungsfragen \
+    über frage_nutzer (Ziel, Einschränkungen, Erfolgskriterium). Dann Ansatz \
+    vorschlagen und bestätigen lassen. ERST DANACH setze_plan und Umsetzung.";
 
 /// Einmaliger Hinweis für die erste Runde eines Tasks, wenn die letzte Antwort des
 /// vorigen Tasks mit einem Fragezeichen endete — der Nutzer antwortet darauf oft nur
 /// kurz ("ja"), und ohne diesen Anstoß behauptet das Modell gern einen Erfolg, statt
 /// die zuvor vorgeschlagene Aktion tatsächlich per Werkzeug auszuführen.
-const PENDING_QUESTION_INSTRUCTION: &str = "Deine letzte Antwort im vorigen Task endete \
-    mit einer Frage an den Nutzer. Diese Nachricht ist vermutlich seine Antwort darauf. \
-    Falls das eine Zustimmung zu einer vorgeschlagenen Aktion ist: führe sie JETZT mit \
-    einem echten Werkzeug-Aufruf aus. Melde eine Aktion niemals als erledigt, ohne sie \
-    in genau dieser Antwort per Werkzeug ausgeführt zu haben.";
+const PENDING_QUESTION_INSTRUCTION: &str =
+    "Vorige Antwort endete mit einer Frage. Falls Zustimmung: Werkzeug SOFORT aufrufen, \
+    nicht nur behaupten.";
 
-/// Einmaliger Retry, wenn trotz PENDING_QUESTION_INSTRUCTION wieder kein Werkzeug
-/// aufgerufen wurde — rein technisch geprüft (tool_calls leer), kein Wortlaut-Raten.
-const PENDING_QUESTION_RETRY_INSTRUCTION: &str =
-    "Du hast kein Werkzeug aufgerufen. Tu es jetzt WIRKLICH!";
+/// Obergrenze für die eskalierenden Nudge-Versuche unten (pending_question ODER
+/// no_tool_used — beide teilen sich denselben Zähler und dieselbe Eskalationsreihe).
+const MAX_NO_ACTION_RETRIES: usize = 5;
 
-/// Einmaliger Retry, wenn ein Task bisher noch KEIN einziges Werkzeug aufgerufen hat
-/// und die Antwort trotzdem als fertig durchgehen würde — z.B. eine Aktion melden,
-/// ohne sie ausgeführt zu haben. Rein technisch geprüft (noch nie ein Tool-Call in
-/// diesem Task), kein Raten am Wortlaut der Antwort.
-const NO_TOOL_USED_RETRY_INSTRUCTION: &str =
-    "Du hast in diesem Task noch kein einziges Werkzeug aufgerufen, meldest aber \
-    offenbar eine erledigte Aktion. Führe sie jetzt WIRKLICH mit einem echten \
-    Werkzeug-Aufruf aus, bevor du antwortest.";
+/// Eskalierende Nudge-Reihe, wenn trotz Aufforderung immer wieder kein Werkzeug
+/// aufgerufen wurde (bzw. keine echte Änderung bewirkt hat). Statt denselben Hinweis
+/// bis zu 5x zu wiederholen (bringt nichts, wenn das Modell ihn beim ersten Mal schon
+/// ignoriert hat), probiert jede Runde einen ANDEREN Ansatz — rein prozedurale
+/// Anweisungen ("tu X"), kein Raten am Wortlaut der bisherigen Antworten.
+const NO_ACTION_RETRY_INSTRUCTIONS: [&str; MAX_NO_ACTION_RETRIES] = [
+    "Kein Werkzeug benutzt. Jetzt aufrufen.",
+    "Nicht erklären. Werkzeug aufrufen.",
+    "Anderer Weg: sofort ein Werkzeug nutzen.",
+    "Erst read_file oder list_dir, dann write_file/edit_file. Jetzt.",
+    "Nur Werkzeug-Aufruf. Kein Text.",
+];
+
+/// Wird gemeldet, wenn alle Nudge-Versuche (pending_question ODER no_tool_used, siehe
+/// NO_ACTION_RETRY_INSTRUCTIONS) verbraucht sind und die Antwort IMMER NOCH keine echte
+/// Aktion belegt (kein Werkzeug-Aufruf, oder ein Datei-Schreiben ohne inhaltliche
+/// Änderung). Statt die (möglicherweise erfundene) Erfolgsmeldung des Modells
+/// kommentarlos als Ergebnis zu übernehmen, wird der Task ehrlich als nicht
+/// verifizierbar gemeldet — live beobachtet 2026-07-10: Modell behauptete mehrfach
+/// "fertig", auch nach mehreren unterschiedlichen Aufforderungen.
+const RETRY_IGNORED_MESSAGE: &str = "Ich kann nicht bestätigen, dass diese Aufgabe wirklich \
+    erledigt wurde — ich habe mehrmals versucht, ein echtes Werkzeug einzufordern, aber es \
+    kam keine echte Aktion zustande. Bitte versuch es nochmal oder formulier die Aufgabe \
+    anders.";
+
+/// Einmalig für die erste Runde eines Tasks, wenn der VORIGE Task exakt mit
+/// RETRY_IGNORED_MESSAGE aufgegeben hat — bricht das beobachtete Muster, dass das
+/// Modell seine eigene, bereits gescheiterte Vorgehensweise (erklären statt handeln)
+/// aus dem Verlauf weiter imitiert, obwohl die neue Nachricht eine frische Anweisung
+/// ist. Live beobachtet 2026-07-10: mehrere aufeinanderfolgende Tasks zum selben
+/// Problem endeten alle in derselben Diagnose ohne Werkzeug-Aufruf.
+const PREVIOUS_ATTEMPT_FAILED_INSTRUCTION: &str =
+    "Letzter Versuch zu diesem Problem ist gescheitert. Keine Erklärung. Sofort ein Werkzeug aufrufen.";
 
 /// Obergrenzen für die Aktions-Zusammenfassung am Task-Ende. Großzügig bemessen
 /// (Kontextfenster von 143k+ Tokens macht die alten, knappen Werte unnötig).
@@ -208,12 +227,145 @@ pub struct Runner {
     task_abort: Arc<std::sync::atomic::AtomicBool>,
     /// Usage der letzten Runde — wird am Task-Ende als einzige USAGE-Meldung gesendet.
     last_usage: Option<UsageInfo>,
+    /// Die ursprüngliche Nutzernachricht dieses Tasks — für `looks_like_mutation_request`
+    /// im no_tool_used-Check (Absichtserkennung: Analyse- vs. Änderungsauftrag).
+    initial_user_text: String,
+    /// Einmalig für die erste Runde gesetzt, wenn der VORIGE Task schon mit
+    /// RETRY_IGNORED_MESSAGE aufgegeben hat (siehe previous_task_gave_up in `new()`)
+    /// — danach per `.take()` geleert, wie pending_question_instruction.
+    pending_previous_failure_note: Option<String>,
+    /// True, wenn previous_task_gave_up beim Task-Start zutraf — lässt den
+    /// Eskalationszähler nicht wieder bei 0 anfangen (siehe run_inner), damit nicht
+    /// dieselben, bereits gescheiterten sanften Stufen erneut durchlaufen werden.
+    skip_gentle_retries: bool,
+    /// True, sobald dieser Task ehrlich mit RETRY_IGNORED_MESSAGE (oder einem der
+    /// anderen give_up-Fälle in finish_task) aufgegeben hat — `run()` gibt das nach
+    /// außen zurück, damit ipc.rs den Task EINMAL automatisch mit frisch verdichtetem
+    /// Verlauf neu anstoßen kann (der Nutzer soll den Task nicht selbst neu abschicken
+    /// müssen, siehe AUTO_REIGNITE_PREFIX in ipc.rs).
+    gave_up: bool,
+    /// Vorausgewähltes Werkzeug-Rezept aus der Aufgaben-/Frageformulierung (listenbasiert,
+    /// kein KI-Aufruf) — wird an Retry-Anweisungen angehängt, weil generische Aufforderungen
+    /// ("Werkzeug aufrufen") nachweislich ignoriert werden, konkrete Werkzeugnamen aber
+    /// durchdringen (live beobachtet 2026-07-10: erst die Stufe mit read_file/write_file
+    /// brach die Erklär-Schleife).
+    tool_recipe: Option<&'static str>,
 }
 
-/// Schwellen für den semantischen Gedächtnis-Abruf: Chat-Modell-Embeddings sind
-/// verrauscht, deshalb konservativ. Maximal 3 Zusatz-Treffer, Gesamt-Deckel 5.
+/// Grobe, listenbasierte Erkennung, ob eine Nutzeranfrage eine Datei-/System-Mutation
+/// erwarten lässt (ändern, erstellen, löschen, installieren, ...) — bewusst KEIN
+/// KI-Aufruf, sondern eine kleine, eigene Vorprüfung VOR der eigentlichen KI-Antwort.
+/// Dient als Vorfilter dafür, ob lesende Werkzeuge (read_file, list_dir, ...) beim
+/// no_tool_used-Check als ausreichender Beleg gelten dürfen: Bei einer reinen
+/// Analyseaufgabe ("Analysiere diese Datei") ist Lesen + Text-Antwort bereits die
+/// korrekte, vollständige Erledigung — bei einem Änderungsauftrag ("Ändere diese
+/// Datei") wäre Lesen ohne folgendes Schreiben weiterhin der ursprüngliche Bug
+/// (Modell liest, schreibt aber nie). Live beobachtet 2026-07-10: eine reine
+/// Analyseaufgabe zweier Skripte bekam trotz zweier read_file-Aufrufe einen
+/// no_tool_used-Retry und lieferte die komplette Antwort ein zweites Mal.
+fn looks_like_mutation_request(text: &str) -> bool {
+    const MUTATION_KEYWORDS: &[&str] = &[
+        "änder", "aktualisier", "erstelle", "erzeuge", "lösch", "entferne", "installier",
+        "deinstallier", "reparier", "behebe", "fixe", "schreibe", "verschiebe",
+        "benenne um", "umbenenn", "kopiere", "downloade", "lade herunter", "aktiviere",
+        "deaktiviere", "konfiguriere", "füge hinzu", "ergänze", "richte ein",
+        "create", "delete", "remove", "install", "uninstall", "fix ", "write ",
+        "update", "upgrade", "rename", "move ", "download", "modify", "edit ", "change",
+    ];
+    let lower = text.to_lowercase();
+    MUTATION_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// Erkennt, ob eine Nutzernachricht selbst eine Frage ist (endet mit '?' oder beginnt
+/// mit einem Fragewort) — bewusst eng gefasst, KEIN KI-Aufruf. Dient dazu, den
+/// pending_question- und no_tool_used-Retry für reine Konversationsfragen ganz zu
+/// überspringen ("Wo waren wir zuletzt?", "Was bringen Symlinks?") — bei denen ein
+/// Retry offensichtlich sinnlos ist, weil nie eine Aktion verlangt wurde. Bewusst
+/// NICHT auf kurze Bestätigungen wie "ja"/"ok" angewendet: die bleiben der riskante
+/// Fall (könnten eine zuvor vorgeschlagene Aktion bestätigen, die dann wirklich
+/// ausgeführt werden muss) — eine Frage bestätigt so gut wie nie eine Aktion.
+fn looks_like_pure_question(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.ends_with('?') {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    const QUESTION_STARTERS: &[&str] = &[
+        "wo ", "was ", "wie ", "warum ", "wieso ", "weshalb ", "welche", "wer ",
+        "wann ", "wozu ", "woher", "wohin", "inwiefern",
+    ];
+    QUESTION_STARTERS.iter().any(|q| lower.starts_with(q))
+}
+
+/// Wählt anhand von Stichworten das konkret passende Werkzeug für eine Aufgabe vor —
+/// listenbasiert, erste zutreffende Regel gewinnt. Reihenfolge: speziell vor allgemein.
+fn suggest_tool_recipe(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    const RULES: &[(&[&str], &str)] = &[
+        (
+            &["umbenenn", "benenne um", "heißen", "endung", "verschieb", "kopier",
+              "lösch", "entfern", "rename", "move ", "copy ", "delete"],
+            "run_shell (mv/cp/rm)",
+        ),
+        (
+            &["installier", "deinstallier", "install"],
+            "run_shell (apt)",
+        ),
+        (
+            &["korrigier", "behebe", "bereinig", "reparier", "fixe", "fix ", "fehler",
+              "stimm", "falsch", "kaputt", "geht nicht", "funktioniert nicht"],
+            "erst read_file, dann edit_file",
+        ),
+        (
+            &["änder", "ergänze", "füge hinzu", "aktualisier", "anpass", "passe an",
+              "edit ", "update"],
+            "erst read_file, dann edit_file",
+        ),
+        (
+            &["erstelle", "erzeuge", "lege an", "leg an", "anleg", "schreibe",
+              "create", "write "],
+            "write_file",
+        ),
+        (
+            &["such", "finde", "wo ist", "wo liegt", "search", "find "],
+            "search_files oder search_in_files",
+        ),
+        (
+            &["fenster", "klick", "button", "knopf", "dialog"],
+            "lies_fenster, dann klicke_element",
+        ),
+        (
+            &["merke", "merk dir"],
+            "merke_dir",
+        ),
+        (
+            &["internet", "aktuell", "neueste", "version"],
+            "web_search",
+        ),
+    ];
+    RULES
+        .iter()
+        .find(|(kws, _)| kws.iter().any(|k| lower.contains(k)))
+        .map(|(_, recipe)| *recipe)
+}
+
+/// Hängt das vorausgewählte Werkzeug-Rezept an eine Anweisung an.
+fn with_recipe(base: &str, recipe: Option<&'static str>) -> String {
+    match recipe {
+        Some(r) => format!("{base} Passendes Werkzeug: {r}."),
+        None => base.to_string(),
+    }
+}
+
+/// Schwellen für den semantischen Gedächtnis-Abruf. Live an einem dedizierten
+/// BGE-M3-Embedding-Server gemessen (2026-07-10): unverwandte Einträge liegen bei
+/// ~0,32–0,37 Ähnlichkeit, echte (aber wortfremde) Umformulierungen bei ~0,45–0,51 —
+/// 0.4 trennt beide Cluster mit Puffer. Der alte Wert 0.5 war auf die verrauschten
+/// Chat-Modell-Embeddings kalibriert (bevor ein dedizierter Embedding-Server konfiguriert
+/// werden konnte, siehe `AppConfig::embedding_url`) und hätte mit BGE-M3 die meisten
+/// echten Treffer knapp verfehlt. Maximal 3 Zusatz-Treffer, Gesamt-Deckel 5.
 const SEMANTIC_RECALL_K: usize = 3;
-const SEMANTIC_MIN_SIMILARITY: f32 = 0.5;
+const SEMANTIC_MIN_SIMILARITY: f32 = 0.4;
 const RECALL_TOTAL_CAP: usize = 5;
 
 impl Runner {
@@ -272,23 +424,39 @@ impl Runner {
             (m.titles(), m.recall_for_task(&current_user_text))
         };
 
-        // Endete die letzte Antwort des VORIGEN Tasks mit einer Frage? Dann ist diese
-        // Nutzer-Nachricht vermutlich nur eine kurze Antwort darauf (z.B. "ja") — siehe
-        // PENDING_QUESTION_INSTRUCTION. Der letzte Turn ist immer die aktuelle
-        // Nutzernachricht selbst, also den davor liegenden Assistenten-Turn suchen.
-        let last_answer_was_question = turns
+        // Letzte Antwort des VORIGEN Tasks (der letzte Turn ist immer die aktuelle
+        // Nutzernachricht selbst, also den Assistenten-Turn davor nehmen). Daraus:
+        // - Endete sie mit einer Frage? Dann ist die aktuelle Nutzernachricht vermutlich
+        //   nur eine kurze Antwort darauf (z.B. "ja") — siehe PENDING_QUESTION_INSTRUCTION.
+        // - Hat der vorige Task komplett aufgegeben? Rein technischer Abgleich auf unsere
+        //   EIGENE, exakte Konstante RETRY_IGNORED_MESSAGE (eigener Systemmarker, kein
+        //   Raten am KI-Wortlaut) — sonst fängt der neue Task wieder bei Stufe 1 der
+        //   bereits nachweislich wirkungslosen Eskalationsleiter an (live 2026-07-10).
+        let previous_assistant_text = turns
             .iter()
             .rev()
             .skip(1)
             .find(|t| t.role == "assistant")
-            .and_then(|t| t.content.as_deref())
-            .is_some_and(|c| c.trim_end().ends_with('?'));
+            .and_then(|t| t.content.clone())
+            .unwrap_or_default();
+        let last_answer_was_question = previous_assistant_text.trim_end().ends_with('?');
+        let previous_task_gave_up = previous_assistant_text.trim() == RETRY_IGNORED_MESSAGE;
+
+        // Werkzeug-Vorauswahl für die Retry-Anweisungen: Bei einer Kurz-Antwort auf eine
+        // offene Frage steht die Absicht in der Frage des Modells ("Soll ich das
+        // beheben?"), nicht im "ja" — dann zuerst dort suchen.
+        let tool_recipe = if last_answer_was_question {
+            suggest_tool_recipe(&previous_assistant_text)
+                .or_else(|| suggest_tool_recipe(&current_user_text))
+        } else {
+            suggest_tool_recipe(&current_user_text)
+        };
 
         // Semantischer Zusatz-Abruf über Embeddings (Mutex nie über await halten).
         // Liefert der Server keine Embeddings (kein --embeddings-Flag, OpenRouter),
         // bleibt es still beim Stichwort-Abruf.
         if let Some(query_emb) =
-            crate::api::embeddings::embed(&config.api_base, &current_user_text).await
+            crate::api::embeddings::embed(config.embedding_url(), &current_user_text).await
         {
             let semantic = memory.lock().unwrap().recall_semantic(
                 &query_emb,
@@ -333,19 +501,28 @@ impl Runner {
             forced_skill_instruction: skill.as_deref().and_then(|name| {
                 crate::skills::read_skill(name).map(|content| {
                     format!(
-                        "Der Nutzer hat für diese Aufgabe ausdrücklich die Anleitung \
-                        \"{name}\" ausgewählt — befolge sie verbindlich:\n\n{content}"
+                        "Der Nutzer hat die Anleitung \"{name}\" ausgewählt. Befolge \
+                        sie:\n\n{content}"
                     )
                 })
             }),
             pending_question_instruction: if last_answer_was_question {
-                Some(PENDING_QUESTION_INSTRUCTION.to_string())
+                Some(with_recipe(PENDING_QUESTION_INSTRUCTION, tool_recipe))
             } else {
                 None
             },
             browser_session: None,
             task_abort,
             last_usage: None,
+            initial_user_text: current_user_text,
+            pending_previous_failure_note: if previous_task_gave_up {
+                Some(with_recipe(PREVIOUS_ATTEMPT_FAILED_INSTRUCTION, tool_recipe))
+            } else {
+                None
+            },
+            skip_gentle_retries: previous_task_gave_up,
+            tool_recipe,
+            gave_up: false,
         })
     }
 
@@ -397,6 +574,55 @@ impl Runner {
         });
     }
 
+    /// Notfall-Verdichtung nach einem aufgegebenen Task: faltet den GESAMTEN Verlauf
+    /// (nicht nur die älteste Hälfte) in die Zusammenfassung. Grund: Das Modell imitiert
+    /// wörtliche Vorlagen aus dem Verlauf — erfundene Erfolgsberichte im Format der
+    /// letzten echten Antwort, sogar die eigene Aufgeben-Meldung (live 2026-07-10 per
+    /// Log belegt; mit frischem Verlauf arbeitete dasselbe Modell einwandfrei). Die
+    /// Paraphrase der Zusammenfassung entfernt die wörtlichen Vorlagen; die Vorlagen
+    /// stehen gerade in den NEUESTEN Turns, deshalb alles falten.
+    async fn compact_after_give_up(&self) {
+        let (old_turns, existing, tokens_before, folded_turns) = {
+            let c = self.conv.lock().unwrap();
+            if c.turns.is_empty() {
+                return;
+            }
+            (c.turns.clone(), c.summary.clone(), c.estimated_tokens(), c.turns.len())
+        };
+
+        let Some(new_summary) = self.summarize(&existing, &old_turns).await else {
+            let _ = self.tx.send(BackendMsg::CompactionEvent {
+                id: self.task_id.clone(),
+                folded_turns,
+                tokens_before,
+                tokens_after: tokens_before,
+                old_summary: existing,
+                new_summary: String::new(),
+                failed: true,
+            });
+            return;
+        };
+
+        let mut c = self.conv.lock().unwrap();
+        // Nur die damals gesehenen Turns entfernen — was seither dazukam, bleibt.
+        let n = folded_turns.min(c.turns.len());
+        c.turns.drain(..n);
+        c.set_summary(new_summary.clone());
+        let _ = c.save();
+        let tokens_after = c.estimated_tokens();
+        drop(c);
+
+        let _ = self.tx.send(BackendMsg::CompactionEvent {
+            id: self.task_id.clone(),
+            folded_turns,
+            tokens_before,
+            tokens_after,
+            old_summary: existing,
+            new_summary,
+            failed: false,
+        });
+    }
+
     /// Erzeugt per KI eine aktualisierte Zusammenfassung aus alter Summary + alten Turns.
     async fn summarize(&self, existing: &str, old_turns: &[WireMessage]) -> Option<String> {
         let mut convo = String::new();
@@ -413,6 +639,8 @@ impl Runner {
             - Namen von Dateien, Befehlen, Programmen, Versionen — so genau wie im Verlauf angegeben\n\
             - Fehler und wie sie behoben wurden\n\
             - Den aktuellen Stand offener Aufgaben\n\
+            - Erfolge nur als erledigt übernehmen, wenn ein Aktions-Block \
+            ('[Aktionen dieses Tasks ...]') sie belegt — sonst als offen/gescheitert vermerken\n\
             Lass weg: Smalltalk, Höflichkeitsfloskeln, Wiederholungen, vollständige \
             Code-Schnipsel oder Dateiinhalte.\n\
             Gib nur die Zusammenfassung aus, ohne Einleitung."
@@ -484,14 +712,18 @@ impl Runner {
         }
     }
 
-    /// Hauptschleife: LLM aufrufen, Tool-Calls abarbeiten, Antwort senden.
-    pub async fn run(mut self) {
+    /// Hauptschleife: LLM aufrufen, Tool-Calls abarbeiten, Antwort senden. Rückgabe:
+    /// true, wenn dieser Task ehrlich aufgegeben hat (siehe `gave_up`) — ipc.rs nutzt
+    /// das, um EINMAL automatisch neu anzustoßen.
+    pub async fn run(mut self) -> bool {
         if let Err(e) = self.run_inner().await {
             let _ = self.tx.send(BackendMsg::Error {
                 id: self.task_id.clone(),
                 message: format!("Interner Fehler: {e}"),
             });
+            return false;
         }
+        self.gave_up
     }
 
     /// Der EINE gemeinsame Abschluss-Pfad für jeden Weg, der den Task beendet — egal ob
@@ -503,13 +735,25 @@ impl Runner {
     /// persistente Conversation geschrieben (meist identisch, außer beim Text-Wiederholungsfall,
     /// wo der Original-Text erhalten bleiben muss, damit der Cross-Task-Detektor beim nächsten
     /// Task korrekt vergleichen kann).
-    async fn finish_task(&mut self, done_text: String, conversation_text: &str) -> Result<()> {
+    /// `give_up`: dieser Task endet mit RETRY_IGNORED_MESSAGE (alle Eskalationsstufen
+    /// ignoriert). Dann MUSS die Verdichtung VOR dem Done-Signal fertig sein — sonst
+    /// kann der Nutzer (oder ein automatisierter Client) die nächste Nachricht schon
+    /// abschicken, während der alte, vergiftete Verlauf noch unverdichtet dasteht, und
+    /// der neue Task startet wieder mit den wörtlichen Kopiervorlagen (live 2026-07-10
+    /// per Race Condition nachgewiesen: compact_after_give_up lief nach dem Done noch,
+    /// der nächste Task hatte den alten Verlauf schon gelesen).
+    async fn finish_task(&mut self, done_text: String, conversation_text: &str, give_up: bool) -> Result<()> {
         self.history.commit_final_text(done_text.clone());
 
         {
             let mut c = self.conv.lock().unwrap();
             c.push_assistant(conversation_text);
             let _ = c.save();
+        }
+
+        if give_up {
+            self.gave_up = true;
+            self.compact_after_give_up().await;
         }
 
         // Einmalige USAGE-Meldung am Task-Ende (nicht pro Runde).
@@ -525,8 +769,10 @@ impl Runner {
             text: done_text,
         });
 
-        // Verlauf bei Bedarf verdichten (nach dem Senden, blockiert nicht)
-        self.maybe_compact().await;
+        if !give_up {
+            // Verlauf bei Bedarf verdichten (nach dem Senden, blockiert nicht).
+            self.maybe_compact().await;
+        }
         Ok(())
     }
 
@@ -547,19 +793,44 @@ impl Runner {
         // Aktions-Protokoll für die Conversation: was wurde angefasst, was lief.
         let mut files_touched: Vec<String> = Vec::new();
         let mut commands_run: Vec<String> = Vec::new();
+        // Inhalt jeder von write_file/edit_file angefassten Datei VOR dem ersten
+        // Zugriff in diesem Task (None = Datei existierte vorher nicht). Damit lässt
+        // sich am Task-Ende nachweisen, ob wirklich etwas geändert wurde, statt dem
+        // Modell nur zu glauben, dass ein erfolgreicher Tool-Aufruf automatisch eine
+        // echte Änderung bedeutet — ein Aufruf mit unverändertem Inhalt zählt sonst
+        // fälschlich als Beleg. Live beobachtet 2026-07-10: Modell behauptete zweimal
+        // hintereinander "fertig", ohne je write_file aufgerufen zu haben; dieser
+        // Schnappschuss-Vergleich fängt zusätzlich den Fall ab, dass ein Tool zwar
+        // LÄUFT, aber keine echte Änderung bewirkt.
+        let mut pre_edit_snapshots: std::collections::HashMap<String, Option<String>> =
+            std::collections::HashMap::new();
+        // Zusätzlicher Beleg für den no_tool_used-Retry (siehe unten): erfolgreiche
+        // Aufrufe abgeschlossener, in sich stehender Werkzeuge zählen ebenfalls als
+        // "wirklich etwas getan" — nur reine Zustands-Lese-Werkzeuge (read_file,
+        // list_dir, search_files, search_in_files, view_image, lies_fenster) zählen
+        // bewusst NICHT, weil genau die einer noch ausstehenden Datei-Mutation
+        // vorausgehen können (die Lücke, die dieser Fix ursprünglich schließen sollte —
+        // Modell liest eine Datei, schreibt sie aber nie).
+        let mut other_tool_used = false;
 
         // Hinweis: Der Verdichtungs-Aufruf (summarize) meldet bewusst keine Usage —
         // kein Task-Bezug, selten.
 
-        // Einmaliger Retry, wenn PENDING_QUESTION_INSTRUCTION nicht half (siehe unten) —
-        // verhindert eine Endlosschleife, falls das Modell weiter kein Werkzeug aufruft.
-        let mut pending_question_retry_used = false;
-        // Einmaliger Retry, wenn der Task bisher noch keine einzige Mutation (Datei
-        // geschrieben, Befehl ausgeführt) hatte und die Antwort trotzdem als fertig
-        // durchgehen würde (siehe unten). Lesende Werkzeuge (z.B. read_file) zählen
-        // bewusst NICHT als Beleg — genau das war die Lücke, die den ersten Anlauf
-        // dieses Fixes noch durchrutschen ließ (Modell las die Datei, schrieb aber nie).
-        let mut no_tool_retry_used = false;
+        // Gemeinsamer Zähler für BEIDE Retry-Gründe unten (pending_question,
+        // no_tool_used) — maximal MAX_NO_ACTION_RETRIES Versuche pro Task, unabhängig
+        // davon, welcher der beiden Gründe gerade zutrifft (verhindert, dass beide
+        // Mechanismen NACHEINANDER je eigene Versuche bekommen und sich aufsummieren).
+        // Jeder Versuch nutzt einen ANDEREN Ansatz aus NO_ACTION_RETRY_INSTRUCTIONS,
+        // nicht denselben Hinweis mehrfach. Nach Ausschöpfung: RETRY_IGNORED_MESSAGE
+        // statt einer möglicherweise erfundenen Erfolgsmeldung. Zwischenversuche
+        // bleiben für den Nutzer unsichtbar (app.js leert die Antwort-Blase pro Runde,
+        // statt sie anzuhäufen) — live beobachtet 2026-07-10: mit früherer Version
+        // (1 Retry, jede Runde eigene Blase) sah der Nutzer bei kompoundierten
+        // Retries die Antwort mehrfach hintereinander.
+        // Springt direkt zu einer schärferen Eskalationsstufe, wenn der VORIGE Task
+        // schon komplett aufgegeben hat (skip_gentle_retries) — die sanften ersten
+        // Stufen ("jetzt aufrufen") haben dort schon nachweislich nicht gewirkt.
+        let mut retry_attempt: usize = if self.skip_gentle_retries { 2 } else { 0 };
 
         loop {
             // Merken, BEVOR chat_with_recovery die Instruktion per `.take()` konsumiert —
@@ -593,12 +864,24 @@ impl Runner {
                 // War diese Runde durch PENDING_QUESTION_INSTRUCTION angestoßen (Antwort
                 // auf eine offene Frage) und trotzdem wieder kein Werkzeug aufgerufen?
                 // Rein technische Prüfung (tool_calls leer) — kein Raten am Wortlaut.
-                // Genau EIN Retry mit verschärftem Hinweis, danach normal weiter.
-                if had_pending_question && !is_empty && !pending_question_retry_used {
-                    pending_question_retry_used = true;
-                    self.pending_question_instruction =
-                        Some(PENDING_QUESTION_RETRY_INSTRUCTION.to_string());
-                    // UI-Signal: neue Runde beginnt (klare Trennung zur vorherigen Antwort)
+                // Ausnahme: Ist die AKTUELLE Nutzernachricht selbst eine Frage
+                // (looks_like_pure_question), ist ein Retry sinnlos — eine Frage
+                // bestätigt so gut wie nie eine zuvor vorgeschlagene Aktion, im
+                // Unterschied zu kurzen Bestätigungen wie "ja"/"ok" (die bleiben
+                // riskant und werden weiterhin geprüft). Genau EIN Retry mit
+                // verschärftem Hinweis, danach normal weiter.
+                if had_pending_question
+                    && !is_empty
+                    && retry_attempt < MAX_NO_ACTION_RETRIES
+                    && !looks_like_pure_question(&self.initial_user_text)
+                {
+                    self.pending_question_instruction = Some(with_recipe(
+                        NO_ACTION_RETRY_INSTRUCTIONS[retry_attempt],
+                        self.tool_recipe,
+                    ));
+                    retry_attempt += 1;
+                    // UI-Signal: neue Runde beginnt (Antwort-Blase wird in app.js
+                    // geleert statt angehäuft — Zwischenversuche bleiben unsichtbar).
                     let _ = self.tx.send(BackendMsg::RoundStart {
                         id: self.task_id.clone(),
                         reason: "pending_question".to_string(),
@@ -606,20 +889,81 @@ impl Runner {
                     continue;
                 }
 
-                // Noch keine einzige Mutation in diesem Task (kein Datei-Schreiben, kein
-                // Befehl gelaufen), Antwort behauptet aber offenbar eine erledigte Aktion —
-                // rein technische Prüfung (files_touched/commands_run leer), kein Raten am
-                // Wortlaut. Genau EIN Retry, danach normal weiter.
-                let no_mutation_yet = files_touched.is_empty() && commands_run.is_empty();
-                if no_mutation_yet && !is_empty && !no_tool_retry_used {
-                    no_tool_retry_used = true;
-                    self.pending_no_tool_note = Some(NO_TOOL_USED_RETRY_INSTRUCTION.to_string());
-                    // UI-Signal: neue Runde beginnt (klare Trennung zur vorherigen Antwort)
+                // Noch keine einzige Mutation und auch kein sonstiges, in sich
+                // abgeschlossenes Werkzeug in diesem Task (kein Datei-Schreiben, kein
+                // Befehl gelaufen, kein merke_dir/web_search/erinnere_dich/... siehe
+                // other_tool_used oben), Antwort behauptet aber offenbar eine erledigte
+                // Aktion — rein technische Prüfung, kein Raten am Wortlaut. Ohne
+                // other_tool_used feuerte das bei JEDER reinen Wissensfrage und bei
+                // JEDER Recherche/Gedächtnis-Aufgabe, die korrekt nur lesende Werkzeuge
+                // nutzte — live im Benchmark beobachtet (0.1.135, 10.07.2026), siehe
+                // ipc-monitoring-zweck-Auswertung. Seit looks_like_mutation_request zählen
+                // auch reine Lese-Werkzeuge (read_file, list_dir, ...) als Beleg, wenn die
+                // Nutzeranfrage nicht nach einer Änderung klingt — sonst bekam z.B. eine
+                // reine Analyseaufgabe ("Analysiere diese zwei Skripte") trotz zweier
+                // read_file-Aufrufe einen Retry und lieferte die Antwort doppelt (live
+                // beobachtet 2026-07-10, sichtbar seit dem round_start-UI-Fix in app.js).
+                // Zusätzliche Ausnahme wie oben: eine echte Frage
+                // (looks_like_pure_question) bestätigt keine Aktion, Retry wäre
+                // sinnlos — live beobachtet 2026-07-10 bei "Wo waren wir zuletzt?".
+                // Zusätzlich: files_touched allein reicht nicht als Beleg — ein
+                // erfolgreicher write_file/edit_file-Aufruf, der den Dateiinhalt
+                // gegenüber dem Stand vor diesem Task NICHT verändert hat, zählt
+                // NICHT als echte Mutation (Vergleich gegen pre_edit_snapshots).
+                // Live beobachtet 2026-07-10: Modell behauptete zweimal "fertig",
+                // ohne je write_file aufzurufen — dieser Vergleich fängt zusätzlich
+                // den saubereren, aber ebenso falschen Fall ab, dass ein Tool zwar
+                // lief, aber inhaltlich nichts bewirkt hat.
+                let real_file_change = files_touched.iter().any(|p| {
+                    let current = crate::fs::path::resolve_workspace_path(&self.workspace, p)
+                        .ok()
+                        .and_then(|full| std::fs::read_to_string(full).ok());
+                    let before = pre_edit_snapshots.get(p).cloned().flatten();
+                    current != before
+                });
+                // Bis zu MAX_NO_ACTION_RETRIES Versuche, jeder mit einem anderen Ansatz.
+                let no_mutation_yet = commands_run.is_empty()
+                    && !other_tool_used
+                    && (files_touched.is_empty() || !real_file_change);
+                if no_mutation_yet
+                    && !is_empty
+                    && retry_attempt < MAX_NO_ACTION_RETRIES
+                    && !looks_like_pure_question(&self.initial_user_text)
+                {
+                    self.pending_no_tool_note = Some(with_recipe(
+                        NO_ACTION_RETRY_INSTRUCTIONS[retry_attempt],
+                        self.tool_recipe,
+                    ));
+                    retry_attempt += 1;
+                    // UI-Signal: neue Runde beginnt (Antwort-Blase wird in app.js
+                    // geleert statt angehäuft — Zwischenversuche bleiben unsichtbar).
                     let _ = self.tx.send(BackendMsg::RoundStart {
                         id: self.task_id.clone(),
                         reason: "no_tool_used".to_string(),
                     });
                     continue;
+                }
+
+                // Alle Nudge-Versuche (egal ob durch pending_question oder diesen
+                // Check ausgelöst) sind verbraucht, und IMMER NOCH keine echte
+                // Mutation — das Modell hat alle unterschiedlichen Aufforderungen
+                // ignoriert. Statt die (möglicherweise erfundene) Erfolgsmeldung
+                // kommentarlos zu übernehmen, wird der Task ehrlich als nicht
+                // verifizierbar gemeldet. Rein technische Prüfung (dieselbe
+                // no_mutation_yet-Bedingung wie oben), kein zusätzliches
+                // Wortlaut-Raten. Live beobachtet 2026-07-10: Modell behauptete
+                // mehrfach "fertig", auch nach mehreren Aufforderungen.
+                if no_mutation_yet
+                    && !is_empty
+                    && retry_attempt >= MAX_NO_ACTION_RETRIES
+                    && !looks_like_pure_question(&self.initial_user_text)
+                {
+                    let conv_text = match action_summary(&files_touched, &commands_run) {
+                        Some(a) => format!("{RETRY_IGNORED_MESSAGE}\n\n{a}"),
+                        None => RETRY_IGNORED_MESSAGE.to_string(),
+                    };
+                    self.finish_task(RETRY_IGNORED_MESSAGE.to_string(), &conv_text, true).await?;
+                    return Ok(());
                 }
 
                 // Bei anhaltender Leere: ehrliche Meldung statt eines stillen "fertig".
@@ -637,7 +981,7 @@ impl Runner {
                     Some(a) => format!("{text}\n\n{a}"),
                     None => text.clone(),
                 };
-                self.finish_task(final_text, &conv_text).await?;
+                self.finish_task(final_text, &conv_text, false).await?;
                 return Ok(());
             }
 
@@ -660,9 +1004,8 @@ impl Runner {
                     self.history.commit_tool_result(
                         &tool_call.id,
                         &tool_call.function.name,
-                        "Zurückgestellt: Es wird genau ein Werkzeug-Aufruf pro Runde \
-                        ausgeführt. Wiederhole diesen Aufruf in deiner nächsten Antwort, \
-                        falls er nach dem Ergebnis des ersten noch nötig ist."
+                        "Zurückgestellt: nur ein Werkzeug-Aufruf pro Runde. Falls noch \
+                        nötig, in der nächsten Antwort wiederholen."
                             .to_string(),
                     );
                     continue;
@@ -691,10 +1034,8 @@ impl Runner {
                         self.history.commit_tool_result(
                             &tool_call.id,
                             &tool_call.function.name,
-                            "FEHLER: Du wiederholst dieselbe Aktion oder denselben Fehler \
-                            mehrfach ohne Fortschritt — dieser Aufruf wurde NICHT ausgeführt. \
-                            Wähle einen klar anderen Weg, oder gib eine endgültige Antwort, \
-                            wenn du genug weißt oder feststeckst."
+                            "FEHLER: Gleiche Aktion mehrfach ohne Fortschritt — NICHT \
+                            ausgeführt. Anderen Weg wählen oder endgültige Antwort geben."
                                 .to_string(),
                         );
                         continue;
@@ -709,8 +1050,24 @@ impl Runner {
                             Some(a) => format!("{message}\n\n{a}"),
                             None => message.clone(),
                         };
-                        self.finish_task(message, &conv_text).await?;
+                        self.finish_task(message, &conv_text, true).await?;
                         return Ok(());
+                    }
+                }
+
+                // Inhalt VOR der Ausführung sichern — nur beim ersten Zugriff auf einen
+                // Pfad in diesem Task, damit spätere Aufrufe auf denselben Pfad den
+                // ursprünglichen (nicht den zwischenzeitlich geänderten) Stand behalten.
+                if matches!(tool_call.function.name.as_str(), "write_file" | "edit_file") {
+                    if let Some(p) = tool_call.function.arguments["path"].as_str() {
+                        let p = p.trim().to_string();
+                        if !p.is_empty() {
+                            pre_edit_snapshots.entry(p.clone()).or_insert_with(|| {
+                                crate::fs::path::resolve_workspace_path(&self.workspace, &p)
+                                    .ok()
+                                    .and_then(|full| std::fs::read_to_string(full).ok())
+                            });
+                        }
                     }
                 }
 
@@ -741,6 +1098,25 @@ impl Runner {
                                 files_touched.push(p);
                             }
                         }
+                    }
+                    "merke_dir" | "erinnere_dich" | "web_search" | "read_url" | "click_link"
+                    | "download_image" | "notify" | "klicke_element" | "schreibe_in_feld"
+                    | "dbus_call" | "dbus_introspect" | "list_background" | "stop_background"
+                    | "setze_plan" | "frage_nutzer" | "lies_anleitung"
+                        if ok =>
+                    {
+                        other_tool_used = true;
+                    }
+                    // Reine Lese-Werkzeuge zählen nur dann als Beleg, wenn die
+                    // ursprüngliche Nutzeranfrage nicht nach einer Änderung klingt
+                    // (siehe looks_like_mutation_request) — sonst bliebe die Lücke
+                    // offen, die dieser Check ursprünglich schließen sollte (Modell
+                    // liest eine Datei mit Änderungsabsicht, schreibt sie aber nie).
+                    "read_file" | "list_dir" | "search_files" | "search_in_files"
+                    | "view_image" | "lies_fenster"
+                        if ok && !looks_like_mutation_request(&self.initial_user_text) =>
+                    {
+                        other_tool_used = true;
                     }
                     _ => {}
                 }
@@ -782,10 +1158,8 @@ impl Runner {
                     tool_failure_nudges += 1;
                     warn!("Werkzeug '{failing_tool}' scheitert wiederholt — Hinweis für nächste Anfrage gesetzt");
                     self.pending_tool_failure_note = Some(format!(
-                        "Das Werkzeug '{failing_tool}' ist zuletzt mehrfach mit Fehler \
-                        zurückgekommen (z.B. fehlende oder leere Pflichtangaben). Prüfe genau, \
-                        welche Felder es braucht, bevor du es erneut aufrufst — oder nimm einen \
-                        anderen Ansatz."
+                        "Werkzeug '{failing_tool}' scheiterte mehrfach. Pflichtfelder prüfen \
+                        oder anderen Ansatz nehmen."
                     ));
                     recent_failures.clear();
                 } else {
@@ -800,7 +1174,7 @@ impl Runner {
                         Some(a) => format!("{message}\n\n{a}"),
                         None => message.clone(),
                     };
-                    self.finish_task(message.clone(), &conv_text).await?;
+                    self.finish_task(message.clone(), &conv_text, true).await?;
                     return Ok(());
                 }
             }
@@ -837,6 +1211,7 @@ impl Runner {
         // Einmalig — gilt nur für die erste Runde des Tasks, danach geleert.
         let pending_question_note = self.pending_question_instruction.take();
         let no_tool_note = self.pending_no_tool_note.take();
+        let previous_failure_note = self.pending_previous_failure_note.take();
         let mut instruction_parts: Vec<String> = Vec::new();
         if let Some(p) = &self.plan_mode_instruction {
             instruction_parts.push(p.clone());
@@ -849,6 +1224,9 @@ impl Runner {
         }
         if let Some(n) = &no_tool_note {
             instruction_parts.push(n.clone());
+        }
+        if let Some(p) = &previous_failure_note {
+            instruction_parts.push(p.clone());
         }
         if let Some(p) = &plan_reminder {
             instruction_parts.push(p.clone());

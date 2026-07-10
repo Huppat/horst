@@ -4,6 +4,12 @@ const sendBtn = document.getElementById('btn-send');
 
 let msgIdCounter = 0;
 let currentHorstBubble = null;
+// Gepufferter Text der laufenden Runde — wird NICHT live angezeigt, solange nicht
+// klar ist, ob diese Runde zählt. Erst wenn in dieser Runde wirklich ein Werkzeug
+// lief (sicher, kein Retry mehr möglich) oder der Task fertig ist (done), wird der
+// Text auf einmal sichtbar. Verhindert, dass eine komplett getippte Antwort bei
+// einem Retry wieder verschwindet (live beobachtet 2026-07-10).
+let pendingRoundText = '';
 let pendingApproval = null;
 let currentTaskId = null;
 let planModeActive = false;
@@ -75,6 +81,18 @@ function addHorstBubble(text = '') {
     messages.appendChild(el);
     scrollToBottom();
     return el;
+}
+
+// Macht den bisher nur gepufferten Text der laufenden Runde sichtbar — erst
+// aufrufen, wenn feststeht, dass diese Runde zählt (Werkzeug lief, kein Retry mehr
+// möglich). Kein-Op, wenn nichts gepuffert ist.
+function flushPendingRoundText() {
+    if (!pendingRoundText) return;
+    removeTyping();
+    if (!currentHorstBubble) currentHorstBubble = addHorstBubble();
+    currentHorstBubble.textContent += pendingRoundText;
+    pendingRoundText = '';
+    scrollToBottom();
 }
 
 // Willkommens-Dialog beim allerersten Start: erklärt, warum ein lokaler KI-Server
@@ -410,11 +428,10 @@ function countStreamToken() {
 window.horst.onMessage((msg) => {
     switch (msg.type) {
         case 'token':
-            removeTyping();
-            if (!currentHorstBubble) currentHorstBubble = addHorstBubble();
-            currentHorstBubble.textContent += msg.text;
+            // Nicht live in eine sichtbare Blase schreiben — nur puffern (siehe
+            // pendingRoundText oben). Der Denk-Indikator läuft einfach weiter.
+            pendingRoundText += msg.text;
             countStreamToken();
-            scrollToBottom();
             break;
 
         case 'usage':
@@ -427,12 +444,26 @@ window.horst.onMessage((msg) => {
             renderTokenBar();
             break;
 
+        case 'round_start':
+            // Die vorige Runde wurde verworfen (Retry) — ihr gepufferter Text war nie
+            // sichtbar (siehe 'token' oben), also gibt es auch nichts aufzuräumen außer
+            // den Puffer zu leeren. Der Denk-Indikator lief die ganze Zeit durch.
+            pendingRoundText = '';
+            break;
+
         case 'tool_request':
+            // Diese Runde ruft ein Werkzeug auf — sie wird sicher nicht mehr retried,
+            // also darf der gepufferte Text (die Ankündigung vor dem Aufruf) jetzt
+            // sichtbar werden.
+            flushPendingRoundText();
             currentHorstBubble = null; // Text davor ist abgeschlossen
             showToolRequest(msg.id, msg.command, msg.reason);
             break;
 
         case 'question_request':
+            // frage_nutzer ist ein echter Werkzeug-Aufruf — diese Runde wird nicht
+            // mehr retried, gepufferter Text davor darf sichtbar werden.
+            flushPendingRoundText();
             removeTyping();
             currentHorstBubble = null;
             showQuestionDialog(msg.id, msg.question, msg.options || []);
@@ -470,12 +501,17 @@ window.horst.onMessage((msg) => {
             break;
 
         case 'password_request':
+            flushPendingRoundText();
             removeTyping();
             currentHorstBubble = null;
             showPasswordDialog(msg.id);
             break;
 
         case 'tool_result':
+            // Falls tool_request diese Runde nicht schon geflusht hat (z.B. Werkzeuge
+            // ohne Genehmigungspflicht) — hier ist spätestens klar, dass ein Werkzeug
+            // lief, gepufferter Text darf sichtbar werden.
+            flushPendingRoundText();
             currentHorstBubble = null; // nächste Antwort kommt in eine frische Bubble
             if (msg.output) {
                 if (msg.ok && msg.label) {
@@ -506,6 +542,7 @@ window.horst.onMessage((msg) => {
 
         case 'done':
             removeTyping();
+            pendingRoundText = ''; // msg.text ist maßgeblich, Puffer wird nicht mehr gebraucht
             // msg.text ist die maßgebliche Endfassung: überschreibt den gestreamten Text,
             // damit z.B. eine ehrliche "komme nicht weiter"-Meldung den wiederholten Plan
             // ersetzt (nicht nur, wenn die Bubble leer war).
@@ -522,6 +559,7 @@ window.horst.onMessage((msg) => {
 
         case 'error':
             removeTyping();
+            pendingRoundText = '';
             // Falls es ein Modell-Ladefehler ist, im Einstellungs-Panel anzeigen
             if (msg.id === 'models') {
                 showModelsError(msg.message);
@@ -591,6 +629,7 @@ function sendMessage() {
     setSending(true);
     showTyping();
     currentHorstBubble = null;
+    pendingRoundText = '';
     currentTaskId = newId();
     resetTaskTokens();
     const planMode = planModeActive;
