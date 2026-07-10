@@ -25,6 +25,14 @@ const LAST_INVALID_RESPONSE: &str = "horst_llm_response_last_invalid.txt";
 /// Text-Dumps (Antwort-/Fehlertexte) auf die letzten N Zeichen kürzen.
 const MAX_DUMP_CHARS: usize = 2000;
 
+// Rollierendes Protokoll ALLER Runden (Erfolg + Fehler) — im Unterschied zu den
+// LAST_*-Dateien oben (nur Fehler, wird überschrieben) hier jede Runde als eigene
+// Zeile, damit man den zeitlichen Ablauf nachvollziehen kann. Roh, keine gekürzten
+// Felder — damit auch Provider-Dialekt-Eigenheiten im echten Request sichtbar bleiben.
+// Älteste Zeilen fallen raus, sobald die Datei über MAX_RECENT_LOG_BYTES wächst.
+const RECENT_LOG: &str = "horst_llm_recent.jsonl";
+const MAX_RECENT_LOG_BYTES: usize = 150_000;
+
 #[derive(Debug, Clone)]
 pub struct RequestDebugLogger {
     workspace: PathBuf,
@@ -134,6 +142,52 @@ impl RequestDebugLogger {
         );
         self.write_text(LAST_ERROR, &text);
         self.print_error_location();
+    }
+
+    /// Jede Runde (Erfolg oder Fehler) als eine JSON-Zeile an das rollierende
+    /// Protokoll anhängen. `response` ist bereits das fertige Ergebnis-Objekt
+    /// (Modellantwort ODER Fehlerbeschreibung) — roh, ohne Kürzung.
+    pub fn log_round(&self, request: &Value, response: &Value) {
+        if !ENABLED {
+            return;
+        }
+        let line = serde_json::json!({
+            "timestamp_unix_ms": unix_timestamp_ms(),
+            "request": request,
+            "response": response,
+        });
+        let Ok(serialized) = serde_json::to_string(&line) else {
+            eprintln!("[Horst DEBUG] recent-log line could not be serialized");
+            return;
+        };
+        if let Err(error) = self.append_and_trim_recent_log(&serialized) {
+            eprintln!(
+                "[Horst DEBUG] could not update {} in workspace {}: {}",
+                RECENT_LOG,
+                self.workspace.display(),
+                error
+            );
+        }
+    }
+
+    fn append_and_trim_recent_log(&self, new_line: &str) -> std::io::Result<()> {
+        let path = self.workspace.join(RECENT_LOG);
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+
+        let mut lines: Vec<&str> = existing.lines().collect();
+        lines.push(new_line);
+
+        // Älteste Zeilen verwerfen, bis die Gesamtgröße wieder unter den Deckel passt.
+        let mut total: usize = lines.iter().map(|l| l.len() + 1).sum();
+        let mut start = 0;
+        while total > MAX_RECENT_LOG_BYTES && start < lines.len() - 1 {
+            total -= lines[start].len() + 1;
+            start += 1;
+        }
+
+        let mut content = lines[start..].join("\n");
+        content.push('\n');
+        atomic_write(&path, content.as_bytes())
     }
 
     fn print_error_location(&self) {

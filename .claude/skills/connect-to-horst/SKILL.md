@@ -125,6 +125,25 @@ zweifelsfreien Reihenfolge-Rekonstruktion. Die wichtigsten Typen für Live-Analy
   Verlauf wächst ungebremst weiter — das ist eine echte Anomalie, kein normaler Vorgang
 - `done` / `error` — Task-Ende
 
+## Rohe Provider-Requests/Responses lesen
+
+Für den exakten Blick auf das, was tatsächlich an den LLM-Provider geschickt/von ihm
+zurückgegeben wurde (z.B. um Dialekt-Probleme im rohen JSON zu prüfen, oder um zu sehen, was in
+einem gerade laufenden Task bisher passiert ist), reicht ein direktes Lesen der Datei — kein
+IPC nötig:
+
+```bash
+cat <workspace>/horst_llm_recent.jsonl   # eine JSON-Zeile pro Runde, älteste zuerst
+```
+
+Jede Zeile enthält den kompletten Request (Messages, Tools, Parameter) und die Antwort (Text,
+Tool-Calls, Usage, `dialect_warning`, Laufzeit) — roh, ungekürzt. Die Datei rotiert selbst bei
+~150 KB (älteste Zeilen fallen raus), da die komplette Gesprächshistorie bei jeder Runde neu
+mitgeschickt wird und so schon eine einzelne Zeile mehrere hundert KB groß sein kann. Genau
+deshalb ist diese Datei auch der Ersatz für einen "Snapshot laufender Tasks bei Neuverbindung"
+— statt der Server müsste einen solchen Zustand extra vorhalten und pushen, liest du hier
+einfach nach, was zuletzt passiert ist.
+
 ## Wann in die volle Referenz schauen
 
 Lies `docs/howto-connect-horst.md`, wenn du:

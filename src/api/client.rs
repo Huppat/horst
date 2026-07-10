@@ -174,6 +174,10 @@ impl LlmClient {
                         started.elapsed(),
                         &error,
                     );
+                    self.request_debug.log_round(
+                        &request,
+                        &json!({"error": "transport", "detail": error.to_string()}),
+                    );
                     return Err(error.into());
                 }
             }
@@ -192,6 +196,10 @@ impl LlmClient {
                 Some(status_code),
                 &format!("LLM request failed with status {status}"),
                 Some(&body_text),
+            );
+            self.request_debug.log_round(
+                &request,
+                &json!({"error": "http_status", "status": status_code, "body": body_text}),
             );
             return Err(anyhow!(
                 "LLM request failed with status {}: {}",
@@ -241,6 +249,10 @@ impl LlmClient {
                         Some(status_code),
                         &error.to_string(),
                         None,
+                    );
+                    self.request_debug.log_round(
+                        &request,
+                        &json!({"error": "read_stream_chunk", "detail": error.to_string()}),
                     );
                     return Err(anyhow!("SSE stream read error: {error}"));
                 }
@@ -396,6 +408,18 @@ impl LlmClient {
         } else {
             Some(content_buf)
         };
+
+        self.request_debug.log_round(
+            &request,
+            &json!({
+                "content": content,
+                "tool_calls": tool_calls,
+                "finish_reason": finish_reason,
+                "completion_tokens": last_usage.as_ref().map(|u| u.completion_tokens),
+                "dialect_warning": dialect_warning,
+                "elapsed_ms": started.elapsed().as_millis(),
+            }),
+        );
 
         Ok(ModelResponse {
             content,
