@@ -590,6 +590,32 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 }),
             },
         },
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: ToolFunctionDefinition {
+                name: "interaktiver_befehl".to_string(),
+                description: "Öffnet ein sichtbares Terminal-Fenster für einen Befehl, der \
+                    interaktive Tastatureingabe braucht (z.B. Passwort setzen mit smbpasswd \
+                    oder passwd) — der Nutzer tippt dort selbst, run_shell kann das nicht \
+                    automatisch. Das Fenster schließt sich von selbst, sobald der Befehl fertig \
+                    ist. Für normale Befehle stattdessen run_shell nutzen."
+                    .to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "Der Befehl, der interaktive Eingabe braucht, z.B. 'smbpasswd hubi'"
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "Ein Satz für den Nutzer: was macht der Befehl?"
+                        }
+                    },
+                    "required": ["command", "reason"]
+                }),
+            },
+        },
     ]
 }
 
@@ -683,7 +709,17 @@ pub fn system_prompt(
     überschreiben, deinstallieren) ohne eindeutiges Ziel: ZUERST frage_nutzer, bei \
     mehreren Kandidaten mit 'optionen'. Nie raten. Programm öffnen ist nicht unumkehrbar \
     — sofort tun.\n\
+    - Steht `[Bild: pfad]` im Nutzertext, ist das Bild direkt in dieser Nachricht sichtbar \
+    (kein Werkzeug-Aufruf nötig). Für andere Bilder (z.B. Screenshots, im Gespräch erwähnte \
+    Pfade ohne Marker) view_image nutzen.\n\
     - Erfolg nur melden, wenn im selben Zug wirklich ein Werkzeug lief.\n\
+    - Braucht ein Befehl Tastatureingabe von der Konsole (Passwort setzen wie smbpasswd/passwd, \
+    o.ä.): interaktiver_befehl nutzen, NICHT run_shell — run_shell kann das nicht, meldet dann \
+    einen Fehler, den nie als Erfolg umdeuten.\n\
+    - Passwörter IMMER vom Nutzer selbst im Terminal eintippen lassen (interaktiver_befehl \
+    MIT sudo, z.B. 'sudo smbpasswd nutzername' statt 'smbpasswd nutzername' — sudo überspringt \
+    die Altpasswort-Abfrage). NIE selbst ein Passwort ausdenken/festlegen oder per stdin/Heredoc \
+    setzen — das Passwort darf nur der Nutzer sehen und eingeben, nie Horst.\n\
     - Bei Fehlern: erklären, was schieflief, und Lösung suchen.\n\
     - Nicht raten, sondern suchen: bei aktuellen Themen, Fehlermeldungen und Versionen \
     ZUERST web_search, Treffer mit read_url lesen, Antwort auf das Gefundene stützen."

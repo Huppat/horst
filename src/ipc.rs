@@ -70,6 +70,8 @@ pub enum ElectronMsg {
     ClearHistory,
     /// Startet das autarke NVIDIA-Setup-Skript in einem sichtbaren Terminal (ohne KI).
     RunDriverSetup,
+    /// Startet das autarke LLM-Server-Setup-Skript in einem sichtbaren Terminal (ohne KI).
+    RunLlmServerSetup,
     Ping,
 }
 
@@ -89,7 +91,12 @@ pub enum BackendMsg {
     /// `options` leer = Freitext-Antwort; sonst zeigt die UI eine wählbare Liste
     /// (klickbar, per Zahl oder Pfeil+Enter), deren gewählter Text als Antwort zurückkommt.
     QuestionRequest { id: String, question: String, options: Vec<String> },
-    ToolResult { id: String, ok: bool, tool: String, label: Option<String>, output: String },
+    /// `retry_streak`: Anzahl aufeinanderfolgender erfolgloser Runden bis hierhin
+    /// (Werkzeug-Fehlschlag oder untätige Runde) — 0 nach jedem Erfolg. Erlaubt der
+    /// UI, ab einer bestimmten Schwelle die Einzel-Fehlermeldungen auszublenden und
+    /// stattdessen kurze, beruhigende Zwischenmeldungen zu zeigen, statt den Chat mit
+    /// jedem gescheiterten Versuch zu überladen.
+    ToolResult { id: String, ok: bool, tool: String, label: Option<String>, output: String, retry_streak: usize },
     Done { id: String, text: String },
     Error { id: String, message: String },
     /// Provider-Dialekt-Auffälligkeit erkannt (z.B. Modell steckt Antworttext trotz
@@ -122,7 +129,9 @@ pub enum BackendMsg {
     /// zwischen Retry-Runden in der UI. `reason` benennt den auslösenden Sicherheitsnetz-
     /// Fall (z.B. "pending_question" oder "no_tool_used"), damit ein Client nicht nur
     /// sieht DASS retryt wurde, sondern WARUM.
-    RoundStart { id: String, reason: String },
+    /// `retry_streak`: siehe `ToolResult` — dieselbe Zählung, hier für die
+    /// werkzeuglosen Retry-Gründe (`pending_question`/`no_tool_used`).
+    RoundStart { id: String, reason: String, retry_streak: usize },
     /// Tokens der soeben beendeten Modell-Runde (completion_tokens laut Server).
     /// Die UI zeigt sie als "aktueller Schritt" und akkumuliert selbst die Summe.
     /// Nur einmal pro Task am Ende gesendet, nicht pro Runde.
@@ -431,6 +440,17 @@ async fn handle_connection(
                 }
             }
 
+            ElectronMsg::RunLlmServerSetup => {
+                // Sichtbares Terminal mit dem autarken LLM-Server-Setup — kein KI-Aufruf,
+                // funktioniert also auch ganz ohne konfigurierten Server.
+                if let Err(e) = crate::llm_server_setup::run_setup_in_terminal() {
+                    let _ = msg_tx.send(BackendMsg::Error {
+                        id: "llm-server-setup".to_string(),
+                        message: e,
+                    });
+                }
+            }
+
             ElectronMsg::GetConfig => {
                 let cfg = live_config.lock().unwrap().clone();
                 let _ = msg_tx.send(BackendMsg::Config {
@@ -577,12 +597,34 @@ async fn handle_connection(
             }
 
             ElectronMsg::ClearHistory => {
+                // Erst alle laufenden Tasks abbrechen und von Horst gestartete
+                // Hintergrundprozesse beenden — sonst arbeitet ein Task, der vor der
+                // Löschung gestartet wurde, unbemerkt in seiner eigenen Schleife weiter
+                // und meldet sich später mit Ergebnissen zu einer Aufgabe, die im
+                // (jetzt geleerten) Verlauf gar nicht mehr existiert. Live beobachtet
+                // am 2026-07-11: ein Task lief nach "Verlauf löschen" munter weiter.
+                approvals.lock().unwrap().clear();
+                questions.lock().unwrap().clear();
+                let ids: Vec<String> = task_abort_flags.lock().unwrap().keys().cloned().collect();
+                for id in &ids {
+                    if let Some(flag) = task_abort_flags.lock().unwrap().get(id) {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                for id in ids {
+                    let handle = running_tasks.lock().unwrap().remove(&id);
+                    if let Some(h) = handle {
+                        h.abort();
+                    }
+                }
+                crate::shell::background::cleanup_background_tasks();
+
                 {
                     let mut c = conversation.lock().unwrap();
                     c.clear();
                     let _ = c.save();
                 }
-                info!("Gesprächsverlauf gelöscht");
+                info!("Gesprächsverlauf gelöscht, laufende Tasks und Hintergrundprozesse beendet");
                 let _ = msg_tx.send(BackendMsg::HistoryCleared);
             }
         }
@@ -680,6 +722,7 @@ pub(crate) fn start_chat_task(
             plan_mode,
             task_abort,
             skill,
+            auto_retry,
         ).await {
             Ok(r) => r,
             Err(e) => {

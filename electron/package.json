@@ -1,6 +1,6 @@
 {
   "name": "horst",
-  "version": "0.1.154",
+  "version": "0.1.191",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
   "author": "Huppat <huppat@yahoo.de>",
@@ -40,6 +40,7 @@
       "executableName": "horsti"
     },
     "deb": {
+      "afterInstall": "build/after-install.sh",
       "recommends": [
         "python3",
         "python3-gi",

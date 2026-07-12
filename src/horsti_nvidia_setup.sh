@@ -146,32 +146,98 @@ if [ "$INSTALL_DRIVER" = "1" ]; then
 fi
 
 # ── 5. CUDA-Compiler (nvcc), passend zum Treiber ─────────────────────────────
-# Toolkit darf nie neuer sein, als der Treiber trägt. Max-CUDA je Treiber-Zweig:
+# Ubuntus eigenes nvidia-cuda-toolkit-Paket hinkt NVIDIAs echtem Toolkit oft weit
+# hinterher (z.B. nur 12.4, obwohl der Treiber längst 13.x trägt). Primärquelle ist
+# daher NVIDIAs eigenes CUDA-Apt-Repo; das alte Ubuntu-Paket bleibt Fallback, falls
+# das Netz-Repo nicht erreichbar ist. Nur die CUDA-HAUPTversion wird vom Treiber
+# abgeleitet — die exakte Minor-Anforderung steckt nicht maschinenlesbar in den
+# Paketen, also übernimmt apt (über das unversionierte cuda-toolkit-<major>-Meta-
+# paket) automatisch die neueste zum Major passende Version.
 DRV=$(( CURRENT > BEST ? CURRENT : BEST ))
-max_cuda() {
-    if   [ "$1" -ge 570 ]; then echo "12.8"
-    elif [ "$1" -ge 550 ]; then echo "12.4"
-    elif [ "$1" -ge 535 ]; then echo "12.2"
-    elif [ "$1" -ge 525 ]; then echo "12.0"
-    else                        echo "11.4"; fi
+cuda_major() {
+    if   [ "$1" -ge 580 ]; then echo "13"
+    elif [ "$1" -ge 525 ]; then echo "12"
+    else                        echo ""; fi
 }
-MAXCUDA="$(max_cuda "$DRV")"
+CUDAMAJOR="$(cuda_major "$DRV")"
 
-if command -v nvcc >/dev/null 2>&1; then
-    ok "CUDA-Compiler (nvcc) ist bereits installiert: $(nvcc --version | grep -oE 'release [0-9.]+' || true)"
-else
-    REPO_CUDA="$(apt-cache show nvidia-cuda-toolkit 2>/dev/null | grep -m1 '^Version:' | grep -oE '[0-9]+\.[0-9]+' | head -1)"
-    if [ -z "$REPO_CUDA" ]; then
+install_cuda_from_ubuntu_repo() {
+    # Alter Fallback-Pfad: Ubuntus eigenes, oft veraltetes Paket.
+    max_cuda_ubuntu() {
+        if   [ "$1" -ge 570 ]; then echo "12.8"
+        elif [ "$1" -ge 550 ]; then echo "12.4"
+        elif [ "$1" -ge 535 ]; then echo "12.2"
+        elif [ "$1" -ge 525 ]; then echo "12.0"
+        else                        echo "11.4"; fi
+    }
+    local maxcuda repo_cuda
+    maxcuda="$(max_cuda_ubuntu "$DRV")"
+    repo_cuda="$(apt-cache show nvidia-cuda-toolkit 2>/dev/null | grep -m1 '^Version:' | grep -oE '[0-9]+\.[0-9]+' | head -1)"
+    if [ -z "$repo_cuda" ]; then
         warn "Kein nvidia-cuda-toolkit in den Paketquellen gefunden — nvcc wird übersprungen."
-    elif [ "$(printf '%s\n%s\n' "$REPO_CUDA" "$MAXCUDA" | sort -V | tail -1)" = "$MAXCUDA" ]; then
-        say "Installiere CUDA-Compiler (nvidia-cuda-toolkit $REPO_CUDA, groß — dauert) ..."
+    elif [ "$(printf '%s\n%s\n' "$repo_cuda" "$maxcuda" | sort -V | tail -1)" = "$maxcuda" ]; then
+        say "Installiere CUDA-Compiler (nvidia-cuda-toolkit $repo_cuda, groß — dauert) ..."
         run sudo apt-get install -y nvidia-cuda-toolkit \
-            || { warn "nvcc-Installation fehlgeschlagen — Treiber funktioniert trotzdem."; }
+            || warn "nvcc-Installation fehlgeschlagen — Treiber funktioniert trotzdem."
     else
-        warn "Das Paket-CUDA ($REPO_CUDA) ist NEUER, als Treiber $DRV verträgt (max. $MAXCUDA)."
+        warn "Das Paket-CUDA ($repo_cuda) ist NEUER, als Treiber $DRV verträgt (max. $maxcuda)."
         say  "   Kombination wäre kaputt — nvcc wird übersprungen. Empfehlung für diese"
         say  "   Karte: llama.cpp ohne CUDA bauen (Vulkan- oder CPU-Variante)."
     fi
+}
+
+install_cuda_from_nvidia_repo() {
+    # NVIDIAs Netz-Repo idempotent einrichten (cuda-keyring), dann das passende
+    # Major-Metapaket installieren. Best effort — jeder Fehlschlag fällt auf den
+    # Ubuntu-Weg zurück.
+    if ! command -v curl >/dev/null 2>&1; then
+        return 1
+    fi
+    if ! dpkg -l cuda-keyring >/dev/null 2>&1; then
+        local os_ver ubuntu_dir base url tmp candidates
+        os_ver="$(. /etc/os-release 2>/dev/null; echo "$VERSION_ID" | tr -d '.')"
+        candidates="$os_ver 2404 2204"
+        base=""
+        for ubuntu_dir in $candidates; do
+            url="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${ubuntu_dir}/x86_64"
+            if curl -fsSL -o /dev/null "$url/cuda-keyring_1.1-1_all.deb" 2>/dev/null; then
+                base="$url"
+                break
+            fi
+        done
+        if [ -z "$base" ]; then
+            warn "NVIDIAs CUDA-Repo ist nicht erreichbar — weiche auf Ubuntus eigenes Paket aus."
+            return 1
+        fi
+        tmp="$(mktemp --suffix=.deb)"
+        if ! curl -fsSL -o "$tmp" "$base/cuda-keyring_1.1-1_all.deb"; then
+            warn "Download von cuda-keyring fehlgeschlagen — weiche auf Ubuntus eigenes Paket aus."
+            rm -f "$tmp"
+            return 1
+        fi
+        say "Richte NVIDIAs offizielles CUDA-Apt-Repo ein ..."
+        run sudo dpkg -i "$tmp" || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
+        run sudo apt-get update -qq || return 1
+    fi
+    say "Installiere CUDA-Compiler (cuda-toolkit-$CUDAMAJOR aus NVIDIAs Repo, groß — dauert) ..."
+    run sudo apt-get install -y "cuda-toolkit-$CUDAMAJOR" || return 1
+
+    # NVIDIAs Netz-Repo setzt nvcc NICHT automatisch auf den PATH (landet unter
+    # /usr/local/cuda*/bin) — ohne diesen Eintrag würde nvcc in jedem normalen
+    # Terminal fehlen, obwohl es installiert ist.
+    if ! command -v nvcc >/dev/null 2>&1 && [ ! -f /etc/profile.d/horsti-cuda.sh ]; then
+        say "Trage /usr/local/cuda/bin dauerhaft in den PATH ein ..."
+        run bash -c 'echo "export PATH=/usr/local/cuda/bin:\$PATH" | sudo tee /etc/profile.d/horsti-cuda.sh >/dev/null && sudo chmod 644 /etc/profile.d/horsti-cuda.sh'
+    fi
+}
+
+if command -v nvcc >/dev/null 2>&1; then
+    ok "CUDA-Compiler (nvcc) ist bereits installiert: $(nvcc --version | grep -oE 'release [0-9.]+' || true)"
+elif [ -n "$CUDAMAJOR" ]; then
+    install_cuda_from_nvidia_repo || install_cuda_from_ubuntu_repo
+else
+    install_cuda_from_ubuntu_repo
 fi
 
 # ── 6. Zusammenfassung ───────────────────────────────────────────────────────

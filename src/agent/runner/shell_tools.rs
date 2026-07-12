@@ -177,13 +177,23 @@ impl Runner {
         if safety::is_forbidden_llama_kill(&command) {
             return "FEHLER: Dieser Befehl ist gesperrt (würde den KI-Server stoppen).".to_string();
         }
+        if safety::is_forbidden_root_scan(&command) {
+            return "FEHLER: Uneingeschränkte Suche über das gesamte Dateisystem ('/') ist \
+                gesperrt — sie läuft über alle eingehängten Laufwerke hinweg und kann das \
+                System für längere Zeit komplett einfrieren. Stattdessen zuerst die \
+                Ordner in '/' auflisten (list_dir oder 'ls /') und dann gezielt einzelne \
+                Unterordner nacheinander durchsuchen (z.B. erst 'find /home -iname ...', \
+                danach 'find /opt -iname ...' usw.), damit das System zwischendurch \
+                immer wieder frei wird."
+                .to_string();
+        }
 
         // Variante B: direkt ausführen — Nachfrage nur bei wichtigen Befehlen
         // (Software installieren/entfernen, Datenträger-Eingriffe).
         if safety::command_needs_confirmation(&command) {
             match self.request_approval(command.clone(), reason).await {
                 Ok(true) => {}
-                Ok(false) => return "Nutzer hat den Befehl abgelehnt.".to_string(),
+                Ok(false) => return "FEHLER: Nutzer hat den Befehl abgelehnt.".to_string(),
                 Err(e) => return e,
             }
             info!("Wichtiger Befehl genehmigt: {command}");

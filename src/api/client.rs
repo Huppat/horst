@@ -94,6 +94,26 @@ impl LlmClient {
         thinking_line: Option<&str>,
         on_token: Option<&(dyn Fn(&str) + Send + Sync)>,
     ) -> Result<ModelResponse> {
+        self.chat_with_tools_and_image(messages, tools, thinking_line, on_token, None)
+            .await
+    }
+
+    /// Wie `chat_with_tools`, aber mit optionalem multimodalem Content-Block
+    /// (`[{type:"text",...},{type:"image_url",...}]`), der NUR für diese eine
+    /// abgehende Anfrage die zuletzt gesendete User-Message ersetzt — die
+    /// übergebene `messages`-Liste (und damit die persistente Historie, aus der
+    /// sie geklont wurde) bleibt unverändert Text. So sieht das lokale Modell
+    /// ein per Chat angehängtes Bild direkt in der ersten Antwort, ohne dass der
+    /// Gesprächsverlauf dauerhaft mit Base64-Bilddaten aufgebläht wird — das
+    /// Bild muss dafür bei jeder folgenden Runde erneut übergeben werden.
+    pub async fn chat_with_tools_and_image(
+        &self,
+        messages: Vec<WireMessage>,
+        tools: Vec<ToolDefinition>,
+        thinking_line: Option<&str>,
+        on_token: Option<&(dyn Fn(&str) + Send + Sync)>,
+        image_override: Option<serde_json::Value>,
+    ) -> Result<ModelResponse> {
         self.network_policy.check(&self.api_url)?;
 
         let mut request = json!({
@@ -105,6 +125,15 @@ impl LlmClient {
             "stream": true,
             "stream_options": { "include_usage": true },
         });
+
+        if let Some(content) = image_override {
+            if let Some(last_user) = request["messages"]
+                .as_array_mut()
+                .and_then(|list| list.iter_mut().rev().find(|m| m["role"] == "user"))
+            {
+                last_user["content"] = content;
+            }
+        }
 
         request["chat_template_kwargs"] = json!({ "enable_thinking": false });
         // Reasoning-Modelle (v.a. über OpenRouter, z.B. openrouter/free) streamen ihren
@@ -210,6 +239,10 @@ impl LlmClient {
 
         // Streaming accumulation state
         let mut content_buf = String::new();
+        // Rollierendes Fenster der letzten Zeichen für die Wiederholungserkennung unten —
+        // bewusst getrennt von content_buf, damit der Check bei langen (legitimen)
+        // Antworten O(Fenstergröße) statt O(ganze Antwort) pro Chunk bleibt.
+        let mut repeat_window = String::new();
         // Echte Token-Zählung des Servers (kommt im letzten Chunk).
         let mut last_usage: Option<crate::api::types::UsageInfo> = None;
         // Nur Diagnose: wie viel Denk-Text kam, falls die Antwort sonst leer bleibt.
@@ -232,7 +265,7 @@ impl LlmClient {
             let _ = std::io::stderr().flush();
         }
 
-        loop {
+        'stream: loop {
             let chunk = match response.chunk().await {
                 Ok(Some(b)) => b,
                 Ok(None) => break,
@@ -295,6 +328,52 @@ impl LlmClient {
                                 cb(&text);
                             }
                             content_buf.push_str(&text);
+
+                            // Wiederholungserkennung: bricht die Runde ab, wenn ein kurzer
+                            // Textabschnitt (N-Gramm) innerhalb eines rollierenden Fensters
+                            // mehrfach wortwörtlich wiederkehrt — Anzeichen einer
+                            // festhängenden Generierung. Live beobachtet: eine einzelne
+                            // Antwort lief 11.000+ Tokens lang in einer Wiederholungsschleife
+                            // (variierender Satzbau, aber wiederkehrende Kernphrasen), ohne
+                            // dass je ein finish_reason ankam (2026-07-12). N-Gramm-Zählung
+                            // statt reinem Suffix-Vergleich, weil sich der Wortlaut zwischen
+                            // Wiederholungen leicht unterscheiden kann (in Python gegen den
+                            // echten Fall getestet). Bewusst KEIN reines Token-/Zeit-Limit,
+                            // damit legitime lange Antworten (z.B. große Dateien) nicht
+                            // abgeschnitten werden — repeat_window bleibt fensterbegrenzt,
+                            // damit der Check bei solchen Antworten trotzdem O(1) bleibt.
+                            const REPEAT_NGRAM_CHARS: usize = 20;
+                            const REPEAT_WINDOW_CHARS: usize = 500;
+                            const REPEAT_MIN_HITS: usize = 4;
+                            repeat_window.push_str(&text);
+                            let rw_len = repeat_window.chars().count();
+                            if rw_len > REPEAT_WINDOW_CHARS {
+                                let skip = rw_len - REPEAT_WINDOW_CHARS;
+                                repeat_window = repeat_window.chars().skip(skip).collect();
+                            }
+                            if repeat_window.chars().count() >= REPEAT_WINDOW_CHARS {
+                                let window_chars: Vec<char> = repeat_window.chars().collect();
+                                let mut counts: std::collections::HashMap<&[char], usize> =
+                                    std::collections::HashMap::new();
+                                let mut loop_hit = false;
+                                for start in 0..=(window_chars.len() - REPEAT_NGRAM_CHARS) {
+                                    let gram = &window_chars[start..start + REPEAT_NGRAM_CHARS];
+                                    let c = counts.entry(gram).or_insert(0);
+                                    *c += 1;
+                                    if *c >= REPEAT_MIN_HITS {
+                                        loop_hit = true;
+                                        break;
+                                    }
+                                }
+                                if loop_hit {
+                                    tracing::warn!(
+                                        "LLM-Antwort in Wiederholungsschleife erkannt — Stream \
+                                        nach {token_count} Tokens abgebrochen"
+                                    );
+                                    finish_reason = Some("loop_detected".to_string());
+                                    break 'stream;
+                                }
+                            }
                         }
                         if let Some(r) = choice.delta.reasoning {
                             reasoning_chars += r.chars().count();

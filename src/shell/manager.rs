@@ -444,10 +444,28 @@ fn terminate_child_process_group(pid: u32, child: &mut std::process::Child) {
 
     std::thread::sleep(Duration::from_millis(120));
 
-    // Only send KILL if the child process is still running.
-    // Between TERM and KILL the child may have exited and its PID been recycled;
-    // a negative-PID KILL would then hit an unrelated process group.
-    if child.try_wait().ok().flatten().is_none() {
+    // Reap the direct child if TERM already finished it off, so its exit
+    // status is collected and its PID cannot be misread as still running.
+    let _ = child.try_wait();
+
+    // Whether to send KILL must be decided on the whole PROCESS GROUP, not
+    // just the directly spawned `child` (the bash wrapper). A pipeline like
+    // `bash -c "python3 app.py | head -50"` runs python3 and head as separate
+    // processes in the same group — if bash itself dies quickly from TERM but
+    // a GUI toolkit process (GTK/Qt) delays or ignores SIGTERM, `child` alone
+    // reports "gone" while the real hold-out keeps Horst's stdout pipe open,
+    // so `read_to_end` never sees EOF and the command hangs forever despite
+    // the timeout having fired. `kill -0 -pgid` checks whether ANY process in
+    // the group still exists. Live-observed 2026-07-11: two separate hangs
+    // (SVPManager, a self-built GTK app) traced to exactly this gap.
+    let group_alive = Command::new("kill")
+        .arg("-0")
+        .arg(&pgid)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+
+    if group_alive {
         let _ = Command::new("kill")
             .arg("-KILL")
             .arg(&pgid)

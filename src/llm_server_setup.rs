@@ -1,5 +1,12 @@
-//! Startet das autarke LLM-Server-Setup-Skript (llama.cpp + Modell) — komplett
-//! ohne KI-Beteiligung, übersteht damit jedes Cloud-Kontingent-Limit.
+//! Startet das autarke Einrichtungs-Skript für einen lokalen KI-Server (llama.cpp
+//! + Modell) sichtbar in einem Terminalfenster — analog zu `nvidia.rs`.
+//!
+//! Ohne diesen Weg landet ein neuer Nutzer nach dem Willkommens-Dialog ohne
+//! lokalen Server bei genau zwei Optionen: einen fremden Server (Ollama/LM
+//! Studio) selbst besorgen, oder OpenRouter (Cloud, bezahlt). Horsti bringt mit
+//! `horsti_llm_server_setup.sh` aber schon ein eigenes, komplett automatisches
+//! Setup mit (Hardware erkennen, llama.cpp passend bauen, Modell laden) — das
+//! muss als dritte, gleichwertige Option angeboten werden.
 
 const SETUP_SCRIPT: &str = include_str!("horsti_llm_server_setup.sh");
 
@@ -19,9 +26,9 @@ pub fn ensure_setup_script() {
     }
 }
 
-/// Startet das Setup-Skript sichtbar in einem Terminalfenster (sudo fragt dort nach
-/// dem Passwort). Komplett ohne KI — übersteht damit auch jedes Cloud-Limit.
+/// Startet das Setup-Skript sichtbar in einem Terminalfenster. Komplett ohne KI,
+/// läuft also auch ohne konfigurierten Server/API-Key.
 pub fn run_setup_in_terminal() -> Result<(), String> {
     ensure_setup_script();
-    crate::terminal_launch::run_script_in_terminal(&setup_script_path())
+    crate::terminal_launch::run_script_in_terminal(&setup_script_path()).map(|_pid| ())
 }

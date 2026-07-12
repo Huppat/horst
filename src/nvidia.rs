@@ -33,7 +33,7 @@ pub fn ensure_setup_script() {
 /// dem Passwort). Komplett ohne KI — übersteht damit auch das OpenRouter-Free-Limit.
 pub fn run_setup_in_terminal() -> Result<(), String> {
     ensure_setup_script();
-    crate::terminal_launch::run_script_in_terminal(&setup_script_path())
+    crate::terminal_launch::run_script_in_terminal(&setup_script_path()).map(|_pid| ())
 }
 
 pub struct GpuProblem {

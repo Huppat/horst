@@ -14,6 +14,7 @@ mod plan;
 mod shell_tools;
 mod syntax_check;
 mod system_tools;
+mod terminal_tool;
 mod validate;
 mod vision_tools;
 mod web_tools;
@@ -122,6 +123,26 @@ const NO_ACTION_RETRY_INSTRUCTIONS: [&str; MAX_NO_ACTION_RETRIES] = [
     "Nur Werkzeug-Aufruf. Kein Text.",
 ];
 
+/// Eigene Eskalationsreihe für den Fall, dass write_file/edit_file zwar LIEF, aber
+/// der Dateiinhalt gegenüber dem Stand vor diesem Task unverändert blieb (Vergleich
+/// über pre_edit_snapshots) — ein anderer Fehler als "gar kein Werkzeug benutzt" und
+/// braucht deshalb einen anderen Rat: nicht "ruf ein Werkzeug auf" (das wurde ja
+/// schon getan), sondern "die Änderung selbst war wirkungslos, prüfe warum". Live
+/// beobachtet 2026-07-12: edit_file mit identischem old/new-Text lief "erfolgreich",
+/// hat aber nichts bewirkt — die generische Reihe oben passte inhaltlich nicht.
+const NO_OP_EDIT_RETRY_INSTRUCTIONS: [&str; MAX_NO_ACTION_RETRIES] = [
+    "Deine letzte Änderung hatte keine Wirkung — alter und neuer Text waren identisch. \
+    Datei mit read_file neu lesen und die tatsächliche Stelle finden.",
+    "Immer noch keine echte Änderung. Zitiere beim nächsten edit_file exakt die \
+    Zeile(n) aus der aktuellen Datei, die du ersetzen willst — nicht aus der Erinnerung.",
+    "Anderer Ansatz: den ganzen betroffenen Abschnitt neu schreiben statt eine \
+    einzelne Zeile zu ersetzen.",
+    "Prüfe mit read_file, ob der Pfad überhaupt die richtige Datei ist, bevor du \
+    erneut editierst.",
+    "Nur ein Werkzeug-Aufruf mit garantiert unterschiedlichem alten und neuen Text. \
+    Kein Text davor.",
+];
+
 /// Wird gemeldet, wenn alle Nudge-Versuche (pending_question ODER no_tool_used, siehe
 /// NO_ACTION_RETRY_INSTRUCTIONS) verbraucht sind und die Antwort IMMER NOCH keine echte
 /// Aktion belegt (kein Werkzeug-Aufruf, oder ein Datei-Schreiben ohne inhaltliche
@@ -205,9 +226,6 @@ pub struct Runner {
     /// Hinweis bei wiederholtem Werkzeug-Fehlschlag — wird EINMALIG an die nächste
     /// Anfrage angehängt (wie plan_reminder), nie als gefälschte user-Nachricht.
     pending_tool_failure_note: Option<String>,
-    /// Hinweis, wenn der Task bisher noch kein Werkzeug benutzt hat und die Antwort
-    /// trotzdem als fertig gelten würde — EINMALIG angehängt, wie pending_tool_failure_note.
-    pending_no_tool_note: Option<String>,
     /// Anweisung für den Plan-Modus (Nutzer hat den Button aktiviert) — bleibt für
     /// den ganzen Task gesetzt, bis setze_plan aufgerufen wird (siehe plan.rs).
     plan_mode_instruction: Option<String>,
@@ -227,9 +245,18 @@ pub struct Runner {
     task_abort: Arc<std::sync::atomic::AtomicBool>,
     /// Usage der letzten Runde — wird am Task-Ende als einzige USAGE-Meldung gesendet.
     last_usage: Option<UsageInfo>,
-    /// Die ursprüngliche Nutzernachricht dieses Tasks — für `looks_like_mutation_request`
-    /// im no_tool_used-Check (Absichtserkennung: Analyse- vs. Änderungsauftrag).
-    initial_user_text: String,
+    /// Einmalig beim Task-Start berechnet (siehe `looks_like_mutation_request`) —
+    /// ändert sich für die Dauer des Tasks nicht, deshalb hier gecacht statt bei
+    /// jedem Tool-Aufruf erneut (spart Embedding-Anfragen im heißen Pfad).
+    is_mutation_request: bool,
+    /// Einmalig beim Task-Start berechnet (siehe `looks_like_pure_question`) —
+    /// wie `is_mutation_request` für die Dauer des Tasks gecacht.
+    is_pure_question: bool,
+    /// Einmalig beim Task-Start berechnet (siehe `looks_like_pure_acknowledgment`) —
+    /// wie `is_pure_question` für die Dauer des Tasks gecacht. Dritte Kategorie neben
+    /// Frage/Änderungsanfrage: reine Bestätigung ("Ja, so ist gut") braucht ebenfalls
+    /// keine erzwungene Aktion.
+    is_pure_acknowledgment: bool,
     /// Einmalig für die erste Runde gesetzt, wenn der VORIGE Task schon mit
     /// RETRY_IGNORED_MESSAGE aufgegeben hat (siehe previous_task_gave_up in `new()`)
     /// — danach per `.take()` geleert, wie pending_question_instruction.
@@ -244,6 +271,13 @@ pub struct Runner {
     /// Verlauf neu anstoßen kann (der Nutzer soll den Task nicht selbst neu abschicken
     /// müssen, siehe AUTO_REIGNITE_PREFIX in ipc.rs).
     gave_up: bool,
+    /// True, wenn nach einem ehrlichen Aufgeben automatisch EIN Neuversuch folgt
+    /// (siehe `auto_retry`-Parameter von `start_chat_task` in ipc.rs) — steuert in
+    /// `finish_task`, ob die entmutigende RETRY_IGNORED_MESSAGE übrhaupt als Done an
+    /// die UI geht: folgt sowieso sofort eine Rezündung mit echtem Ergebnis, muss der
+    /// Nutzer die Zwischenmeldung nie sehen (live moniert 2026-07-11: "die hässliche
+    /// Meldung... können wir dann wohl rausnehmen").
+    auto_retry: bool,
     /// Vorausgewähltes Werkzeug-Rezept aus der Aufgaben-/Frageformulierung (listenbasiert,
     /// kein KI-Aufruf) — wird an Retry-Anweisungen angehängt, weil generische Aufforderungen
     /// ("Werkzeug aufrufen") nachweislich ignoriert werden, konkrete Werkzeugnamen aber
@@ -252,18 +286,10 @@ pub struct Runner {
     tool_recipe: Option<&'static str>,
 }
 
-/// Grobe, listenbasierte Erkennung, ob eine Nutzeranfrage eine Datei-/System-Mutation
-/// erwarten lässt (ändern, erstellen, löschen, installieren, ...) — bewusst KEIN
-/// KI-Aufruf, sondern eine kleine, eigene Vorprüfung VOR der eigentlichen KI-Antwort.
-/// Dient als Vorfilter dafür, ob lesende Werkzeuge (read_file, list_dir, ...) beim
-/// no_tool_used-Check als ausreichender Beleg gelten dürfen: Bei einer reinen
-/// Analyseaufgabe ("Analysiere diese Datei") ist Lesen + Text-Antwort bereits die
-/// korrekte, vollständige Erledigung — bei einem Änderungsauftrag ("Ändere diese
-/// Datei") wäre Lesen ohne folgendes Schreiben weiterhin der ursprüngliche Bug
-/// (Modell liest, schreibt aber nie). Live beobachtet 2026-07-10: eine reine
-/// Analyseaufgabe zweier Skripte bekam trotz zweier read_file-Aufrufe einen
-/// no_tool_used-Retry und lieferte die komplette Antwort ein zweites Mal.
-fn looks_like_mutation_request(text: &str) -> bool {
+/// Stichwort-Fallback für `looks_like_mutation_request`, falls keine Embeddings
+/// verfügbar sind. Erkennt grob, ob eine Nutzeranfrage eine Datei-/System-Mutation
+/// erwarten lässt (ändern, erstellen, löschen, installieren, ...).
+fn looks_like_mutation_request_keywords(text: &str) -> bool {
     const MUTATION_KEYWORDS: &[&str] = &[
         "änder", "aktualisier", "erstelle", "erzeuge", "lösch", "entferne", "installier",
         "deinstallier", "reparier", "behebe", "fixe", "schreibe", "verschiebe",
@@ -276,15 +302,13 @@ fn looks_like_mutation_request(text: &str) -> bool {
     MUTATION_KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
-/// Erkennt, ob eine Nutzernachricht selbst eine Frage ist (endet mit '?' oder beginnt
-/// mit einem Fragewort) — bewusst eng gefasst, KEIN KI-Aufruf. Dient dazu, den
-/// pending_question- und no_tool_used-Retry für reine Konversationsfragen ganz zu
-/// überspringen ("Wo waren wir zuletzt?", "Was bringen Symlinks?") — bei denen ein
-/// Retry offensichtlich sinnlos ist, weil nie eine Aktion verlangt wurde. Bewusst
-/// NICHT auf kurze Bestätigungen wie "ja"/"ok" angewendet: die bleiben der riskante
-/// Fall (könnten eine zuvor vorgeschlagene Aktion bestätigen, die dann wirklich
-/// ausgeführt werden muss) — eine Frage bestätigt so gut wie nie eine Aktion.
-fn looks_like_pure_question(text: &str) -> bool {
+/// Stichwort-Fallback für `looks_like_pure_question`, falls keine Embeddings
+/// verfügbar sind. Bewusst eng gefasst: endet mit '?' oder beginnt mit einem
+/// Fragewort — trifft aber auch bei Ausrufen wie "Wie geil das aussieht!" fälschlich
+/// zu (live beobachtet 2026-07-10/11: genau das hat den no_tool_used-Check einmal
+/// übersprungen und eine Halluzination durchgelassen). Deshalb nur noch Fallback,
+/// primär entscheidet die semantische Prüfung.
+fn looks_like_pure_question_keywords(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.ends_with('?') {
         return true;
@@ -295,6 +319,180 @@ fn looks_like_pure_question(text: &str) -> bool {
         "wann ", "wozu ", "woher", "wohin", "inwiefern",
     ];
     QUESTION_STARTERS.iter().any(|q| lower.starts_with(q))
+}
+
+/// Stichwort-Fallback für `looks_like_pure_acknowledgment`, falls keine Embeddings
+/// verfügbar sind. Bewusst auf VOLLSTÄNDIGE (nicht Teil-)Übereinstimmung nach dem
+/// Trimmen beschränkt — ein reines Prefix-/Contains-Match auf "ja"/"gut" würde sonst
+/// bei "Ja, lösche die Datei" oder "Ändere das, ist gut lesbar so" fälschlich zuschlagen.
+fn looks_like_pure_acknowledgment_keywords(text: &str) -> bool {
+    let trimmed = text
+        .trim()
+        .trim_end_matches(['!', '.', '?'])
+        .trim()
+        .to_lowercase();
+    const ACK_PHRASES: &[&str] = &[
+        "ja", "jep", "jo", "ok", "okay", "passt", "passt so", "gut", "gut so", "super",
+        "perfekt", "klasse", "top", "sehr gut", "alles gut", "alles klar", "läuft",
+        "funktioniert", "sieht gut aus", "das passt", "das ist gut", "das reicht",
+        "genau so", "so ist gut", "ja, so ist gut", "ja so ist gut", "danke",
+        "vielen dank", "super, danke", "perfekt, danke", "passt jetzt", "genau",
+    ];
+    ACK_PHRASES.contains(&trimmed.as_str())
+}
+
+/// Referenz-Beispiele für reine Bestätigungen/Abschluss-Bemerkungen ohne
+/// Handlungsbedarf — als DRITTE Kategorie neben Frage/Änderungsanfrage. Live
+/// beobachtet 2026-07-12: "Ja, so ist gut." ist weder Frage noch Änderungsanfrage,
+/// wurde aber vom no_mutation_yet-Retry-Zwang als "Modell stallt" fehlinterpretiert
+/// und hat das Modell dazu gebracht, eine Aktion zu ERFINDEN (Schriftgröße geändert,
+/// obwohl nichts zu tun war), nur um dem Werkzeug-Zwang nachzukommen.
+const ACKNOWLEDGMENT_EXAMPLES: &[&str] = &[
+    "Ja, so ist gut.",
+    "Passt so.",
+    "Perfekt, danke.",
+    "Super, alles gut so.",
+    "Ja, das reicht.",
+    "Genau so, danke.",
+    "Alles klar, danke dir.",
+    "Sieht gut aus.",
+    "Das ist gut, lass es so.",
+];
+const NON_ACKNOWLEDGMENT_EXAMPLES: &[&str] = &[
+    "Ja, lösche die Datei.",
+    "Ändere die Schriftgröße.",
+    "Mach das bitte kleiner.",
+    "Installier das Paket.",
+    "Wo ist die Datei?",
+    "Warum funktioniert das nicht?",
+];
+
+static ACK_REF: tokio::sync::OnceCell<(Vec<Vec<f32>>, Vec<Vec<f32>>)> =
+    tokio::sync::OnceCell::const_new();
+
+/// Erkennt, ob eine Nutzernachricht eine reine Bestätigung/Abschluss-Bemerkung ohne
+/// Handlungsbedarf ist — semantisch per Embedding-Vergleich, mit Stichwort-Fallback,
+/// falls der Embedding-Server nicht erreichbar ist. Ergänzt `looks_like_pure_question`
+/// um die dritte Kategorie "braucht keine Aktion" (siehe ACKNOWLEDGMENT_EXAMPLES-Doku).
+/// Bewusst OHNE Einbeziehung von Horsts vorheriger Nachricht: ein Versuch,
+/// zusätzlich zu unterscheiden, ob die vorige Nachricht ein offenes Handlungsangebot
+/// war, hat live eine echte Ablehnung ("Alles gut, ist automatisch dunkles Thema")
+/// fälschlich als "Handlung nötig" umgedeutet (2026-07-12) — die reine, kontextlose
+/// Klassifikation des aktuellen Textes hatte den Fall (und den davor: "ja" nach
+/// "Soll ich die auch entfernen?" korrekt als Nicht-Bestätigung erkannt) bereits
+/// richtig eingeordnet. Deshalb hier absichtlich einfach gehalten.
+async fn looks_like_pure_acknowledgment(api_base: &str, text: &str) -> bool {
+    match classify_semantic(api_base, text, &ACK_REF, ACKNOWLEDGMENT_EXAMPLES, NON_ACKNOWLEDGMENT_EXAMPLES).await {
+        Some(result) => result,
+        None => looks_like_pure_acknowledgment_keywords(text),
+    }
+}
+
+/// Referenz-Beispiele für die semantische Klassifikation per Embedding-Vergleich
+/// (BGE-M3 über den dedizierten Embedding-Server, siehe `AppConfig::embedding_url`).
+/// Ersetzt die reinen Stichwort-Heuristiken oben dort, wo Embeddings verfügbar sind —
+/// robuster gegen Fälle wie "Wie geil das aussieht!", die mit einem Fragewort beginnen,
+/// aber keine Frage sind.
+const MUTATION_EXAMPLES: &[&str] = &[
+    "Ändere die Datei bitte.",
+    "Lösche die alten Log-Dateien.",
+    "Installiere das Paket.",
+    "Benenne die Datei um.",
+    "Erstelle ein neues Skript dafür.",
+    "Behebe den Fehler im Code.",
+    "Füge eine neue Funktion hinzu.",
+    "Mach das schneller / mach das langsamer.",
+];
+const NON_MUTATION_EXAMPLES: &[&str] = &[
+    "Was steht in der Datei?",
+    "Erkläre mir den Code.",
+    "Wie funktioniert das?",
+    "Zeig mir den Inhalt.",
+    "Wo waren wir zuletzt?",
+    "Das sieht schon gut aus, danke.",
+];
+const QUESTION_EXAMPLES: &[&str] = &[
+    "Wie geht das?",
+    "Was bedeutet das?",
+    "Wo ist die Datei?",
+    "Wo waren wir zuletzt?",
+    "Warum funktioniert das nicht?",
+    "Wer hat das gemacht?",
+    "Wann ist das passiert?",
+    "Welche Möglichkeiten gibt es?",
+];
+const STATEMENT_EXAMPLES: &[&str] = &[
+    "Wie geil das aussieht!",
+    "Wie die Schüsse aufgebaut sind, ist voll super, aber das geht zu schnell.",
+    "Wie du das gelöst hast, war klasse.",
+    "Wow, richtig geil!",
+    "Ändere die Datei bitte.",
+    "Ja, mach das so.",
+];
+
+static MUTATION_REF: tokio::sync::OnceCell<(Vec<Vec<f32>>, Vec<Vec<f32>>)> =
+    tokio::sync::OnceCell::const_new();
+static QUESTION_REF: tokio::sync::OnceCell<(Vec<Vec<f32>>, Vec<Vec<f32>>)> =
+    tokio::sync::OnceCell::const_new();
+
+/// Embeddet jedes Beispiel einzeln; `None` sobald eines fehlschlägt (Server nicht
+/// erreichbar) — dann bleibt der Cache leer und der nächste Aufruf versucht es erneut.
+async fn embed_examples(api_base: &str, examples: &[&str]) -> Option<Vec<Vec<f32>>> {
+    let mut out = Vec::with_capacity(examples.len());
+    for e in examples {
+        out.push(crate::api::embeddings::embed(api_base, e).await?);
+    }
+    Some(out)
+}
+
+fn best_cosine(target: &[f32], set: &[Vec<f32>]) -> f32 {
+    set.iter()
+        .map(|v| crate::api::embeddings::cosine(target, v))
+        .fold(f32::MIN, f32::max)
+}
+
+/// Gemeinsame Klassifikations-Logik: `Some(true)`, wenn `text` semantisch näher an
+/// den `positive`-Beispielen liegt als an den `negative`, `None` wenn keine
+/// Embeddings verfügbar sind (Aufrufer fällt dann auf die Stichwort-Variante zurück).
+async fn classify_semantic(
+    api_base: &str,
+    text: &str,
+    cache: &'static tokio::sync::OnceCell<(Vec<Vec<f32>>, Vec<Vec<f32>>)>,
+    positive: &'static [&'static str],
+    negative: &'static [&'static str],
+) -> Option<bool> {
+    let (pos, neg) = cache
+        .get_or_try_init(|| async {
+            let pos = embed_examples(api_base, positive).await.ok_or(())?;
+            let neg = embed_examples(api_base, negative).await.ok_or(())?;
+            Ok::<_, ()>((pos, neg))
+        })
+        .await
+        .ok()?;
+    let target = crate::api::embeddings::embed(api_base, text).await?;
+    Some(best_cosine(&target, pos) > best_cosine(&target, neg))
+}
+
+/// Erkennt, ob eine Nutzeranfrage eine Datei-/System-Mutation erwarten lässt —
+/// semantisch per Embedding-Vergleich, mit Stichwort-Fallback (siehe
+/// `looks_like_mutation_request_keywords`), falls der Embedding-Server nicht
+/// erreichbar ist.
+async fn looks_like_mutation_request(api_base: &str, text: &str) -> bool {
+    match classify_semantic(api_base, text, &MUTATION_REF, MUTATION_EXAMPLES, NON_MUTATION_EXAMPLES).await {
+        Some(result) => result,
+        None => looks_like_mutation_request_keywords(text),
+    }
+}
+
+/// Erkennt, ob eine Nutzernachricht selbst eine Frage ist — semantisch per
+/// Embedding-Vergleich, mit Stichwort-Fallback (siehe
+/// `looks_like_pure_question_keywords`), falls der Embedding-Server nicht
+/// erreichbar ist.
+async fn looks_like_pure_question(api_base: &str, text: &str) -> bool {
+    match classify_semantic(api_base, text, &QUESTION_REF, QUESTION_EXAMPLES, STATEMENT_EXAMPLES).await {
+        Some(result) => result,
+        None => looks_like_pure_question_keywords(text),
+    }
 }
 
 /// Wählt anhand von Stichworten das konkret passende Werkzeug für eine Aufgabe vor —
@@ -384,6 +582,7 @@ impl Runner {
         plan_mode: bool,
         task_abort: Arc<std::sync::atomic::AtomicBool>,
         skill: Option<String>,
+        auto_retry: bool,
     ) -> Result<Self> {
         // Tool-Definitionen und Validierung müssen synchron bleiben.
         validate::check_exhaustivity();
@@ -473,6 +672,14 @@ impl Runner {
             }
         }
 
+        // Einmalig pro Task berechnet — siehe Felder is_mutation_request/is_pure_question.
+        let is_mutation_request =
+            looks_like_mutation_request(config.embedding_url(), &current_user_text).await;
+        let is_pure_question =
+            looks_like_pure_question(config.embedding_url(), &current_user_text).await;
+        let is_pure_acknowledgment =
+            looks_like_pure_acknowledgment(config.embedding_url(), &current_user_text).await;
+
         let skill_names = crate::skills::list_skills();
         let system = tools::system_prompt(&titles, &recalled, &action_notes, &skill_names);
         let history = ModelHistory::with_history(system, &summary, turns);
@@ -492,7 +699,6 @@ impl Runner {
             questions,
             current_plan: None,
             pending_tool_failure_note: None,
-            pending_no_tool_note: None,
             plan_mode_instruction: if plan_mode {
                 Some(PLAN_MODE_INSTRUCTION.to_string())
             } else {
@@ -514,7 +720,6 @@ impl Runner {
             browser_session: None,
             task_abort,
             last_usage: None,
-            initial_user_text: current_user_text,
             pending_previous_failure_note: if previous_task_gave_up {
                 Some(with_recipe(PREVIOUS_ATTEMPT_FAILED_INSTRUCTION, tool_recipe))
             } else {
@@ -523,6 +728,10 @@ impl Runner {
             skip_gentle_retries: previous_task_gave_up,
             tool_recipe,
             gave_up: false,
+            auto_retry,
+            is_mutation_request,
+            is_pure_question,
+            is_pure_acknowledgment,
         })
     }
 
@@ -764,10 +973,16 @@ impl Runner {
             });
         }
 
-        let _ = self.tx.send(BackendMsg::Done {
-            id: self.task_id.clone(),
-            text: done_text,
-        });
+        // Folgt sowieso sofort eine automatische Rezündung (siehe auto_retry-Feld),
+        // sieht der Nutzer die entmutigende Zwischenmeldung nie — nur das Endergebnis
+        // der Rezündung zählt für ihn. Intern bleibt alles unverändert (Verlauf,
+        // Kompaktierung, gave_up-Flag), nur der UI-sichtbare Done-Versand entfällt.
+        if !(give_up && self.auto_retry) {
+            let _ = self.tx.send(BackendMsg::Done {
+                id: self.task_id.clone(),
+                text: done_text,
+            });
+        }
 
         if !give_up {
             // Verlauf bei Bedarf verdichten (nach dem Senden, blockiert nicht).
@@ -831,6 +1046,13 @@ impl Runner {
         // schon komplett aufgegeben hat (skip_gentle_retries) — die sanften ersten
         // Stufen ("jetzt aufrufen") haben dort schon nachweislich nicht gewirkt.
         let mut retry_attempt: usize = if self.skip_gentle_retries { 2 } else { 0 };
+        // Zählt aufeinanderfolgende erfolglose Runden (Werkzeug-Fehlschlag ODER
+        // untätige Runde), unabhängig davon, welcher der Mechanismen oben gerade
+        // greift — auf 0 bei jedem Erfolg. Geht als `retry_streak` über IPC raus,
+        // damit app.js ab einer Schwelle die Einzel-Fehlermeldungen ausblenden und
+        // durch kurze Zwischenmeldungen ersetzen kann, statt den Chat mit jedem
+        // gescheiterten Versuch zu überladen (Nutzer-Feedback 2026-07-11).
+        let mut retry_streak: usize = 0;
 
         loop {
             // Merken, BEVOR chat_with_recovery die Instruktion per `.take()` konsumiert —
@@ -861,6 +1083,21 @@ impl Runner {
                 // Vermutung über den Wortlaut — deshalb bleibt nur diese eine Prüfung.
                 let is_empty = text.trim().is_empty();
 
+                // Ob im gesamten bisherigen Task schon irgendeine echte Mutation oder ein
+                // sonstiges abgeschlossenes Werkzeug lief — vorgezogen aus dem no_tool_used-
+                // Zweig unten, weil der pending_question-Zweig direkt darunter dieselbe
+                // Prüfung jetzt ebenfalls braucht (siehe dortiger Kommentar).
+                let real_file_change = files_touched.iter().any(|p| {
+                    let current = crate::fs::path::resolve_workspace_path(&self.workspace, p)
+                        .ok()
+                        .and_then(|full| std::fs::read_to_string(full).ok());
+                    let before = pre_edit_snapshots.get(p).cloned().flatten();
+                    current != before
+                });
+                let no_mutation_yet = commands_run.is_empty()
+                    && !other_tool_used
+                    && (files_touched.is_empty() || !real_file_change);
+
                 // War diese Runde durch PENDING_QUESTION_INSTRUCTION angestoßen (Antwort
                 // auf eine offene Frage) und trotzdem wieder kein Werkzeug aufgerufen?
                 // Rein technische Prüfung (tool_calls leer) — kein Raten am Wortlaut.
@@ -870,21 +1107,47 @@ impl Runner {
                 // Unterschied zu kurzen Bestätigungen wie "ja"/"ok" (die bleiben
                 // riskant und werden weiterhin geprüft). Genau EIN Retry mit
                 // verschärftem Hinweis, danach normal weiter.
+                // Zusätzliche Ausnahme (live beobachtet 2026-07-11): lief in diesem Task
+                // schon eine echte Mutation (no_mutation_yet == false), war die vorige
+                // Antwort keine echte offene Rückfrage mehr, sondern eine normale
+                // Abschluss-Nachfrage ("Soll ich noch etwas tun?") — die endet ebenfalls
+                // mit "?" und hätte sich sonst selbst endlos erneut angestoßen, sobald die
+                // nächste Antwort wieder mit "?" endete. Ohne echte Mutation bleibt die
+                // Prüfung wie bisher scharf, weil dort ein echter Stillstand vorliegt.
                 if had_pending_question
                     && !is_empty
                     && retry_attempt < MAX_NO_ACTION_RETRIES
-                    && !looks_like_pure_question(&self.initial_user_text)
+                    && !self.is_pure_question
+                    && !self.is_pure_acknowledgment
+                    && no_mutation_yet
                 {
-                    self.pending_question_instruction = Some(with_recipe(
-                        NO_ACTION_RETRY_INSTRUCTIONS[retry_attempt],
+                    // War schon eine Datei angefasst (aber wirkungslos), passt die
+                    // No-Op-Reihe besser als "kein Werkzeug benutzt" — siehe
+                    // NO_OP_EDIT_RETRY_INSTRUCTIONS-Kommentar oben.
+                    let instructions: &[&str; MAX_NO_ACTION_RETRIES] = if files_touched.is_empty()
+                    {
+                        &NO_ACTION_RETRY_INSTRUCTIONS
+                    } else {
+                        &NO_OP_EDIT_RETRY_INSTRUCTIONS
+                    };
+                    // Gescheiterte Antwort als echten assistant-Turn committen, danach
+                    // die Eskalationszeile als echten NEUEN user-Turn — nicht mehr nur
+                    // an den System-Prompt anhängen. Ohne das sah das Modell seine eigene
+                    // vorige Antwort nie und wiederholte denselben Fehler unwissend
+                    // (siehe commit_user_nudge-Doku in history.rs).
+                    self.history.commit_final_text(text.clone());
+                    self.history.commit_user_nudge(with_recipe(
+                        instructions[retry_attempt],
                         self.tool_recipe,
                     ));
                     retry_attempt += 1;
+                    retry_streak += 1;
                     // UI-Signal: neue Runde beginnt (Antwort-Blase wird in app.js
                     // geleert statt angehäuft — Zwischenversuche bleiben unsichtbar).
                     let _ = self.tx.send(BackendMsg::RoundStart {
                         id: self.task_id.clone(),
                         reason: "pending_question".to_string(),
+                        retry_streak,
                     });
                     continue;
                 }
@@ -914,32 +1177,39 @@ impl Runner {
                 // ohne je write_file aufzurufen — dieser Vergleich fängt zusätzlich
                 // den saubereren, aber ebenso falschen Fall ab, dass ein Tool zwar
                 // lief, aber inhaltlich nichts bewirkt hat.
-                let real_file_change = files_touched.iter().any(|p| {
-                    let current = crate::fs::path::resolve_workspace_path(&self.workspace, p)
-                        .ok()
-                        .and_then(|full| std::fs::read_to_string(full).ok());
-                    let before = pre_edit_snapshots.get(p).cloned().flatten();
-                    current != before
-                });
+                // (real_file_change/no_mutation_yet werden jetzt weiter oben berechnet,
+                // vor dem pending_question-Zweig, der sie ebenfalls braucht.)
                 // Bis zu MAX_NO_ACTION_RETRIES Versuche, jeder mit einem anderen Ansatz.
-                let no_mutation_yet = commands_run.is_empty()
-                    && !other_tool_used
-                    && (files_touched.is_empty() || !real_file_change);
                 if no_mutation_yet
                     && !is_empty
                     && retry_attempt < MAX_NO_ACTION_RETRIES
-                    && !looks_like_pure_question(&self.initial_user_text)
+                    && !self.is_pure_question
+                    && !self.is_pure_acknowledgment
                 {
-                    self.pending_no_tool_note = Some(with_recipe(
-                        NO_ACTION_RETRY_INSTRUCTIONS[retry_attempt],
+                    // Siehe Kommentar im pending_question-Zweig oben: bei bereits
+                    // angefasster, aber wirkungsloser Datei die spezifischere Reihe nutzen.
+                    let instructions: &[&str; MAX_NO_ACTION_RETRIES] = if files_touched.is_empty()
+                    {
+                        &NO_ACTION_RETRY_INSTRUCTIONS
+                    } else {
+                        &NO_OP_EDIT_RETRY_INSTRUCTIONS
+                    };
+                    // Wie im pending_question-Zweig: echter assistant-Turn + echter
+                    // neuer user-Turn statt System-Prompt-Anhang (siehe dortiger Kommentar
+                    // und commit_user_nudge-Doku in history.rs).
+                    self.history.commit_final_text(text.clone());
+                    self.history.commit_user_nudge(with_recipe(
+                        instructions[retry_attempt],
                         self.tool_recipe,
                     ));
                     retry_attempt += 1;
+                    retry_streak += 1;
                     // UI-Signal: neue Runde beginnt (Antwort-Blase wird in app.js
                     // geleert statt angehäuft — Zwischenversuche bleiben unsichtbar).
                     let _ = self.tx.send(BackendMsg::RoundStart {
                         id: self.task_id.clone(),
                         reason: "no_tool_used".to_string(),
+                        retry_streak,
                     });
                     continue;
                 }
@@ -956,7 +1226,8 @@ impl Runner {
                 if no_mutation_yet
                     && !is_empty
                     && retry_attempt >= MAX_NO_ACTION_RETRIES
-                    && !looks_like_pure_question(&self.initial_user_text)
+                    && !self.is_pure_question
+                    && !self.is_pure_acknowledgment
                 {
                     let conv_text = match action_summary(&files_touched, &commands_run) {
                         Some(a) => format!("{RETRY_IGNORED_MESSAGE}\n\n{a}"),
@@ -1029,14 +1300,29 @@ impl Runner {
                 // Streak zurück, aber Fehler-Muster bleiben bestehen.
                 match tracker.register(fingerprint.clone(), last_result_ok) {
                     action_tracker::RepeatCheck::Proceed => {}
-                    action_tracker::RepeatCheck::Nudge => {
-                        warn!("Wiederholung erkannt — Ausführung blockiert, Modell wird angestupst");
+                    // Zwei unterschiedliche Ursachen brauchen unterschiedliche Ratschläge:
+                    // exakt derselbe Aufruf wiederholt braucht "wechsle den Ansatz", ein
+                    // wiederkehrendes Fehler-Muster über verschiedene Aufrufe hinweg braucht
+                    // "lies die Fehlermeldung genau, behebe die Ursache" — dieselbe generische
+                    // Meldung für beide Fälle brachte nichts, wenn das Modell den Rat beim
+                    // ersten Mal schon ignoriert hatte.
+                    action_tracker::RepeatCheck::Nudge(reason) => {
+                        warn!("Wiederholung erkannt ({reason:?}) — Ausführung blockiert, Modell wird angestupst");
+                        let msg = match reason {
+                            action_tracker::NudgeReason::IdenticalAction =>
+                                "FEHLER: Exakt dieselbe Aktion mehrfach hintereinander ohne \
+                                Fortschritt — NICHT ausgeführt. Nicht denselben Aufruf nochmal \
+                                versuchen: anderen Pfad/Ansatz wählen oder endgültige Antwort \
+                                geben.",
+                            action_tracker::NudgeReason::SameError =>
+                                "FEHLER: Verschiedene Versuche scheitern immer wieder am selben \
+                                Fehler — NICHT ausgeführt. Fehlermeldung genau lesen und die \
+                                eigentliche Ursache beheben, bevor du es erneut versuchst.",
+                        };
                         self.history.commit_tool_result(
                             &tool_call.id,
                             &tool_call.function.name,
-                            "FEHLER: Gleiche Aktion mehrfach ohne Fortschritt — NICHT \
-                            ausgeführt. Anderen Weg wählen oder endgültige Antwort geben."
-                                .to_string(),
+                            msg.to_string(),
                         );
                         continue;
                     }
@@ -1076,7 +1362,18 @@ impl Runner {
                     Err(msg) => msg.clone(),
                 };
                 executed_in_round = true;
-                let ok = !result_content.starts_with("FEHLER:");
+                // Erkennt einen Fehlschlag am Präfix — bewusst auch "ERROR:" (englisch)
+                // zusätzlich zum üblichen "FEHLER:" akzeptiert, falls eine Fehlermeldung
+                // (z.B. aus einer externen Bibliothek/einem Tool-Ergebnis) auf Englisch
+                // zurückkommt. Live beobachtet 2026-07-12: eine vom Nutzer abgelehnte
+                // Aktion (shell_tools.rs) fehlte hier das Präfix komplett und wurde
+                // fälschlich als Erfolg gewertet (siehe dortiger Fix) — das hat sowohl
+                // die Wiederholungserkennung als auch die Aktions-Protokollierung
+                // getäuscht und dem Modell erlaubt, einen Erfolg zu behaupten, den es
+                // nie gab.
+                let ok = !(result_content.starts_with("FEHLER:")
+                    || result_content.starts_with("ERROR:"));
+                retry_streak = if ok { 0 } else { retry_streak + 1 };
                 last_result_ok = ok;
 
                 // Aktions-Protokoll: was wurde angefasst, was lief.
@@ -1114,7 +1411,7 @@ impl Runner {
                     // liest eine Datei mit Änderungsabsicht, schreibt sie aber nie).
                     "read_file" | "list_dir" | "search_files" | "search_in_files"
                     | "view_image" | "lies_fenster"
-                        if ok && !looks_like_mutation_request(&self.initial_user_text) =>
+                        if ok && !self.is_mutation_request =>
                     {
                         other_tool_used = true;
                     }
@@ -1132,6 +1429,7 @@ impl Runner {
                     ok,
                     tool: tool_call.function.name.clone(),
                     label,
+                    retry_streak,
                     output: result_content.clone(),
                 });
 
@@ -1210,7 +1508,6 @@ impl Runner {
         let failure_note = self.pending_tool_failure_note.take();
         // Einmalig — gilt nur für die erste Runde des Tasks, danach geleert.
         let pending_question_note = self.pending_question_instruction.take();
-        let no_tool_note = self.pending_no_tool_note.take();
         let previous_failure_note = self.pending_previous_failure_note.take();
         let mut instruction_parts: Vec<String> = Vec::new();
         if let Some(p) = &self.plan_mode_instruction {
@@ -1221,9 +1518,6 @@ impl Runner {
         }
         if let Some(q) = &pending_question_note {
             instruction_parts.push(q.clone());
-        }
-        if let Some(n) = &no_tool_note {
-            instruction_parts.push(n.clone());
         }
         if let Some(p) = &previous_failure_note {
             instruction_parts.push(p.clone());
@@ -1240,7 +1534,23 @@ impl Runner {
             Some(instruction_parts.join("\n\n"))
         };
         let messages = self.history.request_messages(combined_instruction.as_deref());
-        let result = self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await;
+        // Enthält die zuletzt gestellte Nutzerfrage einen `[Bild: pfad]`-Marker (per
+        // Anhängen-Button oder Drag&Drop erzeugt, electron/renderer/app.js), wird das
+        // Bild NUR für die abgehenden Anfragen dieser Runde als echter multimodaler
+        // Content-Block eingebettet — die History bleibt Text (siehe
+        // chat_with_tools_and_image-Doku). Einmal pro Runde berechnet und für die
+        // Retry-Versuche unten wiederverwendet, da sich die letzte Nutzer-Nachricht
+        // zwischen den Versuchen nicht ändert.
+        let image_override = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .and_then(|m| m.content.as_deref())
+            .and_then(|text| crate::api::vision::build_inline_image_content(&self.workspace, text));
+        let result = self
+            .client
+            .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), image_override.clone())
+            .await;
 
         let response = match result {
             Ok(r) => r,
@@ -1263,7 +1573,9 @@ impl Runner {
                     return Err(e);
                 }
                 let messages = self.history.request_messages(combined_instruction.as_deref());
-                self.client.chat_with_tools(messages, tools.to_vec(), None, Some(&on_token)).await?
+                self.client
+                    .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), image_override.clone())
+                    .await?
             }
         };
 
@@ -1280,7 +1592,7 @@ impl Runner {
             let retry_messages = self.history.request_messages(combined_instruction.as_deref());
             if let Ok(retry_response) = self
                 .client
-                .chat_with_tools(retry_messages, tools.to_vec(), None, Some(&on_token))
+                .chat_with_tools_and_image(retry_messages, tools.to_vec(), None, Some(&on_token), image_override.clone())
                 .await
             {
                 return Ok(retry_response);
@@ -1321,6 +1633,7 @@ impl Runner {
             "klicke_element" => self.execute_klicke_element(args),
             "schreibe_in_feld" => self.execute_schreibe_in_feld(args),
             "frage_nutzer" => self.execute_frage_nutzer(args).await,
+            "interaktiver_befehl" => self.execute_interactive_terminal(args).await,
             other => format!("FEHLER: Unbekanntes Tool '{other}'"),
         }
     }

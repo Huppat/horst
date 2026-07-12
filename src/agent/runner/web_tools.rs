@@ -38,6 +38,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🔍 Suche im Internet: {query}"),
+            retry_streak: 0,
         });
 
         let debug = if self.config.debug { 1 } else { 0 };
@@ -78,6 +79,7 @@ impl Runner {
                 tool: String::new(),
                 label: None,
                 output: format!("📕 Lese PDF: {url}"),
+                retry_streak: 0,
             });
             return match crate::web::pdf_read::read_pdf_url(&self.workspace, &url, 2000, debug).await {
                 Ok(text) if !text.trim().is_empty() => text,
@@ -92,6 +94,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("📄 Lese Seite: {url}"),
+            retry_streak: 0,
         });
 
         match crate::web::read_url(&mut self.browser_session, &self.workspace, &url, 2000, debug).await {
@@ -124,6 +127,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🖱️ Klicke: {target}"),
+            retry_streak: 0,
         });
 
         let debug = if self.config.debug { 1 } else { 0 };
@@ -149,6 +153,7 @@ impl Runner {
             tool: String::new(),
             label: None,
             output: format!("🖼️ Lade Bild: {source}"),
+            retry_streak: 0,
         });
 
         let debug = if self.config.debug { 1 } else { 0 };

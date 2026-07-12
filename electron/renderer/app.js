@@ -10,6 +10,11 @@ let currentHorstBubble = null;
 // Text auf einmal sichtbar. Verhindert, dass eine komplett getippte Antwort bei
 // einem Retry wieder verschwindet (live beobachtet 2026-07-10).
 let pendingRoundText = '';
+// Höchster Retry-Meilenstein (3 oder 7), für den in der aktuellen Fehlschlag-Serie
+// schon eine Zwischenmeldung gezeigt wurde — verhindert Wiederholungen, solange
+// retry_streak auf demselben Stand verharrt, und wird bei jedem Erfolg (retry_streak
+// wieder 0 vom Backend) zurückgesetzt. Siehe maybeShowRetryFeedback().
+let lastRetryHintShown = 0;
 let pendingApproval = null;
 let currentTaskId = null;
 let planModeActive = false;
@@ -114,13 +119,17 @@ function showWelcomeDialog(serverFound) {
                 <p>Am einfachsten geht das mit einem fertigen Programm:
                 <a href="#" id="welcome-link-ollama"><strong>Ollama</strong></a> oder
                 <a href="#" id="welcome-link-lmstudio"><strong>LM Studio</strong></a> — beide
-                installieren sich selbst und laden Modelle per Klick.</p>
+                installieren sich selbst und laden Modelle per Klick. Oder ich richte dir
+                selbst einen lokalen Server ein (llama.cpp, passend zu deiner Hardware
+                gebaut) — dauert etwas (Kompilieren + Modell-Download), läuft aber
+                komplett automatisch in einem Terminalfenster.</p>
                 <p><strong>Hast du schon einen lokalen KI-Server</strong> (z.&nbsp;B. Ollama,
                 LM&nbsp;Studio oder llama.cpp) — hier oder im Netzwerk?</p>
             </div>
             <div id="question-buttons">
                 <button id="welcome-yes">Ja, habe ich</button>
-                <button id="welcome-no" class="primary">Nein — erstmal mit OpenRouter starten</button>
+                <button id="welcome-auto" class="primary">Automatisch einrichten</button>
+                <button id="welcome-no">Nein — erstmal mit OpenRouter starten</button>
             </div>
         </div>`;
     document.body.appendChild(ov);
@@ -143,6 +152,15 @@ function showWelcomeDialog(serverFound) {
             openSettingsPanel('local');
             showSaveStatus('Trag hier die Adresse deines KI-Servers ein und speichere.');
         }
+    };
+    ov.querySelector('#welcome-auto').onclick = () => {
+        ov.remove();
+        window.horst.send({ type: 'run_llm_server_setup' });
+        addHorstBubble(
+            'Ich richte jetzt einen lokalen KI-Server ein — dafür öffnet sich gleich ein ' +
+            'Terminalfenster (erkennt deine Hardware, baut llama.cpp passend dazu und lädt ' +
+            'ein Modell). Das kann eine Weile dauern, den Fortschritt siehst du dort live.'
+        );
     };
     ov.querySelector('#welcome-no').onclick = () => {
         ov.remove();
@@ -233,6 +251,43 @@ function showTyping() {
 function removeTyping() {
     const el = document.getElementById('typing');
     if (el) el.remove();
+}
+
+// ── Retry-Rauschen eindämmen ─────────────────────────────────────────────────
+// Ab dem dritten erfolglosen Versuch in Folge will der Nutzer keine einzelnen
+// Fehlermeldungen mehr sehen, sondern nur zwei kurze Zwischenmeldungen (Runde 3
+// und 7) statt jeder Einzelmeldung — sonst wirkt der Chat bei einer zähen
+// Aufgabe überladen. `retry_streak` kommt vom Backend (0 nach jedem Erfolg).
+
+// Kleine, transiente Einblendung (Runde 3) — nutzt den bestehenden
+// Denk-Indikator statt einer eigenen Chat-Blase, verschwindet von selbst,
+// sobald die nächste Runde ihn mit einem neuen Text überschreibt.
+function showRetryHint(text) {
+    showTyping();
+    const el = document.getElementById('typing');
+    if (el) el.querySelector('.thinking-text').textContent = text;
+}
+
+// Richtige Chat-Nachricht (Runde 7) — bleibt im Verlauf stehen.
+function showRetryMessage(text) {
+    removeTyping();
+    addHorstBubble(text);
+    currentHorstBubble = null;
+    showTyping();
+}
+
+function maybeShowRetryFeedback(retryStreak) {
+    if (retryStreak === 0) {
+        lastRetryHintShown = 0;
+        return;
+    }
+    if (retryStreak === 3 && lastRetryHintShown < 3) {
+        lastRetryHintShown = 3;
+        showRetryHint('Ist etwas schwieriger. Ich probiere das nochmal anders...');
+    } else if (retryStreak === 7 && lastRetryHintShown < 7) {
+        lastRetryHintShown = 7;
+        showRetryMessage('Ohh das ist aber ein dickes Ding!');
+    }
 }
 
 function showToolRequest(id, command, reason) {
@@ -449,6 +504,7 @@ window.horst.onMessage((msg) => {
             // sichtbar (siehe 'token' oben), also gibt es auch nichts aufzuräumen außer
             // den Puffer zu leeren. Der Denk-Indikator lief die ganze Zeit durch.
             pendingRoundText = '';
+            maybeShowRetryFeedback(msg.retry_streak || 0);
             break;
 
         case 'tool_request':
@@ -507,12 +563,21 @@ window.horst.onMessage((msg) => {
             showPasswordDialog(msg.id);
             break;
 
-        case 'tool_result':
+        case 'tool_result': {
             // Falls tool_request diese Runde nicht schon geflusht hat (z.B. Werkzeuge
             // ohne Genehmigungspflicht) — hier ist spätestens klar, dass ein Werkzeug
             // lief, gepufferter Text darf sichtbar werden.
             flushPendingRoundText();
             currentHorstBubble = null; // nächste Antwort kommt in eine frische Bubble
+            const retryStreak = msg.retry_streak || 0;
+            maybeShowRetryFeedback(retryStreak);
+            // Ab dem dritten Fehlschlag in Folge: keine Einzel-Fehlermeldung mehr,
+            // nur noch die kurzen Zwischenmeldungen oben (Runde 3/7). Erfolge
+            // (msg.ok, retryStreak dann 0 vom Backend) bleiben immer sichtbar.
+            if (!msg.ok && retryStreak > 2) {
+                showTyping();
+                break;
+            }
             if (msg.output) {
                 if (msg.ok && msg.label) {
                     // Große Text-Ausgabe (z.B. gelesene Datei): eingeklappt, nur Kennung sichtbar
@@ -539,6 +604,7 @@ window.horst.onMessage((msg) => {
             // Horst arbeitet nach dem Zwischenschritt weiter → Denk-Indikator wieder zeigen
             showTyping();
             break;
+        }
 
         case 'done':
             removeTyping();

@@ -341,7 +341,65 @@ fn classify_magic(bytes: &[u8]) -> String {
     }
 }
 
-fn data_url_from_file(resolved: &Path) -> Result<String> {
+/// Baut, falls `text` mindestens einen `[Bild: pfad]`-Marker enthält (vom
+/// Electron-Frontend beim Anhängen/Reinziehen erzeugt, siehe
+/// `electron/renderer/app.js::fileMarker`), den multimodalen Content-Block
+/// dafür — ein `text`-Block mit dem unveränderten Original-Text plus je ein
+/// `image_url`-Block pro gefundenem Bild. `None`, wenn kein Marker vorkommt
+/// oder keines der referenzierten Bilder lesbar ist (dann bleibt der Aufrufer
+/// beim reinen Text — kein harter Fehler, das Modell kann den Marker-Text
+/// notfalls weiterhin selbst über `view_image` auflösen).
+pub(crate) fn build_inline_image_content(workspace: &Path, text: &str) -> Option<serde_json::Value> {
+    let mut blocks: Vec<serde_json::Value> = vec![json!({ "type": "text", "text": text })];
+
+    for path in extract_image_markers(text) {
+        let local = file_uri_to_local_path(&path);
+        let resolved = match resolve_workspace_path(workspace, &local) {
+            Ok(p) => p,
+            Err(error) => {
+                eprintln!("[Horst] ⚠️ Vision-Inline: Bildpfad nicht auflösbar ({path}): {error}");
+                continue;
+            }
+        };
+        match data_url_from_file(&resolved) {
+            Ok(data_url) => blocks.push(json!({
+                "type": "image_url",
+                "image_url": { "url": data_url }
+            })),
+            Err(error) => {
+                eprintln!("[Horst] ⚠️ Vision-Inline: Bild nicht lesbar ({path}): {error}");
+            }
+        }
+    }
+
+    // Kein Bild tatsächlich eingebettet werden konnte → kein Override, Aufrufer
+    // behält den reinen Text bei (identisch zum bisherigen Marker-Text-Verhalten).
+    if blocks.len() == 1 {
+        None
+    } else {
+        Some(serde_json::Value::Array(blocks))
+    }
+}
+
+/// Extrahiert alle `[Bild: pfad]`-Marker aus einem Text (kann mehrfach vorkommen,
+/// z.B. bei mehreren gleichzeitig reingezogenen Bildern).
+fn extract_image_markers(text: &str) -> Vec<String> {
+    const PREFIX: &str = "[Bild: ";
+    let mut result = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(PREFIX) {
+        let after_prefix = &rest[start + PREFIX.len()..];
+        let Some(end) = after_prefix.find(']') else { break };
+        let path = after_prefix[..end].trim();
+        if !path.is_empty() {
+            result.push(path.to_string());
+        }
+        rest = &after_prefix[end + 1..];
+    }
+    result
+}
+
+pub(crate) fn data_url_from_file(resolved: &Path) -> Result<String> {
     let bytes = std::fs::read(resolved)
         .with_context(|| format!("cannot read image {}", resolved.display()))?;
     if bytes.is_empty() {
@@ -352,7 +410,7 @@ fn data_url_from_file(resolved: &Path) -> Result<String> {
     Ok(format!("data:{mime};base64,{encoded}"))
 }
 
-fn mime_for_extension(path: &Path) -> &'static str {
+pub(crate) fn mime_for_extension(path: &Path) -> &'static str {
     match path
         .extension()
         .and_then(|value| value.to_str())

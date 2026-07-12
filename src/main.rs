@@ -7,6 +7,7 @@ mod dbus_service;
 mod fs;
 mod gui;
 mod ipc;
+mod llm_server_setup;
 mod memory;
 mod net;
 mod nvidia;

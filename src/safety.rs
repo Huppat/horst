@@ -297,6 +297,50 @@ fn segment_uses_process_killer(tokens: &[String], command_index: usize) -> bool 
     false
 }
 
+fn segment_is_forbidden_root_scan(segment: &str) -> bool {
+    let tokens = tokenize_shell_words(segment);
+    let Some(command_index) = effective_command_index(&tokens) else {
+        return false;
+    };
+
+    if let Some(script) = shell_script_argument(&tokens, command_index) {
+        return is_forbidden_root_scan(script);
+    }
+
+    let base = command_basename(&tokens[command_index]);
+    let arguments = &tokens[command_index + 1..];
+
+    match base {
+        // `find /` (oder `/*`, `/**`, ...) durchkämmt das komplette Dateisystem inkl.
+        // aller Mounts in einem Rutsch — bei einem frisch gespiegelten Zweit-System auf
+        // einer externen Platte reicht das, um die Maschine minutenlang komplett
+        // einfrieren zu lassen (I/O-Stall über den ganzen Desktop hinweg).
+        "find" => arguments.iter().any(|token| is_root_wide_target(token)),
+        // `grep -r /` bzw. `-R` hat dieselbe Charakteristik.
+        "grep" => {
+            let has_recursive = arguments.iter().any(|token| {
+                token == "--recursive"
+                    || (token.starts_with('-')
+                        && !token.starts_with("--")
+                        && token[1..].chars().any(|ch| ch == 'r' || ch == 'R'))
+            });
+            has_recursive && arguments.iter().any(|token| is_root_wide_target(token))
+        }
+        _ => false,
+    }
+}
+
+/// True for unbounded rekursive Suchen über das gesamte Dateisystem (`find /`,
+/// `grep -r /`, ...). Solche Scans laufen über alle Mounts hinweg — inklusive
+/// gerade erst gespiegelter Zweit-Systeme auf externen Platten — und können den
+/// Desktop für Minuten komplett einfrieren. Gezielte Suchen in einzelnen
+/// Unterordnern (`find /home/hubi ...`) bleiben erlaubt.
+pub fn is_forbidden_root_scan(command: &str) -> bool {
+    split_shell_segments(command)
+        .iter()
+        .any(|segment| segment_is_forbidden_root_scan(segment))
+}
+
 /// True if the command tries to kill the llama-server or "free" port 8080, e.g.
 /// `kill $(lsof -t -i:8080)`, `fuser -k 8080/tcp`, `lsof -ti:8080 | xargs kill` or
 /// `pkill -f llama-server`. Killing port 8080 takes down the local LLM backend, so

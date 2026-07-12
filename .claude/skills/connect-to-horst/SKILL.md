@@ -60,23 +60,35 @@ Binary fehlt? Erst `cargo build --release` im Repo-Root ausführen. Am Ende der 
 Prozess beenden (`kill <PID>`) und den Temp-Workspace löschen — nicht als laufenden Hintergrund-
 Prozess liegen lassen.
 
-**Nie beide gleichzeitig auf demselben Port ansprechen**, und vor einem neuen Sniffer/Client
-immer erst prüfen, ob schon einer läuft (`ps aux | grep ipc-sniffer.py`) — mehrere Clients auf
+**Nie beide gleichzeitig auf demselben Port ansprechen**, und vor einem neuen Monitor immer
+erst prüfen, ob in dieser Sitzung schon einer läuft (`TaskList`) — mehrere Clients auf
 demselben WebSocket blockieren sich sonst gegenseitig und verursachen stille Fehler.
 
-## Live mitlesen: der IPC-Sniffer
+## Live mitlesen: nativer WebSocket-Monitor
 
-Für reines Beobachten (nicht selbst Tasks senden) ist `tools/ipc-sniffer.py` der schnellste Weg
-— ein Python-Skript, das sich als zweiter Client verbindet und Tool-Calls, Token-Streaming,
-Retry-Runden und Fehler live anzeigt, plus einen Abschluss-Report zur Kommunikationsqualität
-pro Provider/Modell:
+Für reines Beobachten (nicht selbst Tasks senden) verbindet sich `Monitor` **direkt** per
+WebSocket mit Horst — kein Zwischenskript, kein externer Prozess, keine Python-Abhängigkeit.
+Jede Server→Client-Nachricht (siehe `## Was du im Nachrichtenstrom siehst` unten) kommt als
+eigenes Ereignis rein:
 
-```bash
-python3 tools/ipc-sniffer.py <PORT>              # Live-Modus
-python3 tools/ipc-sniffer.py --report <LOGDATEI>  # Vergleichsreport aus vorherigem Lauf
+```
+Monitor({
+    ws: { url: "ws://127.0.0.1:<PORT>" },
+    description: "Horst IPC Live-Mitschnitt",
+    persistent: true
+})
 ```
 
-Voraussetzung: `pip3 install websockets`.
+Das war früher ein Umweg über `tools/ipc-sniffer.py` (Python-Skript als zweiter Client) plus
+`tail -f`/`grep` auf dessen Log-Datei — funktioniert weiterhin, ist aber ein unnötiger
+Zwischenschritt für reines Mitlesen und bringt eigene Fehlerquellen mit (z.B. Buffering-Probleme
+bei der Log-Pipeline, siehe Git-Historie). Die native `ws`-Quelle liefert dieselben Ereignisse
+direkt, ohne Datei und ohne Zwischenprozess.
+
+`tools/ipc-sniffer.py` bleibt für einen anderen Zweck sinnvoll: seinen **Abschluss-Report** zur
+Kommunikationsqualität pro Provider/Modell (`python3 tools/ipc-sniffer.py --report <LOGDATEI>`)
+— das ist eine nachträgliche Auswertung, kein Live-Mitlesen, und dafür weiterhin die richtige
+Wahl.
 
 ## Selbst einen Task senden
 
@@ -112,27 +124,34 @@ Wichtige Nachrichtentypen, auf die du reagieren musst, sonst hängt der Task:
 Sagt der Nutzer sinngemäß "connecte dich und guck mit" oder "schau, was Horst gerade macht",
 gilt ohne weitere Ansage:
 
-- **Gefiltert UND erklärt, nicht roh.** Nur die bedeutsamen Ereignistypen durchreichen
-  (`llm_tool_call`, `tool_result`, `round_start`, `compaction_event`, `question_request`,
-  `done`, `error` — siehe unten) und zu jedem in eigenen Worten sagen, was es bedeutet
-  (z.B. "Retry Stufe 3, das Modell hat wieder nur Text ohne Werkzeug geliefert" statt nur die
-  Zeile durchzureichen). Den kompletten Rohstream (inkl. `token`, `chat_echo`) nur zeigen, wenn
-  der Nutzer das ausdrücklich verlangt ("ich will den RAW-Stream sehen").
+- **Roh UND erklärt — jeden Schritt zeigen, nicht filtern.** Alle Ereignistypen durchreichen,
+  auch `token`/`chat_echo`, nicht nur eine Vorauswahl "bedeutsamer" Typen. Zu jedem Schritt in
+  eigenen Worten sagen, was er bedeutet (z.B. "Retry Stufe 3, das Modell hat wieder nur Text
+  ohne Werkzeug geliefert" statt nur die Zeile durchzureichen) — Anzeigen und Erklären laufen
+  zusammen, keins ersetzt das andere. Gefiltert nur, wenn der Nutzer das ausdrücklich verlangt
+  ("zeig mir nur die wichtigen Ereignisse", "filter das mal").
 - **Nicht schweigend beobachten.** "Still mitlesen" heißt: keine eigenen Test-Tasks
-  reinschicken (siehe unten) — nicht, dass nichts gemeldet wird. Jedes bedeutsame Ereignis kurz
-  einordnen, während es passiert, nicht erst am Ende zusammenfassen.
+  reinschicken (siehe unten) — nicht, dass nichts gemeldet wird. Jeden Schritt kurz einordnen,
+  während er passiert, nicht erst am Ende zusammenfassen.
 - **Nur beobachten, nichts einspeisen**, solange nicht ausdrücklich nach einem Test gefragt
   wird (siehe Memory `keine-testinstanzen-reflexartig`) — der Nutzer arbeitet an seiner echten
   Sitzung, kein Grund, selbst Tasks zu senden.
 
-Technisch: ein `Monitor` auf die Ausgabedatei des Sniffer-Hintergrundprozesses mit einem
-`grep -E --line-buffered` auf die bedeutsamen Zeilen, `persistent: true` für die Dauer der
-Sitzung. Beispiel-Filter (an die tatsächlichen Präfixe des jeweiligen Sniffer-Skripts anpassen):
+Technisch: `Monitor` mit nativer `ws`-Quelle direkt auf den Horst-WebSocket, `persistent: true`
+für die Dauer der Sitzung:
 
-```bash
-tail -f -n 0 <sniffer-output> | grep -E --line-buffered \
-  "CHAT|TOOL_CALL|TOOL_RESULT|RETRY-RUNDE|KOMPAKTIERUNG|RUECKFRAGE|DONE|ERROR"
 ```
+Monitor({
+    ws: { url: "ws://127.0.0.1:<PORT>" },
+    description: "Horst IPC Live-Mitschnitt",
+    persistent: true
+})
+```
+
+Jedes Frame ist die rohe JSON-Nachricht — ungefiltert, jeder Ereignistyp kommt durch. Ein
+`command`-basierter Monitor mit `grep` auf eine Teilmenge von Präfixen ist die Ausnahme, nicht
+die Regel — nur einsetzen, wenn der Nutzer explizit weniger sehen will oder wenn tatsächlich der
+alte Sniffer-Log-Weg gebraucht wird (siehe oben, nur noch für den Abschluss-Report relevant).
 
 ## Was du im Nachrichtenstrom siehst
 

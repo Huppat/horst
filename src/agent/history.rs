@@ -52,6 +52,18 @@ impl ModelHistory {
         self.messages.push(WireMessage::text("assistant", content));
     }
 
+    /// Committet eine echte `user`-Nachricht (nicht nur einen System-Prompt-Anhang) —
+    /// genutzt für die Retry-Eskalation: das Modell soll seine eigene gescheiterte
+    /// Antwort (via `commit_final_text` direkt davor) als echten vorigen Turn sehen,
+    /// gefolgt von einer echten neuen Nutzer-Nachricht mit der Korrektur. Ein bloßer
+    /// System-Prompt-Anhang wurde vom Modell wiederholt ignoriert, weil es seine eigene
+    /// vorige (gescheiterte) Antwort nie im Kontext sah — jede Retry-Runde war für das
+    /// Modell praktisch die erste. Ein echter User-Turn wirkt nachweislich zuverlässiger
+    /// (dasselbe Muster wie bei der Aufgeben-Rezündung, live beobachtet 2026-07-12).
+    pub fn commit_user_nudge(&mut self, content: String) {
+        self.messages.push(WireMessage::text("user", content));
+    }
+
     pub fn len(&self) -> usize {
         self.messages.len()
     }

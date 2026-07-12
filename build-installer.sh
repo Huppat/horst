@@ -10,6 +10,17 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 cd "$SCRIPT_DIR"
 
+echo "==> Prüfe benötigte Werkzeuge..."
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "Cargo/Rust fehlt, installiere über rustup..."
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+    . "$HOME/.cargo/env"
+fi
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "Node/npm fehlt, installiere über apt (braucht sudo-Passwort)..."
+    sudo apt install -y nodejs npm
+fi
+
 echo "==> Baue Rust-Backend (Release)..."
 cargo build --release
 

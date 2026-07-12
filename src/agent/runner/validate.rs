@@ -39,6 +39,7 @@ const TOOL_NAMES: &[&str] = &[
     "lies_fenster",
     "klicke_element",
     "schreibe_in_feld",
+    "interaktiver_befehl",
 ];
 
 /// Stellt sicher, dass `required_string_fields()` alle Tools aus `tools::tool_definitions()`
@@ -100,6 +101,7 @@ fn required_string_fields(name: &str) -> Option<&'static [&'static str]> {
         "lies_fenster" => &[],
         "klicke_element" => &[], // "nummer" ist eine Zahl, siehe unten
         "schreibe_in_feld" => &["text"], // "nummer" ist eine Zahl, siehe unten
+        "interaktiver_befehl" => &["command", "reason"],
         _ => return None,
     })
 }

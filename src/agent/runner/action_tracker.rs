@@ -20,9 +20,21 @@ pub enum RepeatCheck {
     /// Aktion ist neu genug — ausführen.
     Proceed,
     /// Zu oft wiederholt — NICHT ausführen, Modell zum Kurswechsel anstupsen.
-    Nudge,
+    Nudge(NudgeReason),
     /// Anstupser aufgebraucht — Task ehrlich beenden.
     GiveUp,
+}
+
+/// Warum genau ein Nudge ausgelöst wurde — der Aufrufer nutzt das, um eine
+/// passendere Anweisung zu geben statt einer generischen ("dieselbe exakte Aktion
+/// wiederholt" braucht einen anderen Rat als "verschiedene Aktionen, aber immer
+/// derselbe Fehler").
+#[derive(Debug, PartialEq, Eq)]
+pub enum NudgeReason {
+    /// Exakt derselbe Aufruf (Fingerprint) wurde zu oft wiederholt.
+    IdenticalAction,
+    /// Unterschiedliche Aktionen, aber wiederholt dasselbe Fehler-Muster.
+    SameError,
 }
 
 #[derive(Debug, Default)]
@@ -153,7 +165,7 @@ impl ActionTracker {
             if self.nudge_count > MAX_REPEAT_NUDGES {
                 return RepeatCheck::GiveUp;
             }
-            return RepeatCheck::Nudge;
+            return RepeatCheck::Nudge(NudgeReason::IdenticalAction);
         }
 
         // 2. Gleicher Fehler zu oft wiederholt (über verschiedene Aktionen hinweg)?
@@ -161,13 +173,13 @@ impl ActionTracker {
             // Nur Nudge, wenn noch nicht im Nudge-Modus.
             if self.nudge_count == 0 {
                 self.nudge_count = 1;
-                return RepeatCheck::Nudge;
+                return RepeatCheck::Nudge(NudgeReason::SameError);
             }
             // Schon im Nudge-Modus → GiveUp bei Überschreitung.
             if self.nudge_count > MAX_REPEAT_NUDGES {
                 return RepeatCheck::GiveUp;
             }
-            return RepeatCheck::Nudge;
+            return RepeatCheck::Nudge(NudgeReason::SameError);
         }
 
         // 3. Zu viele Versuche ohne Fortschritt?
@@ -204,11 +216,20 @@ mod tests {
             assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::Proceed);
         }
         // 6× gleiche Aktion → Nudge
-        assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::Nudge);
+        assert_eq!(
+            tracker.register("foo::bar".into(), true),
+            RepeatCheck::Nudge(NudgeReason::IdenticalAction)
+        );
         // 7× → Nudge (2. Anstupser)
-        assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::Nudge);
+        assert_eq!(
+            tracker.register("foo::bar".into(), true),
+            RepeatCheck::Nudge(NudgeReason::IdenticalAction)
+        );
         // 8× → Nudge (3. Anstupser)
-        assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::Nudge);
+        assert_eq!(
+            tracker.register("foo::bar".into(), true),
+            RepeatCheck::Nudge(NudgeReason::IdenticalAction)
+        );
         // 9× → GiveUp
         assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::GiveUp);
     }
@@ -221,7 +242,10 @@ mod tests {
         tracker.register("FEHLER: Datei nicht gefunden".into(), false);
         tracker.register("FEHLER: Datei nicht gefunden".into(), false);
         // 3. gleicher Fehler → Nudge
-        assert_eq!(tracker.register("FEHLER: Datei nicht gefunden".into(), false), RepeatCheck::Nudge);
+        assert_eq!(
+            tracker.register("FEHLER: Datei nicht gefunden".into(), false),
+            RepeatCheck::Nudge(NudgeReason::SameError)
+        );
     }
 
     #[test]
