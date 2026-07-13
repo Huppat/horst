@@ -762,16 +762,20 @@ impl Runner {
                 old_summary: existing,
                 new_summary: String::new(),
                 failed: true,
+                facts_updated: false,
             });
             return;
         };
 
-        let mut c = self.conv.lock().unwrap();
-        c.take_oldest_for_compaction();
-        c.set_summary(new_summary.clone());
-        let _ = c.save();
-        let tokens_after = c.estimated_tokens();
-        drop(c);
+        let tokens_after = {
+            let mut c = self.conv.lock().unwrap();
+            c.take_oldest_for_compaction();
+            c.set_summary(new_summary.clone());
+            let _ = c.save();
+            c.estimated_tokens()
+        };
+
+        let facts_updated = self.update_fact_store(&old_turns).await;
 
         let _ = self.tx.send(BackendMsg::CompactionEvent {
             id: self.task_id.clone(),
@@ -781,6 +785,7 @@ impl Runner {
             old_summary: existing,
             new_summary,
             failed: false,
+            facts_updated,
         });
     }
 
@@ -809,18 +814,22 @@ impl Runner {
                 old_summary: existing,
                 new_summary: String::new(),
                 failed: true,
+                facts_updated: false,
             });
             return;
         };
 
-        let mut c = self.conv.lock().unwrap();
-        // Nur die damals gesehenen Turns entfernen — was seither dazukam, bleibt.
-        let n = folded_turns.min(c.turns.len());
-        c.turns.drain(..n);
-        c.set_summary(new_summary.clone());
-        let _ = c.save();
-        let tokens_after = c.estimated_tokens();
-        drop(c);
+        let tokens_after = {
+            let mut c = self.conv.lock().unwrap();
+            // Nur die damals gesehenen Turns entfernen — was seither dazukam, bleibt.
+            let n = folded_turns.min(c.turns.len());
+            c.turns.drain(..n);
+            c.set_summary(new_summary.clone());
+            let _ = c.save();
+            c.estimated_tokens()
+        };
+
+        let facts_updated = self.update_fact_store(&old_turns).await;
 
         let _ = self.tx.send(BackendMsg::CompactionEvent {
             id: self.task_id.clone(),
@@ -830,6 +839,7 @@ impl Runner {
             old_summary: existing,
             new_summary,
             failed: false,
+            facts_updated,
         });
     }
 
@@ -867,6 +877,25 @@ impl Runner {
             Err(e) => {
                 warn!("Verdichtung fehlgeschlagen: {e}");
                 None
+            }
+        }
+    }
+
+    /// Best-effort-Fakten-Update nach einer Kompaktierung: regelbasierte Kandidaten
+    /// suchen, per KI abgleichen, bei Erfolg speichern. Gibt zurück, ob die Datei
+    /// tatsächlich aktualisiert wurde (für `CompactionEvent.facts_updated`).
+    async fn update_fact_store(&self, old_turns: &[WireMessage]) -> bool {
+        let store = FactStore::load(&self.workspace);
+        let candidates = crate::agent::fact_store::extract_candidates(old_turns);
+        let Some(updated) = self.dedupe_and_merge_facts(&store, &candidates, old_turns).await
+        else {
+            return false;
+        };
+        match updated.save(&self.workspace) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("Fakten-Datei konnte nicht gespeichert werden: {e}");
+                false
             }
         }
     }

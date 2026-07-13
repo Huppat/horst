@@ -121,6 +121,9 @@ pub enum BackendMsg {
         old_summary: String,
         new_summary: String,
         failed: bool,
+        /// Ob der zusätzliche, separate Fakten-Abgleich (FactStore) bei dieser
+        /// Kompaktierung erfolgreich war und die Datei aktualisiert hat.
+        facts_updated: bool,
     },
     /// Eine Aufgabe kam von außen (D-Bus SendTask, nicht aus dem Fenster getippt) —
     /// die UI zeigt sie als eigene Blase, damit klar ist, woher die folgende Antwort kam.
