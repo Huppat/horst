@@ -1,6 +1,6 @@
 {
   "name": "horst",
-  "version": "0.1.191",
+  "version": "0.1.193",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
   "author": "Huppat <huppat@yahoo.de>",
@@ -16,9 +16,6 @@
   "devDependencies": {
     "electron": "^31.0.0",
     "electron-builder": "^26.15.3"
-  },
-  "overrides": {
-    "@noble/hashes": "1.4.0"
   },
   "build": {
     "appId": "de.huppat.horst",
