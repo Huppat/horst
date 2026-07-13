@@ -683,7 +683,8 @@ impl Runner {
 
         let skill_names = crate::skills::list_skills();
         let system = tools::system_prompt(&titles, &recalled, &action_notes, &skill_names);
-        let history = ModelHistory::with_history(system, &summary, turns);
+        let facts = FactStore::load(workspace);
+        let history = ModelHistory::with_history(system, &facts, &summary, turns);
 
         Ok(Self {
             task_id,

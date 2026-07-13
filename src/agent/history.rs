@@ -1,3 +1,4 @@
+use crate::agent::fact_store::FactStore;
 use crate::api::types::{ToolCall, WireMessage};
 
 #[derive(Debug, Clone)]
@@ -10,17 +11,35 @@ impl ModelHistory {
     /// prompt followed by the replayed recent turns (real user/assistant messages).
     /// The last replayed turn is the current user message, so a short follow-up like
     /// "ja" sits directly after the assistant question it answers.
-    pub fn with_history(system_prompt: String, summary: &str, prior_turns: Vec<WireMessage>) -> Self {
+    pub fn with_history(
+        system_prompt: String,
+        facts: &FactStore,
+        summary: &str,
+        prior_turns: Vec<WireMessage>,
+    ) -> Self {
         let mut messages = Vec::with_capacity(prior_turns.len() + 1);
+
+        let mut system = system_prompt;
+
+        if let Some(goal) = facts.goal.as_deref().filter(|g| !g.trim().is_empty()) {
+            system.push_str(&format!("\n\nProjektziel: {goal}"));
+        }
+
+        if !facts.facts.is_empty() {
+            system.push_str("\n\nBekannte Fakten aus früheren Kompaktierungen (bitte nicht widersprechen):");
+            for fact in &facts.facts {
+                system.push_str(&format!("\n- [{}] {}", fact.category, fact.text));
+            }
+        }
+
         // Die Zusammenfassung MUSS in dieselbe (einzige) system-Message — viele
         // Chat-Templates (u.a. Qwen) erlauben nur eine system-Message am Anfang.
-        let system = if summary.trim().is_empty() {
-            system_prompt
-        } else {
-            format!(
-                "{system_prompt}\n\nBisheriger Gesprächskontext (Zusammenfassung früherer Turns):\n{summary}"
-            )
-        };
+        if !summary.trim().is_empty() {
+            system.push_str(&format!(
+                "\n\nBisheriger Gesprächskontext (Zusammenfassung früherer Turns):\n{summary}"
+            ));
+        }
+
         messages.push(WireMessage::text("system", system));
         messages.extend(prior_turns);
         Self { messages }
