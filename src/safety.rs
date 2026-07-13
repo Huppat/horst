@@ -518,12 +518,37 @@ fn segment_is_forbidden_session_killer(segment: &str) -> bool {
         }
     }
 
+    // Fenstermanager/Compositor mit --replace: ersetzt live den in der aktuellen
+    // Sitzung laufenden Compositor — kann die eigene grafische Oberfläche (auch
+    // Horsts Electron-UI) zum Einfrieren bringen. Live beobachtet am 13.07.2026:
+    // ein "cinnamon --replace"-Testlauf legte den kompletten Desktop lahm.
+    if matches!(
+        base,
+        "cinnamon" | "gnome-shell" | "mutter" | "metacity" | "marco" | "xfwm4"
+            | "kwin_x11" | "kwin_wayland" | "kwin" | "compiz" | "openbox" | "fluxbox"
+    ) && tokens[command_index + 1..].iter().any(|t| t == "--replace") {
+        return true;
+    }
+
+    // Session-Launcher: starten eine komplette neue grafische Sitzung/einen neuen
+    // Compositor über die laufende Sitzung hinweg — genauso riskant wie --replace,
+    // auch ohne das Flag (z.B. `cinnamon-launcher` ruft intern `cinnamon --replace` auf).
+    if matches!(
+        base,
+        "cinnamon-launcher" | "cinnamon-session" | "gnome-session" | "mate-session"
+            | "xfce4-session" | "lxsession" | "startx" | "xinit" | "startlxde"
+            | "startplasma-x11" | "startplasma-wayland"
+    ) {
+        return true;
+    }
+
     false
 }
 
-/// True if the command could terminate the user's login session or the whole
-/// system — e.g. `shutdown`, `loginctl terminate-session`, `pkill -u hubi`,
-/// `kill -9 -1`, `gnome-session-quit`. Hard-blocked; no override.
+/// True if the command could terminate OR replace the user's login session or the
+/// whole system — e.g. `shutdown`, `loginctl terminate-session`, `pkill -u hubi`,
+/// `kill -9 -1`, `gnome-session-quit`, `cinnamon --replace`, `cinnamon-launcher`.
+/// Hard-blocked; no override.
 pub fn is_forbidden_session_killer(command: &str) -> bool {
     split_shell_segments(command)
         .iter()

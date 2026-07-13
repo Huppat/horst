@@ -123,7 +123,7 @@ mit — kein Sonderfall, kein zusätzlicher Trigger-Pfad nötig.
 ## Verifikation
 - `cargo test` pro Umsetzungsschritt (Projekt-Konvention, siehe
   `[[cargo-check-statt-release-build]]`).
-- Isolierte Horst-Instanz (`HORST_WORKSPACE`, siehe Skill `connect-to-horst`):
+- Horst-Instanz (`HORST_WORKSPACE`, siehe Skill `connect-to-horst`):
   eine lange Sitzung mit mehreren erzwungenen Kompaktierungen durchspielen,
   `sessions/facts.json` danach von Hand auf Plausibilität prüfen (Ziel korrekt
   erkannt? Fakten nicht dupliziert? Alte Fakten korrekt als erledigt markiert,
