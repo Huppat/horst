@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use tracing::warn;
 
+use crate::agent::fact_store::{Fact, FactStore};
 use crate::agent::history::ModelHistory;
 use crate::agent::tools;
 use crate::api::client::LlmClient;
@@ -870,6 +871,73 @@ impl Runner {
         }
     }
 
+    /// Separater KI-Aufruf: gleicht rohe Kandidaten-Strings (regelbasiert erkannt)
+    /// gegen den bestehenden FactStore ab, ergänzt nur wirklich Neues, markiert
+    /// Überholtes explizit als erledigt statt es zu löschen. Bewusst NICHT mit
+    /// `summarize()` kombiniert — trennt Zeit-/Formatrisiko der Prosa-Zusammenfassung
+    /// von dem der strukturierten Fakten. Best effort: liefert `None` bei Fehlschlag
+    /// oder kaputtem JSON, der Aufrufer lässt den FactStore dann unverändert.
+    async fn dedupe_and_merge_facts(
+        &self,
+        store: &FactStore,
+        candidates: &[String],
+        old_turns: &[WireMessage],
+    ) -> Option<FactStore> {
+        if candidates.is_empty() {
+            return None;
+        }
+
+        let mut convo = String::new();
+        for t in old_turns {
+            let who = if t.role == "user" { "Nutzer" } else { "Horst" };
+            if let Some(c) = &t.content {
+                convo.push_str(&format!("{who}: {c}\n"));
+            }
+        }
+
+        let existing_facts_json = serde_json::to_string(&store.facts).unwrap_or_default();
+        let goal_line = store
+            .goal
+            .as_deref()
+            .unwrap_or("(noch keins bekannt)");
+
+        let prompt = format!(
+            "Bekanntes Projektziel: {goal_line}\n\n\
+            Bekannte Fakten (JSON): {existing_facts_json}\n\n\
+            Neue Kandidaten-Textstellen aus dem aktuellen Gesprächsabschnitt:\n{candidates:?}\n\n\
+            Gesprächsabschnitt:\n{convo}\n\n\
+            Ergänze NUR wirklich neue, wichtige Fakten (Dateien, Entscheidungen, \
+            Fehler+Behebung, offene Aufgaben) aus den Kandidaten/dem Abschnitt. \
+            Markiere überholte bestehende Fakten explizit als erledigt (z.B. Text \
+            mit \"[erledigt]\" ergänzen), lösche nie kommentarlos einen bestehenden \
+            Fakt. Aktualisiere \"goal\" NUR, wenn eine eindeutige, explizite \
+            Zielformulierung im Abschnitt steht — sonst gib das bekannte Ziel \
+            unverändert zurück.\n\
+            Antworte NUR mit einem JSON-Objekt exakt in dieser Form, ohne \
+            Einleitung, ohne Markdown-Codeblock:\n\
+            {{\"goal\": \"...\" oder null, \"facts\": [{{\"category\": \"...\", \"text\": \"...\"}}]}}"
+        );
+
+        let messages = vec![
+            WireMessage::text(
+                "system",
+                "Du pflegst eine strukturierte Fakten-Liste präzise — nur echte \
+                Ergänzungen, nie kommentarloses Löschen.",
+            ),
+            WireMessage::text("user", prompt),
+        ];
+
+        let raw = match self.client.chat_with_tools(messages, vec![], None, None).await {
+            Ok(resp) => resp.content.unwrap_or_default(),
+            Err(e) => {
+                warn!("Fakten-Abgleich fehlgeschlagen: {e}");
+                return None;
+            }
+        };
+
+        parse_fact_store_json(&raw)
+    }
+
     /// Holt das sudo-Passwort: das gemerkte, oder fragt den Nutzer einmal danach
     /// (Dialog im Fenster) und merkt es sich für die restliche Sitzung.
     async fn ensure_sudo_password(&self) -> Option<String> {
@@ -1666,4 +1734,31 @@ impl Runner {
             Err(_) => Err("FEHLER: Genehmigung abgelaufen (Timeout)".to_string()),
         }
     }
+}
+
+/// Entfernt einen optionalen Markdown-Codeblock-Zaun (```json ... ``` bzw. ``` ... ```)
+/// um eine LLM-Antwort, bevor sie als JSON geparst wird — lokale Modelle halten sich
+/// trotz expliziter Anweisung nicht immer an "kein Markdown".
+fn strip_json_fence(s: &str) -> &str {
+    let s = s.trim();
+    let s = s.strip_prefix("```json").or_else(|| s.strip_prefix("```")).unwrap_or(s);
+    s.strip_suffix("```").unwrap_or(s).trim()
+}
+
+/// Parst eine Fakten-Abgleich-Antwort in einen `FactStore`. `None` bei kaputtem
+/// JSON oder fehlender Struktur — der Aufrufer behandelt das als best-effort-Fehlschlag.
+fn parse_fact_store_json(raw: &str) -> Option<FactStore> {
+    #[derive(serde::Deserialize)]
+    struct Parsed {
+        goal: Option<String>,
+        #[serde(default)]
+        facts: Vec<Fact>,
+    }
+
+    let cleaned = strip_json_fence(raw);
+    let parsed: Parsed = serde_json::from_str(cleaned).ok()?;
+    Some(FactStore {
+        goal: parsed.goal,
+        facts: parsed.facts,
+    })
 }
