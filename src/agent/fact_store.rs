@@ -49,3 +49,75 @@ impl FactStore {
         Ok(())
     }
 }
+
+/// Regelbasierter Scanner: findet Kandidaten-Textstellen in den zu faltenden
+/// Turns, OHNE sie zu bewerten — die Einordnung "wichtig oder nicht" übernimmt
+/// der KI-Aufruf in `Runner::dedupe_and_merge_facts`. Bewusst ohne Regex-Crate,
+/// analog zum handgeschriebenen Tokenizing in `safety.rs`.
+pub fn extract_candidates(turns: &[crate::api::types::WireMessage]) -> Vec<String> {
+    const FILE_EXTENSIONS: &[&str] = &[
+        ".rs", ".sh", ".toml", ".json", ".md", ".py", ".js", ".yml", ".yaml",
+    ];
+    const ERROR_MARKERS: &[&str] = &["FEHLER:", "ERROR:", "Error:", "Exit-Code", "Xid"];
+
+    let mut out = Vec::new();
+    for turn in turns {
+        let Some(content) = turn.content.as_deref() else {
+            continue;
+        };
+
+        // Backtick-Spans (Dateinamen, Befehle, Versionsnummern werden oft so erwähnt).
+        let mut in_span = false;
+        let mut current = String::new();
+        for ch in content.chars() {
+            if ch == '`' {
+                if in_span && !current.trim().is_empty() {
+                    out.push(current.trim().to_string());
+                }
+                current.clear();
+                in_span = !in_span;
+                continue;
+            }
+            if in_span {
+                current.push(ch);
+            }
+        }
+
+        // Wortweise: Dateiendungen, Versionsnummern (X.Y.Z), Fehler-Marker.
+        for word in content.split_whitespace() {
+            let trimmed = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '/' && c != '_' && c != '-');
+            if trimmed.is_empty() {
+                continue;
+            }
+            if FILE_EXTENSIONS.iter().any(|ext| trimmed.ends_with(ext)) {
+                out.push(trimmed.to_string());
+                continue;
+            }
+            if is_version_like(trimmed) {
+                out.push(trimmed.to_string());
+                continue;
+            }
+        }
+
+        for marker in ERROR_MARKERS {
+            if let Some(pos) = content.find(marker) {
+                let snippet: String = content[pos..].chars().take(120).collect();
+                out.push(snippet.trim().to_string());
+            }
+        }
+    }
+
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Grobe Heuristik für "X.Y.Z"-artige Versionsnummern (mind. zwei Punkte,
+/// jedes Segment nur Ziffern).
+fn is_version_like(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() >= 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
