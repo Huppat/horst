@@ -27,7 +27,10 @@ impl Runner {
                 }
                 out
             }
-            Ok(_) => format!("Keine Dateien gefunden für \"{query}\"."),
+            // Durchsuchten Ordner immer mitnennen: ohne 'path' wird still der Workspace
+            // durchsucht, und ein "nichts gefunden" von dort sah bisher wie ein
+            // belastbares Ergebnis für den eigentlich gemeinten Ordner aus.
+            Ok(_) => format!("Keine Dateien gefunden für \"{query}\" unterhalb von {}.", root.display()),
             Err(e) => format!("FEHLER bei der Dateisuche: {e}"),
         }
     }
@@ -44,7 +47,10 @@ impl Runner {
                 }
                 out
             }
-            Ok(_) => format!("Kein Treffer für \"{query}\" im Dateiinhalt."),
+            Ok(_) => format!(
+                "Kein Treffer für \"{query}\" im Dateiinhalt unterhalb von {}.",
+                root.display()
+            ),
             Err(e) => format!("FEHLER bei der Inhaltssuche: {e}"),
         }
     }

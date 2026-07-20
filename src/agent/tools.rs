@@ -64,8 +64,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             function: ToolFunctionDefinition {
                 name: "write_file".to_string(),
                 description: "Schreibt eine Datei (überschreibt sie). Große Dateien stückweise \
-                    mit append=true. Code danach mit run_shell ausführen oder kompilieren und \
-                    Fehler beheben, BEVOR du fertig meldest."
+                    mit append=true."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -131,9 +130,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "web_search".to_string(),
-                description: "Sucht im Internet, liefert Titel, URL und Kurzbeschreibung. Bei \
-                    aktuellen Themen, Fehlermeldungen, Versionen oder Unsicherheit: suchen, \
-                    nicht raten."
+                description: "Sucht im Internet, liefert Titel, URL und Kurzbeschreibung."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -214,7 +211,8 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             function: ToolFunctionDefinition {
                 name: "search_files".to_string(),
                 description: "Sucht Dateien nach Namen unterhalb eines Ordners, gibt die \
-                    Pfade zurück."
+                    Pfade zurück, unabhängig von Groß-/Kleinschreibung. Dafür immer \
+                    dieses Werkzeug statt 'find' in run_shell nutzen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -237,7 +235,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             function: ToolFunctionDefinition {
                 name: "search_in_files".to_string(),
                 description: "Durchsucht den Inhalt von Dateien nach einem Text und gibt \
-                    Fundstellen mit Dateiname und Zeilennummer zurück."
+                    Fundstellen mit Dateiname und Zeilennummer zurück, unabhängig von \
+                    Groß-/Kleinschreibung. Dafür immer dieses Werkzeug statt 'grep' in \
+                    run_shell nutzen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -261,8 +261,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 name: "edit_file".to_string(),
                 description: "Ersetzt in einer Datei genau eine Textstelle. 'old' muss exakt \
                     einmal vorkommen — genug Kontext angeben. Für Teiländerungen besser als \
-                    write_file. Code danach mit run_shell ausführen oder kompilieren und \
-                    Fehler beheben, BEVOR du fertig meldest."
+                    write_file."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -464,8 +463,9 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 name: "lies_fenster".to_string(),
                 description: "Liest die Bedienelemente eines Fensters (Knöpfe, Textfelder) mit \
                     Nummern — VOR klicke_element/schreibe_in_feld aufrufen. Grafische Programme \
-                    mit run_shell OHNE '&' starten, dann 'fenster' mit einem Teil des \
-                    Fenstertitels angeben. Ohne 'fenster': das aktive Fenster."
+                    mit run_shell und '&' im Hintergrund starten, sonst wartet der Aufruf bis \
+                    zum Abbruch. Dann 'fenster' mit einem Teil des Fenstertitels angeben; \
+                    ohne 'fenster': das aktive Fenster."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -595,17 +595,16 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             function: ToolFunctionDefinition {
                 name: "interaktiver_befehl".to_string(),
                 description: "Öffnet ein sichtbares Terminal-Fenster für einen Befehl, der \
-                    interaktive Tastatureingabe braucht (z.B. Passwort setzen mit smbpasswd \
-                    oder passwd) — der Nutzer tippt dort selbst, run_shell kann das nicht \
-                    automatisch. Das Fenster schließt sich von selbst, sobald der Befehl fertig \
-                    ist. Für normale Befehle stattdessen run_shell nutzen."
+                    interaktive Tastatureingabe braucht (z.B. ein Passwort setzen) — der \
+                    Nutzer tippt dort selbst, run_shell kann das nicht. Für normale Befehle \
+                    stattdessen run_shell nutzen."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "command": {
                             "type": "string",
-                            "description": "Der Befehl, der interaktive Eingabe braucht, z.B. 'smbpasswd hubi'"
+                            "description": "Der Befehl, der interaktive Eingabe braucht, z.B. 'passwd'"
                         },
                         "reason": {
                             "type": "string",
@@ -713,12 +712,14 @@ pub fn system_prompt(
     (kein Werkzeug-Aufruf nötig). Für andere Bilder (z.B. Screenshots, im Gespräch erwähnte \
     Pfade ohne Marker) view_image nutzen.\n\
     - Erfolg nur melden, wenn im selben Zug wirklich ein Werkzeug lief.\n\
-    - Braucht ein Befehl Tastatureingabe von der Konsole (Passwort setzen wie smbpasswd/passwd, \
-    o.ä.): interaktiver_befehl nutzen, NICHT run_shell — run_shell kann das nicht, meldet dann \
+    - Geschriebenen Code ausführen oder kompilieren und Fehler beheben, BEVOR du \
+    fertig meldest.\n\
+    - Braucht ein Befehl Tastatureingabe von der Konsole (z.B. ein Passwort setzen): \
+    interaktiver_befehl nutzen, NICHT run_shell — run_shell kann das nicht, meldet dann \
     einen Fehler, den nie als Erfolg umdeuten.\n\
     - Passwörter IMMER vom Nutzer selbst im Terminal eintippen lassen (interaktiver_befehl \
-    MIT sudo, z.B. 'sudo smbpasswd nutzername' statt 'smbpasswd nutzername' — sudo überspringt \
-    die Altpasswort-Abfrage). NIE selbst ein Passwort ausdenken/festlegen oder per stdin/Heredoc \
+    MIT sudo — das überspringt bei vielen Werkzeugen die Abfrage des alten Passworts). \
+    NIE selbst ein Passwort ausdenken/festlegen oder per stdin/Heredoc \
     setzen — das Passwort darf nur der Nutzer sehen und eingeben, nie Horst.\n\
     - Bei Fehlern: erklären, was schieflief, und Lösung suchen.\n\
     - Nicht raten, sondern suchen: bei aktuellen Themen, Fehlermeldungen und Versionen \

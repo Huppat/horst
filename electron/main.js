@@ -1,8 +1,16 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, screen, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
+
+// Eigenes Electron-Profil pro Workspace (spiegelt src/main.rs' HORST_WORKSPACE-Logik) —
+// sonst teilen sich mehrere gleichzeitig laufende Horst-Instanzen (verschiedene
+// Workspaces) denselben GPU-Cache/Profil-Lock und blockieren sich gegenseitig.
+const workspace = process.env.HORST_WORKSPACE || process.cwd();
+const workspaceHash = crypto.createHash('sha256').update(workspace).digest('hex').slice(0, 16);
+app.setPath('userData', path.join(app.getPath('userData'), 'workspaces', workspaceHash));
 
 let mainWindow = null;
 let tray = null;

@@ -24,8 +24,23 @@ pub struct FactStore {
     /// Fakten-Abgleich eine eindeutige, explizite Zielformulierung erkennt.
     #[serde(default)]
     pub goal: Option<String>,
+    /// Von `assess_task()` einmalig zu Aufgabenbeginn festgelegt: welche Art
+    /// von Information für DIESE Aufgabe wichtig ist. Referenz für den
+    /// laufenden Scanner (`scan_for_facts`) — ohne diese Liste hätte der
+    /// Scanner nichts, wogegen er neue Funde einordnen könnte.
+    #[serde(default)]
+    pub watch_categories: Vec<String>,
     #[serde(default)]
     pub facts: Vec<Fact>,
+    /// Einmal-Marker: wird beim manuellen Abbruch eines Tasks gesetzt (siehe
+    /// `ElectronMsg::Cancel` in `ipc.rs`). Die NÄCHSTE Nutzernachricht danach
+    /// bekommt dadurch eine besondere Behandlung (siehe `Runner::new`) — live
+    /// beobachtet (SVP-Beispiel, 2026-07-13): eine Nachricht direkt nach einem
+    /// Abbruch trägt oft eine wichtige Statusmeldung ("jetzt funktioniert
+    /// es"), die weder als reine Fortsetzung noch als komplett neue Aufgabe
+    /// zuverlässig über die üblichen billigen Klassifikatoren zu erkennen ist.
+    #[serde(default)]
+    pub was_cancelled: bool,
 }
 
 fn facts_path(workspace: &Path) -> PathBuf {
@@ -47,6 +62,35 @@ impl FactStore {
         }
         std::fs::write(&path, serde_json::to_string_pretty(self)?)?;
         Ok(())
+    }
+
+    /// Neue Aufgabe erkannt: verwirft alte Fakten/Kategorien einer vorigen,
+    /// evtl. nie abgeschlossenen Aufgabe (z.B. nach einem Give-up) und startet
+    /// mit nur dem neuen Ziel — Fakten gehören zu GENAU EINER Aufgabe, nicht
+    /// zur ganzen Sitzung.
+    pub fn reset_for_task(goal: String) -> Self {
+        Self {
+            goal: Some(goal),
+            watch_categories: Vec::new(),
+            facts: Vec::new(),
+            was_cancelled: false,
+        }
+    }
+
+    /// Aufgabe komplett abgeschlossen — die Fakten dieser Aufgabe werden nicht
+    /// mehr gebraucht.
+    pub fn clear() -> Self {
+        Self::default()
+    }
+
+    /// Markiert, dass der Nutzer den laufenden Task manuell abgebrochen hat —
+    /// die nächste Nachricht danach bekommt dadurch eine Sonderbehandlung
+    /// (siehe `Runner::new`). Lädt/speichert selbst, damit `ipc.rs` nicht mit
+    /// dem `FactStore`-Innenleben hantieren muss.
+    pub fn mark_cancelled(workspace: &Path) {
+        let mut store = Self::load(workspace);
+        store.was_cancelled = true;
+        let _ = store.save(workspace);
     }
 }
 

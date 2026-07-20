@@ -53,6 +53,14 @@ pub struct Conversation {
     pub summary: String,
     #[serde(default)]
     pub turns: Vec<WireMessage>,
+    /// Schrittplan der laufenden Aufgabe, damit er eine Task-Grenze überlebt. Ohne das
+    /// begann Horst nach jeder Fortsetzung wieder bei Schritt 1 und wiederholte bereits
+    /// erledigte Arbeit (SVP-Praxistest 20.07.2026). Leer = kein Plan aktiv.
+    #[serde(default)]
+    pub plan_steps: Vec<String>,
+    /// 1-basiert, wie in `TaskPlan`.
+    #[serde(default)]
+    pub plan_current: usize,
     /// Pfad der Datei — wird nicht serialisiert, nur zur Laufzeit genutzt.
     #[serde(skip)]
     path: PathBuf,
@@ -71,6 +79,8 @@ impl Default for Conversation {
         Self {
             summary: String::new(),
             turns: Vec::new(),
+            plan_steps: Vec::new(),
+            plan_current: 0,
             path: PathBuf::new(),
             compact_threshold_tokens: COMPACT_THRESHOLD_TOKENS,
         }

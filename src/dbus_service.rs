@@ -23,8 +23,8 @@ use crate::config::AppConfig;
 use crate::ipc::{build_runtime_config, start_chat_task, BackendMsg};
 use crate::openrouter::HorstConfig;
 
-pub const BUS_NAME: &str = "de.huppat.Horsti";
-pub const OBJECT_PATH: &str = "/de/huppat/Horsti";
+pub const BUS_NAME: &str = "de.horsti.Horsti";
+pub const OBJECT_PATH: &str = "/de/horsti/Horsti";
 
 /// Hält alle geteilten Ressourcen, die `start_chat_task` braucht — dieselben
 /// Arcs, die auch der WebSocket-Handler in `ipc.rs` verwendet.
@@ -43,7 +43,7 @@ pub struct HorstiDbus {
     task_abort_flags: TaskAbortMap,
 }
 
-#[zbus::interface(name = "de.huppat.Horsti1")]
+#[zbus::interface(name = "de.horsti.Horsti1")]
 impl HorstiDbus {
     /// Startet eine Aufgabe exakt wie eine Chat-Nachricht aus der Electron-UI —
     /// inklusive Genehmigungsdialog im Horsti-Fenster für riskante Aktionen.

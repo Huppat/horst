@@ -7,7 +7,7 @@
 //! Vergleich mit früheren Inhalten) ab, nie vom neuesten Stand des Verlaufs — deshalb ist
 //! das Ergebnis pro Position stabil und der Präfix bleibt von Runde zu Runde gleich.
 //!
-//! Angepasst von einem älteren Projekt (`/home/hubi/projekte/lasttry`): dort erwartete die
+//! Angepasst von einem älteren Projekt: dort erwartete die
 //! Dedup-Regel Tool-Ergebnisse als JSON mit `tool_name`/`requested_path`/`content`-Feldern.
 //! Horsts Werkzeuge liefern rohen Text ohne diese Hülle — die Dedup-Regel arbeitet hier
 //! stattdessen rein über einen Inhalts-Hash, unabhängig von Werkzeugname oder Pfad.
@@ -27,12 +27,23 @@ const DEDUP_MIN_BODY_CHARS: usize = 4000;
 
 pub fn prune_context(messages: Vec<WireMessage>) -> Vec<WireMessage> {
     // Leere Messages entfernen — LLMs lehnen Messages ohne Content und ohne Tool-Calls ab.
+    // AUSNAHME tool-Ergebnisse: die dürfen nie verschwinden, sonst bleibt der zugehörige
+    // assistant-Tool-Call unbeantwortet und der Provider lehnt die Anfrage mit 400 ab
+    // (real passiert bei read_file auf eine 0-Byte-Datei). Leerer Inhalt wird stattdessen
+    // durch eine Notiz ersetzt.
     let messages: Vec<WireMessage> = messages
         .into_iter()
-        .filter(|m| {
+        .filter_map(|mut m| {
             let has_content = m.content.as_deref().map_or(false, |c| !c.trim().is_empty());
             let has_tool_calls = m.tool_calls.as_ref().map_or(false, |tcs| !tcs.is_empty());
-            has_content || has_tool_calls
+            if has_content || has_tool_calls {
+                return Some(m);
+            }
+            if m.role == "tool" {
+                m.content = Some("[leeres Werkzeug-Ergebnis: die Ausgabe war leer, z.B. eine leere Datei]".to_string());
+                return Some(m);
+            }
+            None
         })
         .collect();
     dedupe_identical_large_results(elide_binary_blobs(messages))

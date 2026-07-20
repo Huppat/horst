@@ -258,6 +258,11 @@ pub struct Runner {
     /// Frage/Änderungsanfrage: reine Bestätigung ("Ja, so ist gut") braucht ebenfalls
     /// keine erzwungene Aktion.
     is_pure_acknowledgment: bool,
+    /// Einmalig beim Task-Start berechnet — siehe Kommentar bei der Ableitung
+    /// in `new()`. Steuert, ob die konsequente Plan-Phase automatisch aktiviert
+    /// wird und ob der laufende Fakten-Scanner für diesen Task überhaupt aktiv
+    /// ist.
+    is_task_instruction: bool,
     /// Einmalig für die erste Runde gesetzt, wenn der VORIGE Task schon mit
     /// RETRY_IGNORED_MESSAGE aufgegeben hat (siehe previous_task_gave_up in `new()`)
     /// — danach per `.take()` geleert, wie pending_question_instruction.
@@ -603,11 +608,17 @@ impl Runner {
 
         // Verlauf + Gedächtnis-Index aus dem geteilten Zustand lesen. Der aktuelle
         // User-Turn wurde von ipc.rs bereits an die Conversation angehängt.
-        let (summary, turns, action_notes) = {
+        let (summary, turns, action_notes, restored_plan_steps, restored_plan_current) = {
             let c = conv.lock().unwrap();
             // Turns ohne Aktions-Protokolle (Nachahmungs-Gefahr); die Aktionen selbst
             // gehen als Notizen in den System-Prompt.
-            (c.summary.clone(), c.turns_for_model(), c.recent_action_notes(5))
+            (
+                c.summary.clone(),
+                c.turns_for_model(),
+                c.recent_action_notes(5),
+                c.plan_steps.clone(),
+                c.plan_current,
+            )
         };
 
         // Auto-Recall: zur aktuellen Nutzernachricht passende Gedächtnis-Einträge im
@@ -681,9 +692,81 @@ impl Runner {
         let is_pure_acknowledgment =
             looks_like_pure_acknowledgment(config.embedding_url(), &current_user_text).await;
 
+        // Aufgaben-Erkennung: KEIN neuer Klassifikator nötig — eine Nachricht,
+        // die weder reine Frage noch reine Bestätigung ist, ODER die explizit
+        // wie eine Änderungsanfrage klingt, ist so gut wie immer eine echte
+        // Aufgabenstellung. Live beobachtet (Snap-Beispiel, 2026-07-13): der
+        // reine Kompaktierungs-Trigger kam bei kurzen bis mittellangen Aufgaben
+        // nie zum Zug, sessions/facts.json blieb leer trotz vieler wichtiger
+        // Zwischenergebnisse. Deshalb jetzt: Fakten-Erfassung beginnt SOFORT
+        // bei Aufgaben-Erkennung, nicht erst bei einer eventuellen Kompaktierung.
+        let is_task_instruction =
+            is_mutation_request || (!is_pure_question && !is_pure_acknowledgment);
+
+        // Ziel-Unveränderlichkeit: ein bereits gesetztes Ziel wird NIE durch eine
+        // neue Nachricht überschrieben — nur ein bestätigter Aufgabenabschluss
+        // (siehe finish_task) darf es leeren. Live beobachtet (SVP-Beispiel,
+        // 2026-07-13): ohne diese Regel ersetzte eine inhaltsreiche Folgeantwort
+        // ("Video Player möchte ich...") das eigentliche Ziel ("SVP installieren")
+        // komplett. Reiner if-Check, kein KI-Aufruf — verzögert das sofortige
+        // Schreiben aus Abschnitt A nicht.
+        let facts = {
+            let existing = FactStore::load(workspace);
+            if existing.was_cancelled {
+                // Sonderfall: die vorige Aufgabe wurde manuell abgebrochen,
+                // diese Nachricht kommt direkt danach. Weder "Fortsetzung"
+                // noch "neue Aufgabe" lässt sich hier über die üblichen
+                // billigen Klassifikatoren zuverlässig entscheiden — live
+                // beobachtet (SVP-Beispiel, 2026-07-13): eine Nachricht wie
+                // "jetzt funktioniert es" nach einem Abbruch wurde als
+                // is_task_instruction=false gewertet, das (fälschlich noch
+                // offene) alte Ziel blieb stehen und lenkte Horst später in
+                // eine unnötige Reparatur eines längst gelösten Problems.
+                let result = classify_after_cancellation(&client, existing, &current_user_text).await;
+                let _ = result.save(workspace);
+                result
+            } else if is_task_instruction {
+                if existing.goal.is_some() {
+                    existing
+                } else {
+                    let mut fresh = FactStore::reset_for_task(current_user_text.clone());
+                    // watch_categories SOFORT mit dem Ziel festlegen, nicht
+                    // erst beim ersten setze_plan/frage_nutzer — dieser Anker
+                    // ist unzuverlässig, siehe Doku bei assess_task().
+                    if let Some(categories) = assess_task(&client, &current_user_text).await {
+                        fresh.watch_categories = categories;
+                    }
+                    let _ = fresh.save(workspace);
+                    fresh
+                }
+            } else {
+                existing
+            }
+        };
+
+        // Laufende Fakten-Erfassung, Teil 1: die Nutzereingabe selbst scannen.
+        // Inline statt gespawnt: es ist ohnehin ein KI-Aufruf wie assess_task/
+        // assess_completion, kein Embedding-Roundtrip mehr, für den sich ein
+        // Hintergrund-Spawn gelohnt hätte.
+        if is_task_instruction && !facts.watch_categories.is_empty() {
+            let goal_text = facts.goal.as_deref().unwrap_or(&current_user_text);
+            let found = scan_for_facts(
+                &client,
+                goal_text,
+                &facts.watch_categories,
+                &facts.facts,
+                &current_user_text,
+            )
+            .await;
+            if !found.is_empty() {
+                let mut store = FactStore::load(workspace);
+                store.facts.extend(found);
+                let _ = store.save(workspace);
+            }
+        }
+
         let skill_names = crate::skills::list_skills();
         let system = tools::system_prompt(&titles, &recalled, &action_notes, &skill_names);
-        let facts = FactStore::load(workspace);
         let history = ModelHistory::with_history(system, &facts, &summary, turns);
 
         Ok(Self {
@@ -699,9 +782,17 @@ impl Runner {
             passwords,
             sudo_password,
             questions,
-            current_plan: None,
+            // Plan aus der Conversation wiederaufnehmen: eine automatische
+            // Fortsetzung soll dort weitermachen, wo der vorige Task stand,
+            // statt wieder bei Schritt 1 zu beginnen.
+            current_plan: plan::TaskPlan::restore(restored_plan_steps, restored_plan_current),
             pending_tool_failure_note: None,
-            plan_mode_instruction: if plan_mode {
+            // Zusätzlich zum manuell aktivierten Plan-Modus-Button: bei jeder
+            // erkannten Aufgabenstellung soll Horst konsequent (nicht nur
+            // gelegentlich) erst über frage_nutzer/setze_plan gehen — das ist
+            // der verlässliche Ankerpunkt, an dem assess_task() (siehe Task 5)
+            // die watch_categories für den laufenden Fakten-Scanner festlegt.
+            plan_mode_instruction: if plan_mode || is_task_instruction {
                 Some(PLAN_MODE_INSTRUCTION.to_string())
             } else {
                 None
@@ -734,6 +825,7 @@ impl Runner {
             is_mutation_request,
             is_pure_question,
             is_pure_acknowledgment,
+            is_task_instruction,
         })
     }
 
@@ -776,7 +868,12 @@ impl Runner {
             c.estimated_tokens()
         };
 
-        let facts_updated = self.update_fact_store(&old_turns).await;
+        // Stillgelegt (nicht gelöscht): die laufende, aufgabenbegleitende
+        // Fakten-Erfassung (Aufgaben-Erkennung + assess_task + scan_for_facts)
+        // deckt den Normalfall jetzt ab, bevor überhaupt kompaktiert wird.
+        // update_fact_store bleibt als Sicherheitsnetz für
+        // compact_after_give_up() bestehen (siehe dort).
+        let facts_updated = false;
 
         let _ = self.tx.send(BackendMsg::CompactionEvent {
             id: self.task_id.clone(),
@@ -845,6 +942,69 @@ impl Runner {
     }
 
     /// Erzeugt per KI eine aktualisierte Zusammenfassung aus alter Summary + alten Turns.
+    /// Schreibt den Stand fort, ohne den Verlauf zu falten — anders als `maybe_compact`,
+    /// die nur bei großem Verlauf anspringt. Genau daran scheiterte es im SVP-Praxistest
+    /// (20.07.2026): Nach einem Neustart blieb der Verlauf kurz, es kam nie wieder eine
+    /// Verdichtung, und die eine Zusammenfassung von Stunden zuvor wurde über eine Stunde
+    /// lang unverändert weitergereicht — samt einer darin gelandeten Falschbehauptung.
+    async fn refresh_state_summary(&self) {
+        let (existing, turns) = {
+            let c = self.conv.lock().unwrap();
+            (c.summary.clone(), c.turns_for_model())
+        };
+        if turns.is_empty() {
+            return;
+        }
+
+        let mut convo = String::new();
+        for t in &turns {
+            let who = if t.role == "user" { "Nutzer" } else { "Horst" };
+            if let Some(content) = &t.content {
+                convo.push_str(&format!("{who}: {content}\n"));
+            }
+        }
+        let plan_state = self
+            .current_plan
+            .as_ref()
+            .map(plan::TaskPlan::render)
+            .unwrap_or_else(|| "(kein Plan gesetzt)".to_string());
+
+        let prompt = format!(
+            "Bisheriger Stand:\n{existing}\n\nArbeitsplan:\n{plan_state}\n\n\
+            Gesprächsverlauf:\n{convo}\n\n\
+            Schreibe den Stand der Aufgabe fort. Halte ERGEBNISSE fest, nicht \
+            Tätigkeiten — also was jetzt gilt, nicht was unternommen wurde. Halte fest:\n\
+            - Was ist fertig, und woran ist das belegt\n\
+            - Was ist über dieses System herausgefunden worden (Versionen, Pfade, \
+            fehlende Komponenten)\n\
+            - Was steht als Nächstes an, was ist noch offen\n\
+            Behaupte NICHTS als erledigt, was der Verlauf nicht belegt. Übernimm auch \
+            aus dem bisherigen Stand nichts ungeprüft: Steht dort etwas, das dem \
+            Verlauf widerspricht, korrigiere es. Keine Aussagen darüber, ob deine \
+            eigenen Werkzeuge funktionieren.\n\
+            Gib nur den Stand aus, ohne Einleitung."
+        );
+        let messages = vec![
+            WireMessage::text(
+                "system",
+                "Du führst den Arbeitsstand einer laufenden Aufgabe nach — knapp, \
+                konkret, ergebnisorientiert.",
+            ),
+            WireMessage::text("user", prompt),
+        ];
+        match self.client.chat_with_tools(messages, vec![], None, None).await {
+            Ok(resp) => {
+                let s = resp.content.unwrap_or_default().trim().to_string();
+                if !s.is_empty() {
+                    let mut c = self.conv.lock().unwrap();
+                    c.set_summary(s);
+                    let _ = c.save();
+                }
+            }
+            Err(e) => warn!("Fortschreiben des Stands fehlgeschlagen: {e}"),
+        }
+    }
+
     async fn summarize(&self, existing: &str, old_turns: &[WireMessage]) -> Option<String> {
         let mut convo = String::new();
         for t in old_turns {
@@ -855,13 +1015,17 @@ impl Runner {
         }
         let prompt = format!(
             "Bisherige Zusammenfassung:\n{existing}\n\nNeue Gesprächsabschnitte:\n{convo}\n\n\
-            Fasse den bisherigen Verlauf zusammen. Behalte dabei konkret:\n\
+            Fasse den bisherigen Verlauf zusammen. Halte ERGEBNISSE fest, nicht \
+            Tätigkeiten — also was jetzt gilt, nicht was unternommen wurde. Behalte \
+            dabei konkret:\n\
             - Wichtige Entscheidungen und ihre Begründung\n\
             - Namen von Dateien, Befehlen, Programmen, Versionen — so genau wie im Verlauf angegeben\n\
+            - Was über dieses System herausgefunden wurde (Versionen, Pfade, fehlende Komponenten)\n\
             - Fehler und wie sie behoben wurden\n\
             - Den aktuellen Stand offener Aufgaben\n\
             - Erfolge nur als erledigt übernehmen, wenn ein Aktions-Block \
             ('[Aktionen dieses Tasks ...]') sie belegt — sonst als offen/gescheitert vermerken\n\
+            - Keine Aussagen darüber, ob Horsts eigene Werkzeuge funktionieren\n\
             Lass weg: Smalltalk, Höflichkeitsfloskeln, Wiederholungen, vollständige \
             Code-Schnipsel oder Dateiinhalte.\n\
             Gib nur die Zusammenfassung aus, ohne Einleitung."
@@ -965,7 +1129,53 @@ impl Runner {
             }
         };
 
-        parse_fact_store_json(&raw)
+        parse_fact_store_json(&raw, store.watch_categories.clone(), store.was_cancelled)
+    }
+
+    /// Einmaliger KI-Aufruf zu Beginn der Plan-Phase (erster `setze_plan`- oder
+    /// `frage_nutzer`-Aufruf einer Aufgabe): schätzt Aufgabengröße und legt fest,
+    /// welche Art von Information für DIESE Aufgabe wichtig ist. Das Ergebnis
+    /// (`watch_categories`) ist die Referenz für den danach rein
+    /// embedding-basierten, laufenden Scanner — bewusst der EINZIGE KI-Aufruf
+    /// in der ganzen laufenden Fakten-Erfassung, nicht pro Runde.
+    /// KI-gestützte Abschluss-Prüfung (ersetzt das frühere blinde Leeren bei jedem
+    /// `!give_up`-Abschluss): entscheidet, ob eine Aufgabe WIRKLICH fertig ist, oder
+    /// ob die Abschluss-Antwort selbst nur eine offene Frage/Fortsetzung ist. Live
+    /// beobachtet (SVP-Beispiel, 2026-07-13): eine eingebettete Rückfrage ohne
+    /// `frage_nutzer` ließ den Runner-Task technisch normal enden, obwohl die
+    /// Aufgabe inhaltlich nicht fertig war — `facts.json` wurde dabei fälschlich
+    /// geleert. Best effort: bei Fehlschlag gilt die Aufgabe als fertig (gleiches
+    /// Verhalten wie vorher), damit `facts.json` nie auf Dauer hängen bleibt.
+    async fn assess_completion(&self, goal: &str, facts: &[Fact], done_text: &str) -> bool {
+        let facts_json = serde_json::to_string(facts).unwrap_or_default();
+        let prompt = format!(
+            "Ziel: {goal}\n\n\
+            Bisher gesammelte Fakten (JSON): {facts_json}\n\n\
+            Antwort an den Nutzer, mit der diese Aufgabe gerade endet:\n{done_text}\n\n\
+            Ist die Aufgabe damit abgeschlossen, oder wartet sie auf eine Antwort/\
+            Fortsetzung (z.B. weil die Antwort selbst eine offene Frage enthält)? \
+            Antworte NUR als JSON-Objekt exakt in dieser Form: {{\"done\": true|false}}"
+        );
+        let messages = vec![
+            WireMessage::text(
+                "system",
+                "Du beurteilst nüchtern, ob eine Aufgabe wirklich abgeschlossen ist.",
+            ),
+            WireMessage::text("user", prompt),
+        ];
+        let raw = match self.client.chat_with_tools(messages, vec![], None, None).await {
+            Ok(resp) => resp.content.unwrap_or_default(),
+            Err(e) => {
+                warn!("Abschluss-Einschätzung fehlgeschlagen: {e}");
+                return true;
+            }
+        };
+        let cleaned = strip_json_fence(&raw);
+        #[derive(serde::Deserialize)]
+        struct Parsed {
+            done: bool,
+        }
+        serde_json::from_str::<Parsed>(cleaned).map(|p| p.done).unwrap_or(true)
     }
 
     /// Holt das sudo-Passwort: das gemerkte, oder fragt den Nutzer einmal danach
@@ -1051,6 +1261,9 @@ impl Runner {
     /// der nächste Task hatte den alten Verlauf schon gelesen).
     async fn finish_task(&mut self, done_text: String, conversation_text: &str, give_up: bool) -> Result<()> {
         self.history.commit_final_text(done_text.clone());
+        // done_text wird unten (BackendMsg::Done) per Wert verschoben — für die
+        // Abschluss-Prüfung danach brauchen wir eine eigene Kopie.
+        let done_text_for_completion_check = done_text.clone();
 
         {
             let mut c = self.conv.lock().unwrap();
@@ -1083,6 +1296,24 @@ impl Runner {
         }
 
         if !give_up {
+            // Nur leeren, wenn diese Aufgabe überhaupt als Aufgabenstellung
+            // erkannt wurde — sonst würde ein reiner Frage-Task versehentlich
+            // Fakten einer noch laufenden vorigen Aufgabe löschen. Und selbst
+            // dann NICHT blind leeren: erst per KI prüfen, ob die Aufgabe
+            // wirklich fertig ist, oder ob diese Abschluss-Antwort selbst nur
+            // eine offene Frage/Fortsetzung ist (siehe assess_completion-Doku,
+            // Live-Fund SVP-Beispiel 2026-07-13).
+            if self.is_task_instruction {
+                let store = FactStore::load(&self.workspace);
+                if let Some(goal) = store.goal.clone() {
+                    let done = self
+                        .assess_completion(&goal, &store.facts, &done_text_for_completion_check)
+                        .await;
+                    if done {
+                        let _ = FactStore::clear().save(&self.workspace);
+                    }
+                }
+            }
             // Verlauf bei Bedarf verdichten (nach dem Senden, blockiert nicht).
             self.maybe_compact().await;
         }
@@ -1097,6 +1328,9 @@ impl Runner {
         // läuft, bis er eine echte Antwort hat oder ehrlich aufgibt.
         let mut tracker = action_tracker::ActionTracker::default();
         let mut last_result_ok: bool = true; // erste Iteration: kein vorheriger Fehler
+        // Ergebnis der vorigen Runde — zusammen mit dem Fingerprint erkennt der Tracker
+        // damit Wiederholungen, die nachweislich nichts Neues liefern.
+        let mut last_result_content = String::new();
 
         // Namen der Werkzeuge, deren letzte Aufrufe fehlschlugen (Validierung oder
         // Ausführung) — Häufigkeits-Fenster für `is_repeated_tool_failure`.
@@ -1181,6 +1415,20 @@ impl Runner {
                 // Vermutung über den Wortlaut — deshalb bleibt nur diese eine Prüfung.
                 let is_empty = text.trim().is_empty();
 
+                // Ein bereits offenes Ziel (laufende, noch nicht abgeschlossene Aufgabe
+                // im FactStore) hebt die is_pure_question/is_pure_acknowledgment-
+                // Ausnahme unten auf. Live beobachtet (SVP-Diagnose-Session,
+                // 2026-07-14): kurze Antworten wie "ok" wurden als reine Bestätigung
+                // gewertet und dadurch von der Werkzeug-Erzwingung ausgenommen — das
+                // Modell hat daraufhin unbelegte Behauptungen ("Ich habe das Problem
+                // gefunden!") ohne jeden Tool-Aufruf geliefert, mehrfach hintereinander.
+                // Rein technische Prüfung (FactStore.goal.is_some(), bereits vorher
+                // gespeicherter Zustand), kein zusätzliches Raten am Wortlaut der
+                // aktuellen Nachricht.
+                let pure_question_or_ack_exempt = (self.is_pure_question
+                    || self.is_pure_acknowledgment)
+                    && FactStore::load(&self.workspace).goal.is_none();
+
                 // Ob im gesamten bisherigen Task schon irgendeine echte Mutation oder ein
                 // sonstiges abgeschlossenes Werkzeug lief — vorgezogen aus dem no_tool_used-
                 // Zweig unten, weil der pending_question-Zweig direkt darunter dieselbe
@@ -1195,6 +1443,16 @@ impl Runner {
                 let no_mutation_yet = commands_run.is_empty()
                     && !other_tool_used
                     && (files_touched.is_empty() || !real_file_change);
+
+                // Offener Plan = der Task ist nachweislich noch nicht am Ende, egal wie
+                // viel in dieser Runde schon lief. Fängt den Fall ab, dass die Antwort
+                // die restlichen Schritte nur ankündigt und der Task trotzdem als
+                // erledigt gilt (live beobachtet 2026-07-20). Rein struktureller Test
+                // am gespeicherten Planstand, kein Raten am Wortlaut.
+                let plan_unfinished = self
+                    .current_plan
+                    .as_ref()
+                    .is_some_and(|p| p.current() < p.steps().len());
 
                 // War diese Runde durch PENDING_QUESTION_INSTRUCTION angestoßen (Antwort
                 // auf eine offene Frage) und trotzdem wieder kein Werkzeug aufgerufen?
@@ -1215,8 +1473,7 @@ impl Runner {
                 if had_pending_question
                     && !is_empty
                     && retry_attempt < MAX_NO_ACTION_RETRIES
-                    && !self.is_pure_question
-                    && !self.is_pure_acknowledgment
+                    && !pure_question_or_ack_exempt
                     && no_mutation_yet
                 {
                     // War schon eine Datei angefasst (aber wirkungslos), passt die
@@ -1278,11 +1535,10 @@ impl Runner {
                 // (real_file_change/no_mutation_yet werden jetzt weiter oben berechnet,
                 // vor dem pending_question-Zweig, der sie ebenfalls braucht.)
                 // Bis zu MAX_NO_ACTION_RETRIES Versuche, jeder mit einem anderen Ansatz.
-                if no_mutation_yet
+                if (no_mutation_yet || plan_unfinished)
                     && !is_empty
                     && retry_attempt < MAX_NO_ACTION_RETRIES
-                    && !self.is_pure_question
-                    && !self.is_pure_acknowledgment
+                    && !pure_question_or_ack_exempt
                 {
                     // Siehe Kommentar im pending_question-Zweig oben: bei bereits
                     // angefasster, aber wirkungsloser Datei die spezifischere Reihe nutzen.
@@ -1324,8 +1580,7 @@ impl Runner {
                 if no_mutation_yet
                     && !is_empty
                     && retry_attempt >= MAX_NO_ACTION_RETRIES
-                    && !self.is_pure_question
-                    && !self.is_pure_acknowledgment
+                    && !pure_question_or_ack_exempt
                 {
                     let conv_text = match action_summary(&files_touched, &commands_run) {
                         Some(a) => format!("{RETRY_IGNORED_MESSAGE}\n\n{a}"),
@@ -1396,7 +1651,7 @@ impl Runner {
                 // ehrliches Aufgeben. Zusätzlich: gleicher Fehler über verschiedene
                 // Aktionen hinweg wird erkannt. Jede andere Aktion setzt Fingerprint-
                 // Streak zurück, aber Fehler-Muster bleiben bestehen.
-                match tracker.register(fingerprint.clone(), last_result_ok) {
+                match tracker.register(fingerprint.clone(), last_result_ok, &last_result_content) {
                     action_tracker::RepeatCheck::Proceed => {}
                     // Zwei unterschiedliche Ursachen brauchen unterschiedliche Ratschläge:
                     // exakt derselbe Aufruf wiederholt braucht "wechsle den Ansatz", ein
@@ -1473,6 +1728,7 @@ impl Runner {
                     || result_content.starts_with("ERROR:"));
                 retry_streak = if ok { 0 } else { retry_streak + 1 };
                 last_result_ok = ok;
+                last_result_content = result_content.clone();
 
                 // Aktions-Protokoll: was wurde angefasst, was lief.
                 match tool_call.function.name.as_str() {
@@ -1497,7 +1753,7 @@ impl Runner {
                     "merke_dir" | "erinnere_dich" | "web_search" | "read_url" | "click_link"
                     | "download_image" | "notify" | "klicke_element" | "schreibe_in_feld"
                     | "dbus_call" | "dbus_introspect" | "list_background" | "stop_background"
-                    | "setze_plan" | "frage_nutzer" | "lies_anleitung"
+                    | "frage_nutzer" | "lies_anleitung"
                         if ok =>
                     {
                         other_tool_used = true;
@@ -1522,6 +1778,8 @@ impl Runner {
                     None
                 };
 
+                let result_content_for_scan = result_content.clone();
+
                 let _ = self.tx.send(BackendMsg::ToolResult {
                     id: self.task_id.clone(),
                     ok,
@@ -1536,6 +1794,31 @@ impl Runner {
                     &tool_call.function.name,
                     result_content,
                 );
+
+                // Laufende Fakten-Erfassung, Teil 2: jedes erfolgreiche
+                // Tool-Ergebnis scannen. Läuft erst sichtbar an, sobald
+                // watch_categories per assess_task() gesetzt wurde. Inline
+                // statt gespawnt — derselbe KI-Aufruf wie assess_task/
+                // assess_completion, kein separater Embedding-Roundtrip mehr.
+                if self.is_task_instruction && ok {
+                    let store = FactStore::load(&self.workspace);
+                    if !store.watch_categories.is_empty() {
+                        let goal_text = store.goal.clone().unwrap_or_default();
+                        let found = scan_for_facts(
+                            &self.client,
+                            &goal_text,
+                            &store.watch_categories,
+                            &store.facts,
+                            &result_content_for_scan,
+                        )
+                        .await;
+                        if !found.is_empty() {
+                            let mut store = FactStore::load(&self.workspace);
+                            store.facts.extend(found);
+                            let _ = store.save(&self.workspace);
+                        }
+                    }
+                }
 
                 if !ok {
                     recent_failures.push(tool_call.function.name.clone());
@@ -1723,7 +2006,18 @@ impl Runner {
             "stop_background" => self.execute_stop_background(args),
             "dbus_call" => self.execute_dbus_call(args).await,
             "dbus_introspect" => self.execute_dbus_introspect(args),
-            "setze_plan" => self.execute_setze_plan(args),
+            "setze_plan" => {
+                // Rückt der Plan einen Schritt weiter, ist ein Arbeitsabschnitt fertig —
+                // der richtige Moment, den Stand fortzuschreiben, statt bis zur nächsten
+                // Verdichtung zu warten (die bei kurzem Verlauf nie kommt).
+                let before = self.current_plan.as_ref().map(plan::TaskPlan::current);
+                let out = self.execute_setze_plan(args);
+                let after = self.current_plan.as_ref().map(plan::TaskPlan::current);
+                if before.is_some() && after != before {
+                    self.refresh_state_summary().await;
+                }
+                out
+            }
             "merke_dir" => self.execute_merke_dir(args).await,
             "erinnere_dich" => self.execute_erinnere_dich(args),
             "lies_anleitung" => self.execute_lies_anleitung(args),
@@ -1777,7 +2071,14 @@ fn strip_json_fence(s: &str) -> &str {
 
 /// Parst eine Fakten-Abgleich-Antwort in einen `FactStore`. `None` bei kaputtem
 /// JSON oder fehlender Struktur — der Aufrufer behandelt das als best-effort-Fehlschlag.
-fn parse_fact_store_json(raw: &str) -> Option<FactStore> {
+/// `watch_categories` und `was_cancelled` kommen NICHT aus der KI-Antwort (die
+/// kennt nur goal/facts), sondern werden vom bestehenden Store übernommen,
+/// damit der Fakten-Abgleich sie nicht versehentlich löscht.
+fn parse_fact_store_json(
+    raw: &str,
+    watch_categories: Vec<String>,
+    was_cancelled: bool,
+) -> Option<FactStore> {
     #[derive(serde::Deserialize)]
     struct Parsed {
         goal: Option<String>,
@@ -1789,6 +2090,200 @@ fn parse_fact_store_json(raw: &str) -> Option<FactStore> {
     let parsed: Parsed = serde_json::from_str(cleaned).ok()?;
     Some(FactStore {
         goal: parsed.goal,
+        watch_categories,
         facts: parsed.facts,
+        was_cancelled,
     })
+}
+
+/// Laufende, KI-gestützte Fakten-Prüfung nach jeder Ein-/Ausgabe einer laufenden
+/// Aufgabe. Ersetzt die frühere embedding-basierte Fassung (siehe Design-Spec
+/// Abschnitt E, Verlaufs-Notiz 2026-07-13): ein dedizierter Embedding-Server ist
+/// Spezial-Hardware, die sich nicht jeder Nutzer leisten kann/will — dieser
+/// Aufruf nutzt stattdessen dasselbe, ohnehin konfigurierte Chat-Modell wie
+/// `assess_task`/`assess_completion`. Bewusst EIN KI-Aufruf pro Aufruf statt nur
+/// ein billiger Vorfilter (expliziter Nutzerwunsch: Kosten egal, Vollständigkeit
+/// vor Sparsamkeit). Freie Funktion (nicht Methode), weil sie auch aus
+/// `Runner::new` heraus aufgerufen wird, bevor `Self` existiert.
+async fn scan_for_facts(
+    client: &LlmClient,
+    goal: &str,
+    watch_categories: &[String],
+    existing_facts: &[Fact],
+    text: &str,
+) -> Vec<Fact> {
+    if watch_categories.is_empty() || text.trim().is_empty() {
+        return Vec::new();
+    }
+    let categories_json = serde_json::to_string(watch_categories).unwrap_or_default();
+    // Bereits bekannte Fakten mit in den Prompt geben, damit die KI Dopplungen
+    // (auch in anderer Formulierung) selbst erkennt. Live beobachtet
+    // (SVP-Diagnose-Session, 2026-07-14): ohne das wuchs facts.json mit
+    // zunehmend redundanten Einträgen zum selben Sachverhalt (z.B. dieselbe
+    // GPU-Compute-Capability vier Mal in leicht anderer Formulierung) — das
+    // hat den System-Prompt unnötig aufgebläht.
+    let known_json = serde_json::to_string(existing_facts).unwrap_or_default();
+    let prompt = format!(
+        "Ziel: {goal}\n\n\
+        Wichtige Kategorien für diese Aufgabe (JSON): {categories_json}\n\n\
+        Bereits bekannte Fakten (JSON) — NICHT erneut nennen, auch nicht in \
+        anderer Formulierung: {known_json}\n\n\
+        Neuer Text:\n{text}\n\n\
+        Enthält dieser Text einen klaren, aufgabenrelevanten, NEUEN Fakt zu \
+        einer dieser Kategorien (z.B. eine konkrete Versionsnummer, ein \
+        Befehl, eine Kompatibilitäts-Einschränkung, ein Preis, ein Fehler), \
+        der noch NICHT in den bereits bekannten Fakten steht? Das gilt \
+        ausdrücklich auch für Befunde über DIESES System (z.B. \"Paket X ist \
+        in Version Y installiert\", \"Programm Z fehlt\", \"Konfiguration \
+        liegt unter /pfad\", \"Fenster heißt ...\") und für abgeschlossene \
+        Schritte mit ihrem Ergebnis (z.B. \"X installiert und mit `befehl` \
+        bestätigt\") — solche Befunde stammen meist aus Befehlsausgaben, \
+        nicht aus Fließtext. Nur wirklich \
+        wichtige, konkrete, neue Fakten nennen — keine Wiederholungen, keine \
+        allgemeinen Aussagen. Antworte NUR als JSON-Array, leer wenn nichts \
+        Neues zutrifft: [{{\"category\": \"...\", \"text\": \"...\"}}]"
+    );
+    let messages = vec![
+        WireMessage::text(
+            "system",
+            "Du filterst laufend wichtige, konkrete, NEUE Fakten aus einem Gesprächsverlauf.",
+        ),
+        WireMessage::text("user", prompt),
+    ];
+    let raw = match client.chat_with_tools(messages, vec![], None, None).await {
+        Ok(resp) => resp.content.unwrap_or_default(),
+        Err(e) => {
+            warn!("Laufende Fakten-Prüfung fehlgeschlagen: {e}");
+            return Vec::new();
+        }
+    };
+    let cleaned = strip_json_fence(&raw);
+    let found: Vec<Fact> = serde_json::from_str(cleaned).unwrap_or_default();
+    // Zusätzliches, günstiges Sicherheitsnetz gegen exakte Wiederholungen,
+    // falls die KI die Anweisung trotzdem ignoriert.
+    found
+        .into_iter()
+        .filter(|f| {
+            !existing_facts
+                .iter()
+                .any(|e| e.text.trim().eq_ignore_ascii_case(f.text.trim()))
+        })
+        .collect()
+}
+
+/// Legt fest, welche Art von Information für eine Aufgabe wichtig ist
+/// (`watch_categories`, Referenz für `scan_for_facts`). Läuft SOFORT bei
+/// Aufgaben-Erkennung in `Runner::new`, NICHT erst beim ersten
+/// `setze_plan`/`frage_nutzer` — live beobachtet (SVP-Beispiel, 2026-07-13,
+/// zweiter Durchlauf mit KI-Scanner): Horst ruft diese Werkzeuge nicht
+/// zuverlässig auf (handelt manchmal direkt durch, ohne zu fragen), das
+/// System-Prompt-Signal aus Task 4 wird nicht immer befolgt. Ein Anker, der
+/// von genau diesem unzuverlässigen Modellverhalten abhängt, ist ungeeignet —
+/// deshalb jetzt unabhängig davon, direkt bei der Ziel-Erkennung. Freie
+/// Funktion aus demselben Grund wie `scan_for_facts`: `Self` existiert in
+/// `Runner::new` noch nicht.
+async fn assess_task(client: &LlmClient, goal: &str) -> Option<Vec<String>> {
+    let prompt = format!(
+        "Aufgabe: {goal}\n\n\
+        Welche Arten von Informationen sind für diese Aufgabe wichtig und \
+        sollten festgehalten werden, wenn sie im weiteren Verlauf auftauchen \
+        (z.B. \"Paketname und ob eine echte Alternative existiert\", \
+        \"Versionsangaben\", \"Fehlermeldungen und ihre Ursache\")? \
+        Antworte NUR als JSON-Array von kurzen Kategorie-Beschreibungen, \
+        z.B. [\"...\", \"...\"]. Maximal 6 Kategorien."
+    );
+    let messages = vec![
+        WireMessage::text(
+            "system",
+            "Du analysierst Aufgabenstellungen und legst fest, welche Art von \
+            Zwischenergebnissen später wichtig sein wird.",
+        ),
+        WireMessage::text("user", prompt),
+    ];
+    let raw = match client.chat_with_tools(messages, vec![], None, None).await {
+        Ok(resp) => resp.content.unwrap_or_default(),
+        Err(e) => {
+            warn!("Aufgaben-Einschätzung fehlgeschlagen: {e}");
+            return None;
+        }
+    };
+    let cleaned = strip_json_fence(&raw);
+    let mut categories = serde_json::from_str::<Vec<String>>(cleaned).ok()?;
+
+    // Zwei themenunabhängige Kategorien immer anhängen. Die KI leitet aus der
+    // Aufgabe nur Sach-Kategorien ab (bei "SVP installieren" z.B. Versionen,
+    // Paketquellen) — nichts davon passt auf das, was Shell-Befehle über DIESEN
+    // Rechner herausfinden oder auf bereits Erledigtes. Der Scanner bekommt
+    // Tool-Ergebnisse zwar zu sehen, verwarf sie aber mangels passender
+    // Schublade: im SVP-Praxistest (20.07.2026) stammten alle 32 gesammelten
+    // Fakten aus Webseiten, kein einziger vom System — obwohl dutzendfach
+    // lokal geprüft wurde. Dadurch stellte Horst dreimal fest, dass mpv kein
+    // VapourSynth hat, und "vergaß" es jedes Mal wieder.
+    for fixed in [
+        "Lokal geprüfter Systemzustand (installierte Versionen, Pfade, \
+         vorhandene/fehlende Komponenten auf DIESEM Rechner)",
+        "Erledigte Schritte und ihr konkretes Ergebnis",
+    ] {
+        if !categories.iter().any(|c| c == fixed) {
+            categories.push(fixed.to_string());
+        }
+    }
+    Some(categories)
+}
+
+/// Sonderbehandlung für eine Nutzernachricht direkt nach einem manuellen
+/// Abbruch (siehe `FactStore::was_cancelled`-Doku). Fragt die KI mit fest
+/// vorgegebenen Antwortoptionen statt freier Bewertung — genau dieser Fall
+/// (kurze/mehrdeutige Statusmeldung nach einem Abbruch) ließ sich über die
+/// üblichen billigen Klassifikatoren nicht zuverlässig einordnen (live
+/// beobachtet, SVP-Beispiel 2026-07-13).
+async fn classify_after_cancellation(
+    client: &LlmClient,
+    existing: FactStore,
+    new_message: &str,
+) -> FactStore {
+    let old_goal = existing.goal.clone().unwrap_or_default();
+    let prompt = format!(
+        "Der Nutzer hat die vorige Aufgabe (\"{old_goal}\") abgebrochen und \
+        schreibt jetzt: \"{new_message}\"\n\n\
+        Was will er damit sagen?\n\
+        A) Setzt dieselbe Aufgabe fort.\n\
+        B) Die Aufgabe/das Problem ist bereits gelöst.\n\
+        C) Eine komplett neue, andere Aufgabe.\n\n\
+        Antworte NUR mit dem Buchstaben A, B oder C."
+    );
+    let messages = vec![
+        WireMessage::text(
+            "system",
+            "Du ordnest eine Nutzernachricht nach einem Abbruch präzise einer \
+            von drei vorgegebenen Kategorien zu.",
+        ),
+        WireMessage::text("user", prompt),
+    ];
+    let answer = match client.chat_with_tools(messages, vec![], None, None).await {
+        Ok(resp) => resp.content.unwrap_or_default(),
+        Err(e) => {
+            warn!("Abbruch-Einordnung fehlgeschlagen: {e}");
+            String::new()
+        }
+    };
+    let letter = answer.trim().chars().find(|c| matches!(c, 'A' | 'B' | 'C'));
+
+    match letter {
+        Some('B') => FactStore::clear(),
+        Some('C') => {
+            let mut fresh = FactStore::reset_for_task(new_message.to_string());
+            if let Some(categories) = assess_task(client, new_message).await {
+                fresh.watch_categories = categories;
+            }
+            fresh
+        }
+        // 'A' oder unklare/fehlgeschlagene Antwort: als Fortsetzung behandeln
+        // — sicherste Variante, kein Datenverlust.
+        _ => {
+            let mut kept = existing;
+            kept.was_cancelled = false;
+            kept
+        }
+    }
 }

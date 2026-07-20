@@ -162,16 +162,26 @@ impl RequestDebugLogger {
         };
         if let Err(error) = self.append_and_trim_recent_log(&serialized) {
             eprintln!(
-                "[Horst DEBUG] could not update {} in workspace {}: {}",
-                RECENT_LOG,
-                self.workspace.display(),
+                "[Horst DEBUG] could not update {}: {}",
+                self.debug_path(RECENT_LOG).display(),
                 error
             );
         }
     }
 
+    /// Liegt unter `sessions/`, damit es in `skip_dirs` (`src/fs/scan.rs`) fällt.
+    fn debug_dir(&self) -> PathBuf {
+        let dir = self.workspace.join("sessions");
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn debug_path(&self, filename: &str) -> PathBuf {
+        self.debug_dir().join(filename)
+    }
+
     fn append_and_trim_recent_log(&self, new_line: &str) -> std::io::Result<()> {
-        let path = self.workspace.join(RECENT_LOG);
+        let path = self.debug_path(RECENT_LOG);
         let existing = fs::read_to_string(&path).unwrap_or_default();
 
         let mut lines: Vec<&str> = existing.lines().collect();
@@ -193,7 +203,7 @@ impl RequestDebugLogger {
     fn print_error_location(&self) {
         eprintln!(
             "[Horst DEBUG] LLM request debug written to {}",
-            self.workspace.display()
+            self.debug_dir().display()
         );
     }
 
@@ -218,13 +228,9 @@ impl RequestDebugLogger {
     }
 
     fn write_text(&self, filename: &str, content: &str) {
-        if let Err(error) = atomic_write(&self.workspace.join(filename), content.as_bytes()) {
-            eprintln!(
-                "[Horst DEBUG] could not write {} in workspace {}: {}",
-                filename,
-                self.workspace.display(),
-                error
-            );
+        let path = self.debug_path(filename);
+        if let Err(error) = atomic_write(&path, content.as_bytes()) {
+            eprintln!("[Horst DEBUG] could not write {}: {}", path.display(), error);
         }
     }
 }

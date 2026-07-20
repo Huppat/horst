@@ -12,7 +12,7 @@ use crate::shell::manager::ShellManager;
 /// Standard-Timeout für einen Vordergrund-Shell-Befehl, falls die KI keinen
 /// eigenen Wert angibt. Obergrenze verhindert, dass ein einzelner Befehl den
 /// Task endlos blockiert (z.B. bei versehentlicher Dauerschleife).
-const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 60;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 600;
 
 /// Zeichen-Obergrenzen für Shell-Ausgaben (~8k Tokens gesamt bei 4 Zeichen/Token).
@@ -50,6 +50,94 @@ fn looks_binary(s: &str) -> bool {
     }
     let replacement_chars = s.matches('\u{FFFD}').count();
     replacement_chars > 20
+}
+
+/// Werkzeuge, deren Exit-Code 1 "nichts gefunden" heißt — ein Ergebnis, kein Fehler.
+const NO_MATCH_TOOLS: &[&str] = &[
+    "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "pgrep", "pidof", "test", "[",
+];
+
+/// Werkzeuge, deren Exit-Code 1 "es gibt Unterschiede" heißt — ebenfalls ein Ergebnis.
+const DIFF_TOOLS: &[&str] = &["diff", "cmp", "colordiff"];
+
+/// Den Befehlsnamen ermitteln, dessen Exit-Code am Ende zählt: das letzte Kommando
+/// der Zeile — nach Pipes ebenso wie nach `&&`, `||`, `;` oder Zeilenumbruch.
+fn exit_code_owner(command: &str) -> String {
+    let mut start = 0;
+    for (i, c) in command.char_indices() {
+        if matches!(c, '|' | '&' | ';' | '\n') {
+            start = i + c.len_utf8();
+        }
+    }
+    command[start..]
+        .split_whitespace()
+        // Vorangestelltes sudo, dessen Optionen und Variablenzuweisungen überspringen.
+        .find(|w| *w != "sudo" && !w.starts_with('-') && !w.contains('='))
+        .map(|w| w.rsplit('/').next().unwrap_or(w).trim_matches('"').to_string())
+        .unwrap_or_default()
+}
+
+/// Übersetzt das Ende eines Shell-Befehls in eine Meldung, die das Modell verwerten kann.
+/// Ergebnisse, die nur technisch einen Exit-Code ≠ 0 tragen (kein Suchtreffer, gefundene
+/// Unterschiede, vorzeitig geschlossene Pipe), werden NICHT als Fehler ausgegeben — sonst
+/// hält das Modell einen erfolgreich beantworteten Befehl für fehlgeschlagen.
+fn format_shell_exit(command: &str, code: i32, stdout: &str, stderr: &str) -> String {
+    let tool = exit_code_owner(command);
+    let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stdout.to_string(),
+        (true, false) => stderr.to_string(),
+        (false, false) => format!("{stdout}\n{stderr}"),
+    };
+
+    if code == 1 && stderr.trim().is_empty() {
+        if NO_MATCH_TOOLS.contains(&tool.as_str()) {
+            return format!(
+                "Kein Treffer: '{tool}' hat nichts gefunden. Der Befehl selbst lief fehlerfrei."
+            );
+        }
+        if DIFF_TOOLS.contains(&tool.as_str()) {
+            return cap_shell_output(format!("Unterschiede gefunden:\n{combined}"));
+        }
+    }
+
+    // 141 = SIGPIPE: ein nachgeschaltetes 'head' o.ä. hat die Pipe geschlossen.
+    if code == 141 {
+        return cap_shell_output(if combined.trim().is_empty() {
+            "Befehl abgeschlossen (Ausgabe vorzeitig beendet).".to_string()
+        } else {
+            combined
+        });
+    }
+
+    let meaning = match code {
+        2 => "falsche Verwendung oder ungültige Option",
+        124 => "Zeitlimit überschritten — der Befehl lief länger als erlaubt. Mit \
+               'erwartete_dauer_sekunden' mehr Zeit geben oder im Hintergrund starten",
+        126 => "nicht ausführbar — fehlendes Ausführungsrecht oder abgebrochene Rechteabfrage",
+        127 => "Befehl nicht gefunden — Name falsch geschrieben oder Programm nicht installiert",
+        130 => "abgebrochen (Strg+C)",
+        137 => "abgeschossen (SIGKILL) — häufig zu wenig Arbeitsspeicher",
+        139 => "abgestürzt (Speicherzugriffsfehler)",
+        _ => "",
+    };
+    let headline = if meaning.is_empty() {
+        format!("FEHLER: Befehl fehlgeschlagen (Exit-Code {code}).")
+    } else {
+        format!("FEHLER: {meaning} (Exit-Code {code}).")
+    };
+
+    let mut detail = String::new();
+    if !stdout.trim().is_empty() {
+        detail.push_str(&format!("\nStandard-Ausgabe:\n{}", cap_shell_output(stdout.to_string())));
+    }
+    if !stderr.trim().is_empty() {
+        detail.push_str(&format!("\nFehler-Ausgabe:\n{}", cap_shell_output(stderr.to_string())));
+    }
+    if detail.is_empty() {
+        detail.push_str("\nKeine Ausgabe — ohne -q/-s bzw. /dev/null wiederholen.");
+    }
+    cap_shell_output(format!("{headline}{detail}"))
 }
 
 /// Schreibt jeden sudo-Aufruf im Befehl auf `sudo -A` um — an Befehlspositionen
@@ -246,24 +334,11 @@ impl Runner {
                         mit 'file <pfad>' bestimmen."
                         .to_string();
                 }
-                // Exit-Code ≠ 0 klar als Fehler kennzeichnen — stdout und stderr
-                // werden getrennt gezeigt, damit das Modell Fehlermeldungen sofort
-                // erkennt (live beobachtet: stderr wurde als "Erfolg" interpretiert).
+                // Exit-Code ≠ 0 auswerten: echte Fehler klar kennzeichnen, stdout und
+                // stderr getrennt zeigen (live beobachtet: stderr wurde als "Erfolg"
+                // interpretiert) — Nicht-Fehler wie "kein Treffer" bleiben unmarkiert.
                 if output.status != 0 {
-                    let mut error_detail = String::new();
-                    if !output.stdout.is_empty() {
-                        error_detail.push_str(&format!("Standard-Ausgabe:\n{}\n", cap_shell_output(output.stdout)));
-                    }
-                    if !output.stderr.is_empty() {
-                        error_detail.push_str(&format!("Fehler-Ausgabe:\n{}\n", cap_shell_output(output.stderr)));
-                    }
-                    if error_detail.is_empty() {
-                        error_detail = "Keine Ausgabe.".to_string();
-                    }
-                    return cap_shell_output(format!(
-                        "FEHLER: Befehl fehlgeschlagen (Exit-Code {}):\n{error_detail}",
-                        output.status
-                    ));
+                    return format_shell_exit(&command, output.status, &output.stdout, &output.stderr);
                 }
                 cap_shell_output(result)
             }
@@ -348,19 +423,7 @@ impl Runner {
                 .to_string();
         }
         if code != 0 {
-            let mut error_detail = String::new();
-            if !stdout.is_empty() {
-                error_detail.push_str(&format!("Standard-Ausgabe:\n{}\n", cap_shell_output(stdout.to_string())));
-            }
-            if !stderr.trim().is_empty() {
-                error_detail.push_str(&format!("Fehler-Ausgabe:\n{}\n", cap_shell_output(stderr.to_string())));
-            }
-            if error_detail.is_empty() {
-                error_detail = "Keine Ausgabe.".to_string();
-            }
-            return cap_shell_output(format!(
-                "FEHLER: Befehl fehlgeschlagen (Exit-Code {code}):\n{error_detail}"
-            ));
+            return format_shell_exit(command, code, &stdout, &stderr);
         }
         cap_shell_output(result)
     }

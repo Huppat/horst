@@ -334,7 +334,7 @@ fn segment_is_forbidden_root_scan(segment: &str) -> bool {
 /// `grep -r /`, ...). Solche Scans laufen über alle Mounts hinweg — inklusive
 /// gerade erst gespiegelter Zweit-Systeme auf externen Platten — und können den
 /// Desktop für Minuten komplett einfrieren. Gezielte Suchen in einzelnen
-/// Unterordnern (`find /home/hubi ...`) bleiben erlaubt.
+/// Unterordnern (`find ~/Dokumente ...`) bleiben erlaubt.
 pub fn is_forbidden_root_scan(command: &str) -> bool {
     split_shell_segments(command)
         .iter()
@@ -546,7 +546,7 @@ fn segment_is_forbidden_session_killer(segment: &str) -> bool {
 }
 
 /// True if the command could terminate OR replace the user's login session or the
-/// whole system — e.g. `shutdown`, `loginctl terminate-session`, `pkill -u hubi`,
+/// whole system — e.g. `shutdown`, `loginctl terminate-session`, `pkill -u <nutzer>`,
 /// `kill -9 -1`, `gnome-session-quit`, `cinnamon --replace`, `cinnamon-launcher`.
 /// Hard-blocked; no override.
 pub fn is_forbidden_session_killer(command: &str) -> bool {

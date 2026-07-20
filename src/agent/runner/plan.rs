@@ -15,12 +15,32 @@ use super::Runner;
 const MAX_STEPS: usize = 10;
 const STEP_MAX_CHARS: usize = 200;
 
-/// Der aktuell gesetzte Arbeitsplan eines Tasks (lebt nur im Runner, task-gebunden).
+/// Der aktuell gesetzte Arbeitsplan eines Tasks. Wird zusätzlich in der Conversation
+/// gespeichert, damit er eine Task-Grenze (z.B. eine automatische Fortsetzung) überlebt.
 #[derive(Debug, Clone)]
 pub struct TaskPlan {
     steps: Vec<String>,
     /// 1-basiert; Schritte davor gelten als erledigt.
     current: usize,
+}
+
+impl TaskPlan {
+    /// Stellt einen gespeicherten Plan wieder her; `None`, wenn keiner hinterlegt ist
+    /// oder der Zähler hinter dem letzten Schritt steht (= abgearbeitet).
+    pub fn restore(steps: Vec<String>, current: usize) -> Option<Self> {
+        if steps.is_empty() || current == 0 || current > steps.len() {
+            return None;
+        }
+        Some(Self { steps, current })
+    }
+
+    pub fn steps(&self) -> &[String] {
+        &self.steps
+    }
+
+    pub fn current(&self) -> usize {
+        self.current
+    }
 }
 
 impl TaskPlan {
@@ -84,6 +104,7 @@ impl Runner {
         if current > steps.len() {
             self.current_plan = None;
             self.plan_mode_instruction = None;
+            self.persist_plan();
             return "Plan abgeschlossen — alle Schritte erledigt. Fasse jetzt das Ergebnis \
                 für den Nutzer zusammen."
                 .to_string();
@@ -93,6 +114,26 @@ impl Runner {
         let rendered = plan.render();
         self.current_plan = Some(plan);
         self.plan_mode_instruction = None;
+        self.persist_plan();
         format!("Plan gespeichert:\n{rendered}")
+    }
+
+    /// Schreibt den aktuellen Planstand in die Conversation, damit ihn ein Folge-Task
+    /// (etwa die automatische Fortsetzung) wieder aufnehmen kann.
+    fn persist_plan(&self) {
+        let Ok(mut c) = self.conv.lock() else {
+            return;
+        };
+        match &self.current_plan {
+            Some(p) => {
+                c.plan_steps = p.steps().to_vec();
+                c.plan_current = p.current();
+            }
+            None => {
+                c.plan_steps.clear();
+                c.plan_current = 0;
+            }
+        }
+        let _ = c.save();
     }
 }

@@ -51,7 +51,7 @@ die echte Historie des Nutzers bleibt unberührt:
 
 ```bash
 rm -rf /tmp/horst-debug-ws && mkdir -p /tmp/horst-debug-ws
-HORST_WORKSPACE=/tmp/horst-debug-ws /home/hubi/projekte/horst/target/release/horst > /tmp/horst-debug.log 2>&1 &
+HORST_WORKSPACE=/tmp/horst-debug-ws /pfad/zu/horsti/target/release/horst > /tmp/horst-debug.log 2>&1 &
 sleep 2
 grep -oP 'HORST_WS_PORT=\K\d+' /tmp/horst-debug.log
 ```

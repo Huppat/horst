@@ -25,6 +25,7 @@ impl Default for ScanOptions {
                 "dist".into(),
                 ".cache".into(),
                 "__pycache__".into(),
+                "sessions".into(),
             ],
         }
     }

@@ -581,6 +581,10 @@ async fn handle_connection(
             ElectronMsg::Cancel { id } => {
                 let _ = approvals.lock().unwrap().remove(&id);
                 let _ = questions.lock().unwrap().remove(&id);
+                // Markiert, dass die nächste Nutzernachricht auf einen
+                // manuellen Abbruch folgt — siehe Runner::new für die
+                // Sonderbehandlung dieses Falls.
+                crate::agent::fact_store::FactStore::mark_cancelled(&workspace);
                 // Sofort setzen, BEVOR der Task abgebrochen wird: ein laufender
                 // run_shell-Aufruf blockiert synchron und kann erst an dieser Stelle
                 // (nicht per JoinHandle::abort()) zum Kill des Kindprozesses bewegt werden.

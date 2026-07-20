@@ -7,6 +7,19 @@ electron/tmp/
 electron/sessions/
 electron/dist/
 
+# Installer (C++/Qt6)
+installer/build/
+
 # Editor/OS
 .DS_Store
 *.swp
+
+# Claude-Code-Plugins (lokal, gehören nicht ins Repo)
+data/plugins/
+
+# Python-Bytecode
+__pycache__/
+*.pyc
+horst_llm_recent.jsonl
+electron/dist-fertig/
+.claude/settings.local.json

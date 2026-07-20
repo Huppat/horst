@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Horst .deb-Installer bauen — Rust-Backend + Electron-Frontend in ein Paket.
+# Horst .deb-Installer für Debian/Ubuntu bauen — Rust-Backend + Electron-Frontend
+# in ein Paket. Für Arch/CachyOS gibt es das eigenständige ./build-installer-arch.sh.
 set -euo pipefail
 
 # Neue Rust-Version laden (falls installiert)
@@ -52,3 +53,6 @@ fi
 
 echo "==> Fertig: $SCRIPT_DIR/electron/$DEB_FILE"
 echo "    Installieren mit: sudo dpkg -i \"$SCRIPT_DIR/electron/$DEB_FILE\""
+echo
+echo "    (Für Arch/CachyOS stattdessen ./build-installer-arch.sh benutzen —"
+echo "     das erzeugt den Doppelklick-Installer.)"

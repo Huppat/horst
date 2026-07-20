@@ -682,7 +682,7 @@ Expected: `Finished` ohne Fehler.
 
 ```bash
 rm -rf /tmp/horst-facts-test && mkdir -p /tmp/horst-facts-test
-HORST_WORKSPACE=/tmp/horst-facts-test /home/hubi/projekte/horst/target/release/horst > /tmp/horst-facts-test.log 2>&1 &
+HORST_WORKSPACE=/tmp/horst-facts-test /pfad/zu/horsti/target/release/horst > /tmp/horst-facts-test.log 2>&1 &
 sleep 2
 grep -oP 'HORST_WS_PORT=\K\d+' /tmp/horst-facts-test.log
 ```

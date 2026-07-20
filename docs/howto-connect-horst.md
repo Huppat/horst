@@ -432,7 +432,7 @@ tail -f /proc/$(pgrep -f 'target/release/horst' | head -1)/fd/1
 ss -tlnp | grep horst
 
 # Horst-Log-Dateien
-ls -lt /home/hubi/tmp/horst-bg-*.log | head -5
+ls -lt ~/tmp/horst-bg-*.log | head -5
 ```
 
 ## 10. Wichtige Hinweise

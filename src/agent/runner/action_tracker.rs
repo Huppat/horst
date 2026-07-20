@@ -11,6 +11,10 @@
 //! → GiveUp.
 
 const MAX_IDENTICAL_ACTIONS: u8 = 5;
+/// Gleicher Aufruf UND gleiches Ergebnis — dann ist die Wiederholung nachweislich
+/// folgenlos und darf früher abgefangen werden als eine, die neue Daten liefert
+/// (z.B. wiederholtes Lesen einer wachsenden Log-Datei).
+const MAX_IDENTICAL_RESULTS: u8 = 2;
 const MAX_REPEAT_NUDGES: u8 = 3;
 const MAX_SAME_ERROR: u8 = 3;    // 3× gleicher Fehler = Warnung (Nudge)
 const MAX_NO_PROGRESS: u8 = 5;   // 5× kein Fortschritt = Task abbrechen (GiveUp)
@@ -42,6 +46,9 @@ pub struct ActionTracker {
     last_fingerprint: Option<String>,
     equivalent_count: u8,
     nudge_count: u8,
+    // Ergebnis des vorigen Aufrufs (Hash), um folgenlose Wiederholungen zu erkennen.
+    last_result: Option<u64>,
+    identical_result_count: u8,
     // Fehler-Muster-Erkennung: gleiche FEHLER:-Meldung über verschiedene Aktionen hinweg.
     last_error: Option<String>,
     same_error_count: u8,
@@ -125,7 +132,14 @@ impl ActionTracker {
         result
     }
 
-    pub fn register(&mut self, fingerprint: String, result_ok: bool) -> RepeatCheck {
+    fn hash_result(result: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        result.hash(&mut h);
+        h.finish()
+    }
+
+    pub fn register(&mut self, fingerprint: String, result_ok: bool, result: &str) -> RepeatCheck {
         // Fehler-Muster-Erkennung: wenn das Ergebnis ein FEHLER: ist, gleiche Fehler
         // über verschiedene Aktionen hinweg zählen.
         if !result_ok {
@@ -148,7 +162,18 @@ impl ActionTracker {
         // Gleicher Fingerprint wie zuvor?
         if self.last_fingerprint.as_deref() == Some(fingerprint.as_str()) {
             self.equivalent_count = self.equivalent_count.saturating_add(1);
+            // Dazu auch noch dasselbe Ergebnis? Dann hat die Wiederholung nichts
+            // Neues gebracht — eigener, strengerer Zähler.
+            let hash = ActionTracker::hash_result(result);
+            if self.last_result == Some(hash) {
+                self.identical_result_count = self.identical_result_count.saturating_add(1);
+            } else {
+                self.identical_result_count = 1;
+            }
+            self.last_result = Some(hash);
         } else {
+            self.last_result = Some(ActionTracker::hash_result(result));
+            self.identical_result_count = 1;
             // Eine echt andere Aktion: Fingerprint-Streak zurücksetzen, aber
             // Fehler-Muster und No-Progress bleiben bestehen.
             self.last_fingerprint = Some(fingerprint);
@@ -159,8 +184,11 @@ impl ActionTracker {
 
         // === Entscheidung ===
 
-        // 1. Identische Aktionen zu oft wiederholt?
-        if self.equivalent_count > MAX_IDENTICAL_ACTIONS {
+        // 1. Identische Aktionen zu oft wiederholt? Mit unverändertem Ergebnis
+        //    früher, weil dann feststeht, dass die Wiederholung nichts beiträgt.
+        if self.equivalent_count > MAX_IDENTICAL_ACTIONS
+            || self.identical_result_count > MAX_IDENTICAL_RESULTS
+        {
             self.nudge_count = self.nudge_count.saturating_add(1);
             if self.nudge_count > MAX_REPEAT_NUDGES {
                 return RepeatCheck::GiveUp;
@@ -212,26 +240,24 @@ mod tests {
     #[test]
     fn test_identische_action_fuehrt_zu_giveup() {
         let mut tracker = ActionTracker::default();
+        // Jede Runde liefert ein ANDERES Ergebnis (wie beim Lesen einer wachsenden
+        // Log-Datei) — geprüft wird hier allein die Fingerprint-Grenze.
+        let mut n = 0;
+        let mut reg = |t: &mut ActionTracker| {
+            n += 1;
+            t.register("foo::bar".into(), true, &format!("ergebnis {n}"))
+        };
         for _ in 0..MAX_IDENTICAL_ACTIONS {
-            assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::Proceed);
+            assert_eq!(reg(&mut tracker), RepeatCheck::Proceed);
         }
         // 6× gleiche Aktion → Nudge
-        assert_eq!(
-            tracker.register("foo::bar".into(), true),
-            RepeatCheck::Nudge(NudgeReason::IdenticalAction)
-        );
+        assert_eq!(reg(&mut tracker), RepeatCheck::Nudge(NudgeReason::IdenticalAction));
         // 7× → Nudge (2. Anstupser)
-        assert_eq!(
-            tracker.register("foo::bar".into(), true),
-            RepeatCheck::Nudge(NudgeReason::IdenticalAction)
-        );
+        assert_eq!(reg(&mut tracker), RepeatCheck::Nudge(NudgeReason::IdenticalAction));
         // 8× → Nudge (3. Anstupser)
-        assert_eq!(
-            tracker.register("foo::bar".into(), true),
-            RepeatCheck::Nudge(NudgeReason::IdenticalAction)
-        );
+        assert_eq!(reg(&mut tracker), RepeatCheck::Nudge(NudgeReason::IdenticalAction));
         // 9× → GiveUp
-        assert_eq!(tracker.register("foo::bar".into(), true), RepeatCheck::GiveUp);
+        assert_eq!(reg(&mut tracker), RepeatCheck::GiveUp);
     }
 
     #[test]
@@ -239,11 +265,11 @@ mod tests {
         let mut tracker = ActionTracker::default();
         // 3× gleicher Fehler (verschiedene Fingerprints, aber gleiches Muster).
         // result_ok=false bedeutet: vorheriges Ergebnis war ein FEHLER.
-        tracker.register("FEHLER: Datei nicht gefunden".into(), false);
-        tracker.register("FEHLER: Datei nicht gefunden".into(), false);
+        tracker.register("FEHLER: Datei nicht gefunden".into(), false, "a");
+        tracker.register("FEHLER: Datei nicht gefunden".into(), false, "b");
         // 3. gleicher Fehler → Nudge
         assert_eq!(
-            tracker.register("FEHLER: Datei nicht gefunden".into(), false),
+            tracker.register("FEHLER: Datei nicht gefunden".into(), false, "c"),
             RepeatCheck::Nudge(NudgeReason::SameError)
         );
     }
@@ -253,22 +279,22 @@ mod tests {
         let mut tracker = ActionTracker::default();
         // Verschiedene Fehler (kein gleicher Fehler), aber kein Fortschritt.
         for i in 0..MAX_NO_PROGRESS {
-            tracker.register(format!("tool{i}::x").into(), false);
+            tracker.register(format!("tool{i}::x").into(), false, &format!("fehler {i}"));
         }
         // 5× kein OK-Ergebnis → GiveUp
-        assert_eq!(tracker.register("final::y".into(), false), RepeatCheck::GiveUp);
+        assert_eq!(tracker.register("final::y".into(), false, "z"), RepeatCheck::GiveUp);
     }
 
     #[test]
     fn test_ok_ersetzt_fehler_zaehler() {
         let mut tracker = ActionTracker::default();
-        tracker.register("tool1::a".into(), false);
-        tracker.register("tool2::b".into(), false);
+        tracker.register("tool1::a".into(), false, "r1");
+        tracker.register("tool2::b".into(), false, "r2");
         // OK-Ergebnis setzt alles zurück.
-        tracker.register("tool3::c".into(), true);
+        tracker.register("tool3::c".into(), true, "r3");
         // Jetzt wieder von vorne.
-        tracker.register("tool1::a".into(), false);
-        tracker.register("tool2::b".into(), false);
-        assert_eq!(tracker.register("tool3::c".into(), false), RepeatCheck::Proceed);
+        tracker.register("tool1::a".into(), false, "r4");
+        tracker.register("tool2::b".into(), false, "r5");
+        assert_eq!(tracker.register("tool3::c".into(), false, "r6"), RepeatCheck::Proceed);
     }
 }

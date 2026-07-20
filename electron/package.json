@@ -1,10 +1,11 @@
 {
   "name": "horst",
-  "version": "0.1.197",
+  "version": "0.1.237",
+  "desktopName": "horsti.desktop",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
-  "author": "Huppat <huppat@yahoo.de>",
-  "homepage": "https://github.com/huppat/horst",
+  "author": "Horst <horst-ai@mail.de>",
+  "homepage": "https://github.com/horsti-assistant/horsti",
   "scripts": {
     "start": "electron .",
     "dev": "HORST_DEV=1 electron .",
@@ -18,7 +19,7 @@
     "electron-builder": "^26.15.3"
   },
   "build": {
-    "appId": "de.huppat.horst",
+    "appId": "de.horsti.app",
     "productName": "Horst",
     "directories": {
       "output": "dist"
@@ -31,10 +32,11 @@
       }
     ],
     "linux": {
-      "target": "deb",
+      "target": ["deb", "pacman"],
       "category": "Utility",
-      "maintainer": "huppat@yahoo.de",
-      "executableName": "horsti"
+      "maintainer": "horst-ai@mail.de",
+      "executableName": "horsti",
+      "syncDesktopName": true
     },
     "deb": {
       "afterInstall": "build/after-install.sh",
@@ -42,6 +44,38 @@
         "python3",
         "python3-gi",
         "gir1.2-atspi-2.0",
+        "xdotool",
+        "wmctrl"
+      ],
+      "fpm": [
+        "--name", "horsti",
+        "--replaces", "horst",
+        "--conflicts", "horst"
+      ]
+    },
+    "pacman": {
+      "afterInstall": "build/after-install.sh",
+      "depends": [
+        "c-ares",
+        "ffmpeg",
+        "gtk3",
+        "http-parser",
+        "libevent",
+        "libvpx",
+        "libxslt",
+        "libxss",
+        "minizip",
+        "nss",
+        "re2",
+        "snappy",
+        "libnotify",
+        "glib2",
+        "poppler",
+        "xdg-user-dirs",
+        "python",
+        "python-gobject",
+        "at-spi2-core",
+        "imagemagick",
         "xdotool",
         "wmctrl"
       ],
