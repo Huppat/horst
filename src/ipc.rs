@@ -142,10 +142,20 @@ pub enum BackendMsg {
     /// `retry_streak`: siehe `ToolResult` — dieselbe Zählung, hier für die
     /// werkzeuglosen Retry-Gründe (`pending_question`/`no_tool_used`).
     RoundStart { id: String, reason: String, retry_streak: usize },
-    /// Tokens der soeben beendeten Modell-Runde (completion_tokens laut Server).
-    /// Die UI zeigt sie als "aktueller Schritt" und akkumuliert selbst die Summe.
-    /// Nur einmal pro Task am Ende gesendet, nicht pro Runde.
-    Usage { id: String, round_tokens: u64 },
+    /// Token-Verbrauch EINER Modell-Anfrage — nach jeder Anfrage, also pro Runde
+    /// (0.1.130 hatte diese Meldung auf einmal pro Task reduziert; die UI akkumulierte
+    /// aber unverändert pro Rahmen und zählte dadurch nur die Schlussrunde).
+    /// `round_tokens`: Ausgabe-Tokens der Anfrage — die UI rastet damit die
+    /// "Schritt"-Anzeige auf die echte Zählung ein.
+    /// `all_tokens`: Eingabe- plus Ausgabe-Tokens — daraus akkumuliert die UI "Gesamt".
+    /// `side_call`: true bei Nebenaufrufen ohne Runden-Bezug (Verdichtung, Fakten-Scan,
+    /// Abschluss-Prüfung) und bei verworfenen Retry-Runden — die zählen nur in "Gesamt".
+    Usage {
+        id: String,
+        round_tokens: u64,
+        all_tokens: u64,
+        side_call: bool,
+    },
     Config {
         mode: String,
         local_api_base: String,

@@ -451,9 +451,11 @@ function scrollToBottom() {
 
 // ── Token-Anzeige (Statuszeile) ──────────────────────────────────────────────
 // Links: der AKTUELLE Schritt (eine Modell-Runde) — tickt live pro Stream-Häppchen
-// (Näherung: 1 Häppchen ≈ 1 Token) und rastet am Rundenende auf die echte
-// Server-Zählung (usage-Nachricht) ein. Beim Start der nächsten Runde beginnt er
-// wieder bei 0. Rechts: Summe aller echten Werte über die Laufzeit des Fensters.
+// (Näherung: 1 Häppchen ≈ 1 Token) und rastet am Rundenende auf die echten
+// Ausgabe-Tokens der Server-Zählung (usage-Nachricht) ein. Beim Start der nächsten
+// Runde beginnt er wieder bei 0. Rechts: ALLE Tokens — Eingabe- plus Ausgabe-Tokens
+// jeder Anfrage, über die Laufzeit des Fensters, Nebenaufrufe (Verdichtung,
+// Fakten-Scan, Abschluss-Prüfung) und verworfene Retry-Runden mitgezählt.
 const tokenTaskEl = document.getElementById('token-task');
 const tokenTotalEl = document.getElementById('token-total');
 let stepTokens = 0;      // aktueller Schritt (live-Näherung, dann echter Wert)
@@ -578,12 +580,15 @@ window.horst.onMessage((msg) => {
             break;
 
         case 'usage':
-            // Runde beendet: Schritt-Anzeige auf die echte Zählung einrasten,
-            // Wert in die Gesamtsumme übernehmen. Das nächste Stream-Häppchen
-            // startet den Schritt-Zähler neu.
-            stepTokens = msg.round_tokens;
-            totalTokens += msg.round_tokens;
-            stepClosed = true;
+            // Kommt jetzt pro Modell-Anfrage (seit 0.1.130 war es einmal pro Task, die
+            // Gesamtsumme zählte dadurch nur die Schlussrunde).
+            // Nebenaufrufe (side_call) lassen den Schritt unberührt — der gehört einer
+            // Modell-Runde. Die Gesamtsumme nimmt alles: Eingabe + Ausgabe.
+            if (!msg.side_call) {
+                stepTokens = msg.round_tokens;
+                stepClosed = true;
+            }
+            totalTokens += msg.all_tokens;
             renderTokenBar();
             break;
 

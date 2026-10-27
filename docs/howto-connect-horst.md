@@ -304,9 +304,12 @@ unten der Übersicht halber weggelassen.
 // Details (Dateinamen, Entscheidungen, offene Aufgaben) verloren oder verfälscht hat.
 {"type":"compaction_event","id":"task-1","folded_turns":8,"tokens_before":125000,"tokens_after":31000,"old_summary":"...","new_summary":"...","failed":false}
 
-// Token-Verbrauch der Modell-Runde(n) — NUR EINMAL am Task-Ende gesendet
-// (nicht pro Runde, trotz des Feldnamens)
-{"type":"usage","id":"task-1","round_tokens":214}
+// Token-Verbrauch EINER Modell-Anfrage — pro Anfrage, also pro Runde. round_tokens =
+// Ausgabe-Tokens (die UI rastet damit ihre "Schritt"-Anzeige ein), all_tokens = Eingabe +
+// Ausgabe (daraus akkumuliert die UI "Gesamt"). side_call:true bei Nebenaufrufen ohne
+// Runden-Bezug (Verdichtung, Fakten-Scan, Abschluss-Prüfung) und bei verworfenen
+// Retry-Runden — die zählen nur in die Gesamtsumme.
+{"type":"usage","id":"task-1","round_tokens":214,"all_tokens":9412,"side_call":false}
 
 // Config-Daten (Antwort auf get_config)
 {"type":"config","mode":"local","local_api_base":"http://127.0.0.1:8080","local_model":"","openrouter_api_key":"","openrouter_model":"","temperature":null,"top_p":0.6,"top_k":50,"compact_percent":70}

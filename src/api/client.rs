@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::api::request_debug::RequestDebugLogger;
 use crate::api::types::{
-    FunctionCall, ModelResponse, StreamChunk, ToolCall, ToolDefinition, WireMessage,
+    FunctionCall, ModelResponse, StreamChunk, ToolCall, ToolDefinition, UsageInfo, WireMessage,
 };
 use crate::net::NetworkPolicy;
 
@@ -125,6 +125,11 @@ pub struct LlmClient {
     reasoning_effort: String,
     network_policy: NetworkPolicy,
     request_debug: RequestDebugLogger,
+    /// Token-Zählung jeder einzelnen Modell-Anfrage dieses Clients, in Reihenfolge der
+    /// Anfragen. Der Runner holt sie per `take_usage_log` ab und meldet sie an die UI —
+    /// so bleiben auch Nebenaufrufe (Verdichtung, Fakten-Scan, Abschluss-Prüfung) und
+    /// verworfene Retry-Runden in der Gesamtsumme, nicht nur die Haupt-Runde.
+    usage_log: std::sync::Mutex<Vec<UsageInfo>>,
 }
 
 impl LlmClient {
@@ -169,6 +174,7 @@ impl LlmClient {
             reasoning_effort: normalize_reasoning_effort(&reasoning_effort, "medium"),
             network_policy,
             request_debug: RequestDebugLogger::new(workspace),
+            usage_log: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -176,6 +182,12 @@ impl LlmClient {
     /// (wird vom Runner am Reject-Punkt aufgerufen).
     pub fn dump_invalid_response(&self, response_debug: &str) {
         self.request_debug.write_invalid_response(response_debug);
+    }
+
+    /// Die Token-Zählungen aller Anfragen seit der letzten Abholung, in Anfragen-
+    /// Reihenfolge — die zuletzt beendete also als letztes Element. Leert das Protokoll.
+    pub fn take_usage_log(&self) -> Vec<UsageInfo> {
+        std::mem::take(&mut *self.usage_log.lock().unwrap())
     }
 
     pub async fn chat_with_tools(
@@ -594,11 +606,18 @@ impl LlmClient {
                 "tool_calls": tool_calls,
                 "finish_reason": finish_reason,
                 "completion_tokens": last_usage.as_ref().map(|u| u.completion_tokens),
+                "prompt_tokens": last_usage.as_ref().map(|u| u.prompt_tokens),
                 "reasoning_chars": reasoning_chars,
                 "dialect_warning": dialect_warning,
                 "elapsed_ms": started.elapsed().as_millis(),
             }),
         );
+
+        // In das Anfrage-Protokoll aufnehmen, bevor `last_usage` in die Antwort wandert:
+        // der Runner meldet damit JEDE Modell-Anfrage an die UI, nicht nur die Haupt-Runde.
+        if let Some(u) = &last_usage {
+            self.usage_log.lock().unwrap().push(u.clone());
+        }
 
         let reasoning = if reasoning_buf.trim().is_empty() {
             None

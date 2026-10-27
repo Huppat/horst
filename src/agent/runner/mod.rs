@@ -251,8 +251,6 @@ pub struct Runner {
     /// Wird beim "Stopp"-Klick von außen (ipc.rs Cancel-Handler) auf `true` gesetzt —
     /// von run_shell geprüft, um einen laufenden Befehl sofort zu killen.
     task_abort: Arc<std::sync::atomic::AtomicBool>,
-    /// Usage der letzten Runde — wird am Task-Ende als einzige USAGE-Meldung gesendet.
-    last_usage: Option<UsageInfo>,
     /// Denktext der letzten Modell-Runde, noch nicht in den Verlauf committed. Wird per
     /// `.take()` an den assistant-Turn dieser Runde gehängt (siehe
     /// `WireMessage::reasoning_content`) — nur der ERSTE assistant-Turn einer Runde
@@ -895,7 +893,6 @@ impl Runner {
             },
             browser_session: None,
             task_abort,
-            last_usage: None,
             last_reasoning: None,
             thought_trace: Vec::new(),
             pending_previous_failure_note: if previous_task_gave_up {
@@ -1417,13 +1414,10 @@ impl Runner {
             self.compact_after_give_up().await;
         }
 
-        // Einmalige USAGE-Meldung am Task-Ende (nicht pro Runde).
-        if let Some(usage) = &self.last_usage {
-            let _ = self.tx.send(BackendMsg::Usage {
-                id: self.task_id.clone(),
-                round_tokens: usage.completion_tokens,
-            });
-        }
+        // Token-Zählung der Nebenaufrufe nachgeben, BEVOR die Antwort rausgeht — sonst
+        // stünde die Gesamtsumme im Fenster erst, während die Aufgabe schon als beendet
+        // gemeldet ist.
+        self.flush_usage(false);
 
         // Folgt sowieso sofort eine automatische Rezündung (siehe auto_retry-Feld),
         // sieht der Nutzer die entmutigende Zwischenmeldung nie — nur das Endergebnis
@@ -1458,7 +1452,35 @@ impl Runner {
             // Verlauf bei Bedarf verdichten (nach dem Senden, blockiert nicht).
             self.maybe_compact().await;
         }
+
+        // Abschluss-Prüfung und Nachverdichtung oben haben selbst Model-Anfragen gekostet
+        // — auch die gehören in die Gesamtsumme.
+        self.flush_usage(false);
         Ok(())
+    }
+
+    /// Token-Zählung aller Modell-Anfragen seit der letzten Meldung an die UI geben.
+    ///
+    /// Der Client führt Buch über jede Anfrage, die er gemacht hat (`take_usage_log`) —
+    /// deshalb sind hier auch die Nebenaufrufe dabei, die sonst nirgends auftauchen:
+    /// Fakten-Scan, Abschluss-Prüfung, Verdichtung, und verworfene Retry-Runden.
+    /// `main_round` heißt: die letzte dieser Anfragen ist die soeben beendete
+    /// Haupt-Runde — nur deren Ausgabe-Tokens rasten die Schritt-Anzeige ein.
+    fn flush_usage(&self, main_round: bool) {
+        let log = self.client.take_usage_log();
+        let last_index = log.len().saturating_sub(1);
+        for (index, usage) in log.iter().enumerate() {
+            self.send_usage(usage, !(main_round && index == last_index));
+        }
+    }
+
+    fn send_usage(&self, usage: &UsageInfo, side_call: bool) {
+        let _ = self.tx.send(BackendMsg::Usage {
+            id: self.task_id.clone(),
+            round_tokens: usage.completion_tokens,
+            all_tokens: usage.total(),
+            side_call,
+        });
     }
 
     async fn run_inner(&mut self) -> Result<()> {
@@ -1541,8 +1563,10 @@ impl Runner {
             // hier herausgenommen, die übrigen Felder bleiben benutzbar.
             self.record_reasoning(response.reasoning);
 
-            // Usage für den Task-Ende senden (nicht pro Runde).
-            self.last_usage = response.usage.clone();
+            // Token-Zählung an die UI, pro Runde — damit "Gesamt" jede Runde und jeden
+            // Nebenaufruf zählt, nicht nur die Schlussrunde. Ohne echte Server-Usage gibt
+            // es keine Haupt-Runde einzurasten (die live getickte Näherung bleibt stehen).
+            self.flush_usage(response.usage.is_some());
 
             // Dialekt-Auffälligkeit (z.B. Reasoning-ins-falsche-Feld) zusätzlich über IPC
             // sichtbar machen — vorher nur als tracing::warn! im Server-Log.

@@ -170,14 +170,21 @@ pub struct StreamChunk {
 /// Token-Verbrauch einer einzelnen Modell-Anfrage laut Server.
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct UsageInfo {
-    /// Eingabe-Tokens laut Server. Wird aktuell nicht angezeigt (die Statuszeile
-    /// zeigt nur completion_tokens), aber bewusst mitgelesen — z.B. für eine spätere
-    /// Kontext-Auslastungsanzeige.
+    /// Eingabe-Tokens laut Server. Zählen seit 0.1.241 in die Gesamtsumme der Statuszeile
+    /// mit — davor wurden sie zwar mitgelesen, aber nie weitergegeben.
     #[serde(default)]
-    #[allow(dead_code)]
     pub prompt_tokens: u64,
     #[serde(default)]
     pub completion_tokens: u64,
+}
+
+impl UsageInfo {
+    /// Was diese Anfrage insgesamt gekostet hat — der Wert hinter "Gesamt" in der
+    /// Statuszeile. Der Server nennt ihn `total_tokens`; zusammenzählen tut dasselbe
+    /// (und ist unabhängig davon, ob ein Provider das Feld liefert).
+    pub fn total(&self) -> u64 {
+        self.prompt_tokens + self.completion_tokens
+    }
 }
 
 #[derive(Deserialize)]
