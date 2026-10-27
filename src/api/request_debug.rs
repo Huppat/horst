@@ -29,9 +29,17 @@ const MAX_DUMP_CHARS: usize = 2000;
 // LAST_*-Dateien oben (nur Fehler, wird überschrieben) hier jede Runde als eigene
 // Zeile, damit man den zeitlichen Ablauf nachvollziehen kann. Roh, keine gekürzten
 // Felder — damit auch Provider-Dialekt-Eigenheiten im echten Request sichtbar bleiben.
+// EINE Ausnahme: Denktext (siehe `strip_reasoning_text`), der soll laut Absicht nirgends
+// auf der Festplatte landen.
 // Älteste Zeilen fallen raus, sobald die Datei über MAX_RECENT_LOG_BYTES wächst.
 const RECENT_LOG: &str = "horst_llm_recent.jsonl";
 const MAX_RECENT_LOG_BYTES: usize = 150_000;
+
+/// Felder, in denen der Request DENKTEXT mit sich führt (seit dem Zwei-Runden-Echo in
+/// `ModelHistory::keep_recent_reasoning`). Werden aus jeder Debug-Datei entfernt.
+/// Die Request-EINSTELLUNGEN (`reasoning`, `reasoning_effort`, `chat_template_kwargs`)
+/// bleiben dagegen erhalten — die sind gerade für Dialekt-Probleme interessant.
+const REASONING_TEXT_FIELDS: [&str; 2] = ["reasoning_content", "reasoning_details"];
 
 #[derive(Debug, Clone)]
 pub struct RequestDebugLogger {
@@ -153,7 +161,7 @@ impl RequestDebugLogger {
         }
         let line = serde_json::json!({
             "timestamp_unix_ms": unix_timestamp_ms(),
-            "request": request,
+            "request": strip_reasoning_text(request),
             "response": response,
         });
         let Ok(serialized) = serde_json::to_string(&line) else {
@@ -215,7 +223,7 @@ impl RequestDebugLogger {
         status: Option<u16>,
     ) {
         let _ = (api_url, elapsed, status);
-        self.write_json(LAST_ERROR_REQUEST, request);
+        self.write_json(LAST_ERROR_REQUEST, &strip_reasoning_text(request));
     }
 
     fn write_json(&self, filename: &str, value: &Value) {
@@ -232,6 +240,43 @@ impl RequestDebugLogger {
         if let Err(error) = atomic_write(&path, content.as_bytes()) {
             eprintln!("[Horst DEBUG] could not write {}: {}", path.display(), error);
         }
+    }
+}
+
+/// Kopie des Requests ohne Denktext: jedes `REASONING_TEXT_FIELDS`-Feld raus, dafür pro
+/// Objekt nur die Zeichenzahl (`reasoning_chars`) — die reicht, um eine leere Antwort oder
+/// eine Denk-Schleife zu beurteilen, ohne den Denktext zu speichern. Der Request selbst
+/// (also was tatsächlich ans Modell ging) bleibt sonst unverändert, inklusive der
+/// Reasoning-EINSTELLUNGEN (`reasoning`, `reasoning_effort`, `chat_template_kwargs`).
+fn strip_reasoning_text(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut copy = serde_json::Map::with_capacity(map.len());
+            let mut chars = 0usize;
+            for (key, item) in map {
+                if REASONING_TEXT_FIELDS.contains(&key.as_str()) {
+                    chars += reasoning_text_chars(item);
+                    continue;
+                }
+                copy.insert(key.clone(), strip_reasoning_text(item));
+            }
+            if chars > 0 {
+                copy.insert("reasoning_chars".to_string(), Value::from(chars));
+            }
+            Value::Object(copy)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(strip_reasoning_text).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Zeichenzahl eines Denktext-Felds (String-Form, oder Provider-Objekt-/Array-Form).
+fn reasoning_text_chars(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.chars().count(),
+        Value::Array(items) => items.iter().map(reasoning_text_chars).sum(),
+        Value::Object(map) => map.values().map(reasoning_text_chars).sum(),
+        _ => 0,
     }
 }
 

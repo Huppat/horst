@@ -43,8 +43,29 @@ pub struct FactStore {
     pub was_cancelled: bool,
 }
 
+/// Kategorie für die komprimierte Übernahme des Denktexts (siehe
+/// `FactStore::add_decision_facts`): pro Modell-Runde EIN Satz, mechanisch aus dem
+/// Rohtext geschnitten — nie der Rohtext selbst.
+pub const DECISION_CATEGORY: &str = "Entscheidung";
+
+/// Wie viele Entscheidungs-Sätze insgesamt überleben (die ältesten fallen raus) und wie
+/// viele ein einzelner Task höchstens beisteuert. Begrenzt, weil diese Sätze bei jedem
+/// Task-Start im System-Prompt landen — ein unbegrenzter Denk-Echo würde dort nach
+/// kurzer Zeit mehr Platz brauchen als die eigentlichen Fakten.
+const MAX_DECISION_FACTS: usize = 12;
+const MAX_DECISION_FACTS_PER_TASK: usize = 6;
+
 fn facts_path(workspace: &Path) -> PathBuf {
     workspace.join("sessions").join("facts.json")
+}
+
+/// Grober Überlappungs-Test, ob zwei Entscheidungs-Sätze dasselbe meinen (einer steckt
+/// wortwörtlich im anderen). Bewusst keine Semantik-Maschinerie: Doppelt gemerkte
+/// Denk-Sätze wären im System-Prompt reine Platzverschwendung.
+fn decision_overlaps(a: &str, b: &str) -> bool {
+    let a = a.to_lowercase();
+    let b = b.to_lowercase();
+    a.contains(&b) || b.contains(&a)
 }
 
 impl FactStore {
@@ -81,6 +102,63 @@ impl FactStore {
     /// mehr gebraucht.
     pub fn clear() -> Self {
         Self::default()
+    }
+
+    /// Denk-Sätze eines Tasks übernehmen (siehe `DECISION_CATEGORY`): die neuesten
+    /// `MAX_DECISION_FACTS_PER_TASK` Sätze, Überlappendes wird übersprungen, und die
+    /// ältesten Entscheidungs-Sätze fliegen raus, wenn das Limit voll ist. Gibt zurück,
+    /// ob etwas Neues dazugekommen ist (dann lohnt sich das Speichern).
+    ///
+    /// Läuft beim Task-ENDE, bevor `clear()` die Fakten dieser Aufgabe verwirft — die
+    /// Denk-Sätze sind genau das, was eine nächste Aufgabe über diese Entscheidungslage
+    /// wissen soll, ohne den Rohtext zu sehen.
+    pub fn add_decision_facts(&mut self, sentences: &[String]) -> bool {
+        // Neueste Sätze zuerst durchgehen, aber in chronologicaler Reihenfolge anhängen.
+        let recent: Vec<&String> = sentences
+            .iter()
+            .rev()
+            .take(MAX_DECISION_FACTS_PER_TASK)
+            .rev()
+            .collect();
+
+        let mut added = false;
+        for sentence in recent {
+            let trimmed = sentence.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let known = self
+                .facts
+                .iter()
+                .any(|f| f.category == DECISION_CATEGORY && decision_overlaps(&f.text, trimmed));
+            if known {
+                continue;
+            }
+            self.facts.push(Fact {
+                category: DECISION_CATEGORY.to_string(),
+                text: trimmed.to_string(),
+            });
+            added = true;
+        }
+
+        if added {
+            let positions: Vec<usize> = self
+                .facts
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.category == DECISION_CATEGORY)
+                .map(|(index, _)| index)
+                .collect();
+            if positions.len() > MAX_DECISION_FACTS {
+                // Absteigend entfernen, damit die vorherigen Indizes gültig bleiben.
+                let drop = positions.len() - MAX_DECISION_FACTS;
+                for index in positions.into_iter().take(drop).rev() {
+                    self.facts.remove(index);
+                }
+            }
+        }
+
+        added
     }
 
     /// Markiert, dass der Nutzer den laufenden Task manuell abgebrochen hat —

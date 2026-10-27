@@ -25,10 +25,36 @@ impl ModelHistory {
             system.push_str(&format!("\n\nProjektziel: {goal}"));
         }
 
-        if !facts.facts.is_empty() {
+        // Entscheidungs-Sätze (komprimierter Denktext vergangener Tasks) stehen in einem
+        // EIGENEN Block, getrennt von den Fakten. Grund: Horst hat die Erfahrung gemacht,
+        // dass wörtlich übernommene Modelltexte im System-Prompt Nachsprech-Imitation
+        // auslösen. Als klar als Hintergrund markierte Sätze — nicht als Zitat — sind sie
+        // Information über die bisherige Entscheidungslage, kein Text zum Wiederholen.
+        let decisions: Vec<&crate::agent::fact_store::Fact> = facts
+            .facts
+            .iter()
+            .filter(|f| f.category == crate::agent::fact_store::DECISION_CATEGORY)
+            .collect();
+        let regular: Vec<&crate::agent::fact_store::Fact> = facts
+            .facts
+            .iter()
+            .filter(|f| f.category != crate::agent::fact_store::DECISION_CATEGORY)
+            .collect();
+
+        if !regular.is_empty() {
             system.push_str("\n\nBekannte Fakten aus früheren Kompaktierungen (bitte nicht widersprechen):");
-            for fact in &facts.facts {
+            for fact in regular {
                 system.push_str(&format!("\n- [{}] {}", fact.category, fact.text));
+            }
+        }
+
+        if !decisions.is_empty() {
+            system.push_str(
+                "\n\nEntscheidungen aus früheren Runden (Hintergrund für dein Urteil, \
+                 kein Text zum Nachsprechen):",
+            );
+            for fact in decisions {
+                system.push_str(&format!("\n- {}", fact.text));
             }
         }
 
@@ -54,12 +80,19 @@ impl ModelHistory {
                 content.push_str(instruction);
             }
         }
+        keep_recent_reasoning(&mut messages);
         crate::agent::context_janitor::prune_context(messages)
     }
 
-    pub fn commit_tool_call(&mut self, tool_call: ToolCall) {
-        self.messages
-            .push(WireMessage::assistant_tool_call(tool_call));
+    /// `reasoning`: der Denktext der Runde, die diesen Tool-Aufruf hervorgebracht hat
+    /// (`None`, wenn keiner erhoben wurde oder er schon an den ersten assistant-Turn
+    /// dieser Runde gehängt wurde — siehe `WireMessage::reasoning_content`).
+    pub fn commit_tool_call(&mut self, tool_call: ToolCall, reasoning: Option<String>) {
+        let message = WireMessage::assistant_tool_call(tool_call);
+        self.messages.push(match reasoning {
+            Some(text) => message.with_reasoning(text),
+            None => message,
+        });
     }
 
     pub fn commit_tool_result(&mut self, tool_call_id: &str, name: &str, content: String) {
@@ -67,8 +100,13 @@ impl ModelHistory {
             .push(WireMessage::tool_result(tool_call_id, name, content));
     }
 
-    pub fn commit_final_text(&mut self, content: String) {
-        self.messages.push(WireMessage::text("assistant", content));
+    /// `reasoning`: siehe `commit_tool_call`.
+    pub fn commit_final_text(&mut self, content: String, reasoning: Option<String>) {
+        let message = WireMessage::text("assistant", content);
+        self.messages.push(match reasoning {
+            Some(text) => message.with_reasoning(text),
+            None => message,
+        });
     }
 
     /// Committet eine echte `user`-Nachricht (nicht nur einen System-Prompt-Anhang) —
@@ -137,3 +175,55 @@ impl ModelHistory {
 
 const OVERFLOW_TRIM_NOTE: &str =
     "{\"trimmed\":true,\"note\":\"older tool result removed to fit the context window\"}";
+
+/// Wie viele assistant-Turns ihren Denktext zurückbekommen. Zwei Runden — bewusst vom
+/// Nutzer entschieden (2026-10-27: "zwei Runden, das mitzuschicken, wieder im Kontext,
+/// ist okay. Das ist vor allem bei lokalen Modellen dann hilfreich"): ein lokales Modell
+/// sieht so seinen eigenen Gedankengang der letzten beiden Schritte, statt ihn aus der
+/// nackten Antwort neu raten zu müssen. Ältere Denktexte werden verworfen — sie kosten
+/// nur Kontext, und was davon wichtig war, steht längst in der Zusammenfassung oder den
+/// Fakten.
+const REASONING_ECHO_TURNS: usize = 2;
+
+/// Wie viel Denktext pro zurückgegebenem Turn höchstens mitgeht (jeweils das ENDE —
+/// die Entscheidung steht am Schluss eines Gedankengangs, nicht sein Anfang).
+/// 1500 Zeichen ≈ 550 Tokens, mal zwei Runden: gut vertretbar gegenüber dem
+/// gemessenen Bedarf des eigentlichen Verlaufs.
+const REASONING_ECHO_MAX_CHARS: usize = 1500;
+
+/// Setzt in einer Anfrage-Kopie den Denktext nur noch auf die letzten
+/// `REASONING_ECHO_TURNS` assistant-Turns und kürzt ihn auf das Ende. Läuft vor
+/// `prune_context`, damit der Janitor das Ergebnis der Kürzung sieht.
+/// Der gespeicherte Verlauf (`self.messages`) bleibt dabei unangetastet: die Kürzung
+/// passiert ausschließlich an der Kopie, die tatsächlich ans Modell geht.
+fn keep_recent_reasoning(messages: &mut Vec<WireMessage>) {
+    let has_reasoning: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == "assistant" && m.reasoning_content.is_some())
+        .map(|(index, _)| index)
+        .collect();
+
+    let keep_from = has_reasoning.len().saturating_sub(REASONING_ECHO_TURNS);
+    for (position, index) in has_reasoning.iter().enumerate() {
+        let message = &mut messages[*index];
+        if position < keep_from {
+            message.reasoning_content = None;
+            continue;
+        }
+        let Some(text) = message.reasoning_content.as_deref() else {
+            continue;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= REASONING_ECHO_MAX_CHARS {
+            continue;
+        }
+        // Ende behalten, an der Wortgrenze einsteigen, damit kein halbes Wort anfängt.
+        let mut start = chars.len() - REASONING_ECHO_MAX_CHARS;
+        while start + 1 < chars.len() && !chars[start].is_whitespace() {
+            start += 1;
+        }
+        let tail: String = chars[start..].iter().collect();
+        message.reasoning_content = Some(format!("…{tail}"));
+    }
+}

@@ -177,6 +177,9 @@ pub struct AppConfig {
     pub top_p: f32,
     /// Sampling-Parameter top_k
     pub top_k: u32,
+    /// Denk-Stufe des Modells: off / low / medium / high. Standard medium — Thinking
+    /// ist an. Wie es dem Server mitgeteilt wird, steht in `api::client::apply_reasoning`.
+    pub reasoning_effort: String,
     /// Allowed outbound URL prefixes (empty = allow all)
     pub whitelist: Vec<String>,
     /// Blocked outbound URL prefixes
@@ -196,6 +199,7 @@ impl Default for AppConfig {
             temperature: None,
             top_p: 0.95,
             top_k: 40,
+            reasoning_effort: "medium".to_string(),
             whitelist: Vec::new(),
             blacklist: Vec::new(),
             debug: false,

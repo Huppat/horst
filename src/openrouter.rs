@@ -49,6 +49,11 @@ pub struct HorstConfig {
     #[serde(default = "default_top_k")]
     pub top_k: u32,
 
+    /// Denk-Stufe des Modells, für beide Modi gemeinsam: off / low / medium / high.
+    /// Standard medium — das Modell denkt, statt jede Antwort denkend zu umgehen.
+    #[serde(default = "default_reasoning_effort")]
+    pub reasoning_effort: String,
+
     /// Ab wie viel Prozent des Server-Kontextfensters der Verlauf verdichtet wird.
     #[serde(default = "default_compact_percent")]
     pub compact_percent: u8,
@@ -68,6 +73,7 @@ fn default_api_base() -> String { "http://127.0.0.1:8080".to_string() }
 fn default_compact_percent() -> u8 { 75 }
 fn default_top_p() -> f32 { 0.95 }
 fn default_top_k() -> u32 { 40 }
+fn default_reasoning_effort() -> String { "medium".to_string() }
 
 impl Default for HorstConfig {
     fn default() -> Self {
@@ -81,6 +87,7 @@ impl Default for HorstConfig {
             temperature: None,
             top_p: default_top_p(),
             top_k: default_top_k(),
+            reasoning_effort: default_reasoning_effort(),
             compact_percent: default_compact_percent(),
             legacy_api_key: String::new(),
             legacy_model: String::new(),

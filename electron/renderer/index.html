@@ -97,6 +97,17 @@
       </div>
 
       <div class="settings-group">
+        <label for="field-reasoning">Thinking</label>
+        <select id="field-reasoning">
+          <option value="off">Aus — Antwort ohne Denkphase</option>
+          <option value="low">Niedrig — kurz denken</option>
+          <option value="medium">Mittel — so viel wie die Aufgabe braucht</option>
+          <option value="high">Hoch — ausführlich denken</option>
+        </select>
+        <div class="status-text">Wie lange das Modell vor der Antwort nachdenkt. Höher = gründlicher, aber langsamer und mehr Tokens. „Aus" ist nur sinnvoll bei Modellen ohne Denkphase.</div>
+      </div>
+
+      <div class="settings-group">
         <label for="field-compact">Verlauf verdichten ab</label>
         <div class="temp-row">
           <input type="range" id="field-compact" min="30" max="95" step="5" />
@@ -132,6 +143,17 @@
       <span id="token-task">Schritt: 0 Tokens</span>
       <span id="token-total">Gesamt: 0</span>
     </div>
+    <!-- Denk-Leiste: fester Streifen über der Eingabe, NIE im Chatverlauf. Pro Modell-Runde
+         genau EIN Denk-Satz (keine Rohtext-Blase, kein Mitschreiben im Verlauf). Klick klappt
+         die Runden dieses Tasks auf. Sie füllt sich nur, wenn der Server Denktext liefert —
+         lokale Server (llama.cpp/Strata); OpenRouter ist auf exclude:true gestellt, siehe
+         apply_reasoning in src/api/client.rs. -->
+    <div id="reasoning-bar" class="hidden" title="Denk-Sätze dieses Tasks auf-/zuklappen">
+      <span id="reasoning-icon">💭</span>
+      <span id="reasoning-current"></span>
+      <span id="reasoning-toggle">▸</span>
+    </div>
+    <div id="reasoning-rounds" class="hidden"></div>
     <div id="input-area">
       <button id="btn-attach" title="Datei anhängen">📎</button>
       <button id="btn-plan-mode" title="Plan-Modus für die nächste Nachricht: Horsti stellt erst Klärungsfragen, bevor er anfängt">🧭</button>

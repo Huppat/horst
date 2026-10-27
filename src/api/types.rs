@@ -46,6 +46,16 @@ pub struct WireMessage {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Der Denktext, den das Modell in dieser assistant-Runde gedacht hat. Seit 0.1.240
+    /// wird er nicht mehr verworfen, sondern den letzten zwei assistant-Turns
+    /// mitgegeben (siehe `ModelHistory::request_messages`) — lokale Modelle (llama.cpp,
+    /// Strata) lesen `reasoning_content` und setzen es in die Thinking-Region ihres
+    /// Chat-Templates, statt den alten Denktext nur aus der Antwort raten zu müssen.
+    /// `skip_serializing_if` stellt sicher, dass das Feld in keiner Anfrage auftaucht,
+    /// für die kein Denktext erhoben wurde (OpenRouter liefert mit `exclude: true`
+    /// ohnehin keinen).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 impl WireMessage {
@@ -56,6 +66,7 @@ impl WireMessage {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            reasoning_content: None,
         }
     }
 
@@ -66,7 +77,14 @@ impl WireMessage {
             tool_calls: Some(vec![tool_call]),
             tool_call_id: None,
             name: None,
+            reasoning_content: None,
         }
+    }
+
+    /// assistant-Turn mit Denktext (siehe `WireMessage::reasoning_content`).
+    pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning_content = Some(reasoning.into());
+        self
     }
 
     pub fn tool_result(
@@ -80,6 +98,7 @@ impl WireMessage {
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
             name: Some(name.into()),
+            reasoning_content: None,
         }
     }
 }
@@ -110,6 +129,12 @@ pub struct ModelResponse {
     /// Reasonings ins `reasoning`-Feld statt `content`) — der Runner sendet das bei Bedarf
     /// zusätzlich als `BackendMsg::DialectWarning` über IPC (vorher nur `tracing::warn!`).
     pub dialect_warning: Option<String>,
+    /// Der komplette Denktext dieser Runde (aus den `reasoning`-/`reasoning_content`-
+    /// Stream-Häppchen), abgeschnitten auf die letzten `REASONING_KEEP_CHARS` Zeichen.
+    /// Bis 0.1.239 wurde dieser Text nur gezählt und verworfen. Er ist NUR für die
+    /// Denk-Leiste der Oberfläche und die zwei-Runden-Rückgabe an das Modell da — er
+    /// wird nie in die Conversation geschrieben und nie auf der Festplatte gespeichert.
+    pub reasoning: Option<String>,
 }
 
 // Used by vision.rs for non-streaming image description responses.
@@ -166,9 +191,10 @@ pub struct StreamChoice {
 pub struct StreamDelta {
     pub content: Option<String>,
     pub tool_calls: Option<Vec<StreamToolCallDelta>>,
-    /// Denk-Text von Reasoning-Modellen: OpenRouter nennt das Feld `reasoning`,
-    /// llama.cpp `reasoning_content`. Wird nur für die Diagnose gezählt — geht
-    /// nie als Antwort-Text durch.
+    /// Denk-Text von Reasoning-Modellen: OpenRouter nennt das Feld `reasoning`
+    /// (bzw. `reasoning_details`), llama.cpp/Strata `reasoning_content`. Geht nie als
+    /// Antwort-Text durch — seit 0.1.240 wird er trotzdem gesammelt und live als
+    /// `BackendMsg::ReasoningDelta` an die Denk-Leiste der Oberfläche gegeben.
     #[serde(alias = "reasoning_content")]
     pub reasoning: Option<String>,
 }

@@ -56,6 +56,9 @@ pub enum ElectronMsg {
         top_p: Option<f32>,
         #[serde(default)]
         top_k: Option<u32>,
+        /// Denk-Stufe (off/low/medium/high). None = unverändert lassen.
+        #[serde(default)]
+        reasoning_effort: Option<String>,
         /// Verdichtungsschwelle in % des Kontextfensters (None = unverändert lassen).
         #[serde(default)]
         compact_percent: Option<u8>,
@@ -84,6 +87,10 @@ pub enum BackendMsg {
     /// nie den ursprünglichen Prompt-Text selbst.
     ChatEcho { id: String, text: String },
     Token { id: String, text: String },
+    /// Denktext-Häppchen einer Modell-Runde (Reasoning-Feld des Servers), getrennt von
+    /// `Token` — die Oberfläche schreibt es in die Denk-Leiste, nie in die Antwort-Blase.
+    /// Nur live: der Text wird nirgends gespeichert (siehe `ModelResponse::reasoning`).
+    ReasoningDelta { id: String, text: String },
     /// Tool-Calls vom LLM (vor der Genehmigung) — für Live-Monitoring.
     LlmToolCall { id: String, tool: String, arguments: String },
     ToolRequest { id: String, command: String, reason: String },
@@ -148,6 +155,7 @@ pub enum BackendMsg {
         temperature: Option<f32>,
         top_p: f32,
         top_k: u32,
+        reasoning_effort: String,
         compact_percent: u8,
         embedding_api_base: String,
     },
@@ -465,6 +473,7 @@ async fn handle_connection(
                     temperature: cfg.temperature,
                     top_p: cfg.top_p,
                     top_k: cfg.top_k,
+                    reasoning_effort: cfg.reasoning_effort,
                     compact_percent: cfg.compact_percent,
                     embedding_api_base: cfg.embedding_api_base,
                 });
@@ -472,7 +481,7 @@ async fn handle_connection(
 
             ElectronMsg::SaveConfig {
                 mode, local_api_base, local_model, openrouter_api_key, openrouter_model,
-                temperature, top_p, top_k, compact_percent, embedding_api_base,
+                temperature, top_p, top_k, reasoning_effort, compact_percent, embedding_api_base,
             } => {
                 let effective_percent = {
                     let mut cfg = live_config.lock().unwrap();
@@ -487,6 +496,12 @@ async fn handle_connection(
                     }
                     if let Some(k) = top_k {
                         cfg.top_k = k;
+                    }
+                    if let Some(level) = reasoning_effort {
+                        // Unbekannte Eingabe lässt die bisherige Stufe stehen — ein
+                        // Tippfehler schaltet Denken nicht still aus.
+                        cfg.reasoning_effort =
+                            crate::api::client::normalize_reasoning_effort(&level, &cfg.reasoning_effort);
                     }
                     if let Some(p) = compact_percent {
                         cfg.compact_percent = p.clamp(30, 95);
@@ -800,6 +815,8 @@ pub(crate) fn build_runtime_config(base: &AppConfig, live: &HorstConfig) -> AppC
     cfg.temperature = live.temperature;
     cfg.top_p = live.top_p;
     cfg.top_k = live.top_k;
+    cfg.reasoning_effort =
+        crate::api::client::normalize_reasoning_effort(&live.reasoning_effort, "medium");
 
     cfg
 }

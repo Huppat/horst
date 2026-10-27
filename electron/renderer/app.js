@@ -478,6 +478,87 @@ function countStreamToken() {
     renderTokenBar();
 }
 
+// ── Denk-Leiste (fester Streifen über der Eingabe, NIE im Chatverlauf) ────────
+// Pro Modell-Runde genau EIN Denk-Satz: der letzte abgeschlossene Satz des
+// Gedankengangs — dieselbe mechanische Schnittregel wie `last_thought_sentence` im
+// Runner, damit Denk-Leiste und FactStore denselben Satz zeigen (kein KI-Aufruf dafür).
+// Solange die Runde noch läuft, zeigt die Leiste live die letzten Denk-Zeichen.
+// Der Rohtext lebt ausschließlich im Speicher dieser Seite: Horst speichert ihn nirgends
+// (siehe `ModelResponse::reasoning`), und im Chatverlauf steht er nie.
+// Füllt sich nur bei Servern, die Denktext zurückgeben — OpenRouter ist auf
+// `exclude: true` gestellt (siehe `apply_reasoning` in src/api/client.rs), bleibt dort leer.
+const reasoningBarEl = document.getElementById('reasoning-bar');
+const reasoningCurrentEl = document.getElementById('reasoning-current');
+const reasoningToggleEl = document.getElementById('reasoning-toggle');
+const reasoningRoundsEl = document.getElementById('reasoning-rounds');
+let reasoningRounds = [];   // abgeschlossene Denk-Sätze dieses Tasks, ältester zuerst
+let reasoningLive = '';     // Rohtext-Häppchen der laufenden Runde
+let reasoningExpanded = false;
+
+// Satzende von hinten, ohne Mittelpunkte in Zahlen/Versionsnummern ("0.1.240", "3.5") —
+// sonst wäre mitten in der Zahl die Satzgrenze. Spiegelbild des Rust-Schnitts.
+function thoughtSentence(text) {
+    const MIN_CHARS = 12;
+    const MAX_CHARS = 220;
+    const trimmed = text.trim();
+    if (!trimmed) return '';
+    const isNumberSplitter = (i) =>
+        trimmed[i] === '.' && /\d/.test(trimmed[i - 1] || '') && /\d/.test(trimmed[i + 1] || '');
+    let end = -1;
+    for (let i = trimmed.length - 1; i >= 0; i--) {
+        if (!'.!?…:'.includes(trimmed[i]) || isNumberSplitter(i)) continue;
+        end = i;
+        break;
+    }
+    if (end < 0) end = trimmed.length - 1;
+    let begin = 0;
+    for (let i = end - 1; i >= 0; i--) {
+        if ('.!?\n…:'.includes(trimmed[i]) && !isNumberSplitter(i)) { begin = i + 1; break; }
+    }
+    const sentence = trimmed.slice(begin, end + 1).trim();
+    if (sentence.length < MIN_CHARS) return '';
+    return sentence.length > MAX_CHARS ? sentence.slice(0, MAX_CHARS).trimEnd() + '…' : sentence;
+}
+
+function renderReasoningBar() {
+    const sentence = thoughtSentence(reasoningLive);
+    const shown = sentence || reasoningLive.trim().slice(-160);
+    if (!shown && !reasoningRounds.length) {
+        // Nie eine leere Denk-Leiste zeigen — ohne erhobenen Denktext bleibt sie zu.
+        reasoningBarEl.classList.add('hidden');
+        reasoningRoundsEl.classList.add('hidden');
+        return;
+    }
+    reasoningBarEl.classList.remove('hidden');
+    // Noch kein vollständiger Satz: die letzten Denk-Zeichen, mit "…" als Ankündigung.
+    reasoningCurrentEl.textContent = sentence ? shown : `…${shown}`;
+    reasoningToggleEl.textContent = reasoningExpanded ? '▾' : '▸';
+    reasoningRoundsEl.classList.toggle('hidden', !reasoningExpanded);
+    reasoningRoundsEl.innerHTML = reasoningRounds.map((s) => `<div>${escapeHtml(s)}</div>`).join('');
+    if (reasoningExpanded) reasoningRoundsEl.scrollTop = reasoningRoundsEl.scrollHeight;
+}
+
+// Runde ist abgeschlossen (Werkzeug-Aufruf, Retry, Rückfrage, Task-Ende): aus ihrem
+// Rohtext genau EINEN Satz machen und als eigene Zeile in die Liste stellen.
+function closeReasoningRound() {
+    const sentence = thoughtSentence(reasoningLive);
+    if (sentence) reasoningRounds.push(sentence);
+    reasoningLive = '';
+    renderReasoningBar();
+}
+
+function clearReasoningBar() {
+    reasoningRounds = [];
+    reasoningLive = '';
+    reasoningExpanded = false;
+    renderReasoningBar();
+}
+
+reasoningBarEl.addEventListener('click', () => {
+    reasoningExpanded = !reasoningExpanded;
+    renderReasoningBar();
+});
+
 // ── Backend-Nachrichten empfangen ────────────────────────────────────────────
 
 window.horst.onMessage((msg) => {
@@ -487,6 +568,13 @@ window.horst.onMessage((msg) => {
             // pendingRoundText oben). Der Denk-Indikator läuft einfach weiter.
             pendingRoundText += msg.text;
             countStreamToken();
+            break;
+
+        case 'reasoning_delta':
+            // Denktext in die Denk-Leiste — bewusst NIE in pendingRoundText (wäre die
+            // Antwort-Blase) und NIE in den Chatverlauf.
+            reasoningLive += msg.text;
+            renderReasoningBar();
             break;
 
         case 'usage':
@@ -504,6 +592,9 @@ window.horst.onMessage((msg) => {
             // sichtbar (siehe 'token' oben), also gibt es auch nichts aufzuräumen außer
             // den Puffer zu leeren. Der Denk-Indikator lief die ganze Zeit durch.
             pendingRoundText = '';
+            // Die verworfene Runde hat trotzdem gedacht — ihr Satz bleibt in der Liste
+            // stehen (der Nutzer sieht, WEGEN welcher Überlegung neu angesetzt wurde).
+            closeReasoningRound();
             maybeShowRetryFeedback(msg.retry_streak || 0);
             break;
 
@@ -512,6 +603,7 @@ window.horst.onMessage((msg) => {
             // also darf der gepufferte Text (die Ankündigung vor dem Aufruf) jetzt
             // sichtbar werden.
             flushPendingRoundText();
+            closeReasoningRound(); // diese Runde ist beendet — ihr Denk-Satz wird Zeile
             currentHorstBubble = null; // Text davor ist abgeschlossen
             showToolRequest(msg.id, msg.command, msg.reason);
             break;
@@ -520,6 +612,7 @@ window.horst.onMessage((msg) => {
             // frage_nutzer ist ein echter Werkzeug-Aufruf — diese Runde wird nicht
             // mehr retried, gepufferter Text davor darf sichtbar werden.
             flushPendingRoundText();
+            closeReasoningRound();
             removeTyping();
             currentHorstBubble = null;
             showQuestionDialog(msg.id, msg.question, msg.options || []);
@@ -608,6 +701,9 @@ window.horst.onMessage((msg) => {
 
         case 'done':
             removeTyping();
+            // Letzte Runde dieses Tasks abschließen: die Denk-Leiste bleibt danach stehen
+            // (anklickbar), geleert wird sie erst mit der nächsten Nachricht.
+            closeReasoningRound();
             pendingRoundText = ''; // msg.text ist maßgeblich, Puffer wird nicht mehr gebraucht
             // msg.text ist die maßgebliche Endfassung: überschreibt den gestreamten Text,
             // damit z.B. eine ehrliche "komme nicht weiter"-Meldung den wiederholten Plan
@@ -625,6 +721,7 @@ window.horst.onMessage((msg) => {
 
         case 'error':
             removeTyping();
+            closeReasoningRound();
             pendingRoundText = '';
             // Falls es ein Modell-Ladefehler ist, im Einstellungs-Panel anzeigen
             if (msg.id === 'models') {
@@ -654,6 +751,7 @@ window.horst.onMessage((msg) => {
             break;
 
         case 'history_cleared':
+            clearReasoningBar();
             showSaveStatus('Verlauf gelöscht!');
             break;
 
@@ -698,6 +796,8 @@ function sendMessage() {
     pendingRoundText = '';
     currentTaskId = newId();
     resetTaskTokens();
+    // Neue Aufgabe = neue Denk-Leiste: die Sätze des vorigen Tasks sind Geschichte.
+    clearReasoningBar();
     const planMode = planModeActive;
     // Gilt nur für diese eine Nachricht — Button danach sofort zurücksetzen.
     planModeActive = false;
@@ -824,6 +924,7 @@ const tempField = document.getElementById('field-temperature');
 const tempValue = document.getElementById('temp-value');
 const topPField = document.getElementById('field-top-p');
 const topKField = document.getElementById('field-top-k');
+const reasoningField = document.getElementById('field-reasoning');
 let currentMode = 'local';
 let tempOverride = null; // null = Server entscheidet, Zahl = Override
 // Modell-Feld ist eine einzige UI-Komponente, aber lokal und OpenRouter merken sich
@@ -1022,6 +1123,7 @@ document.getElementById('btn-save-settings').addEventListener('click', () => {
         temperature: tempOverride, // null = Server entscheidet
         top_p: parseFloat(topPField.value),
         top_k: parseInt(topKField.value, 10),
+        reasoning_effort: reasoningField.value,
         compact_percent: parseInt(compactField.value, 10),
     });
 
@@ -1057,6 +1159,9 @@ function applyConfigToPanel(cfg) {
     applyTempToUI();
     topPField.value = (cfg.top_p === null || cfg.top_p === undefined) ? 0.95 : cfg.top_p;
     topKField.value = (cfg.top_k === null || cfg.top_k === undefined) ? 40 : cfg.top_k;
+    // select ohne passenden Wert steht sonst leer da — unbekannte Stufe auf Mittel zurück.
+    reasoningField.value = ['off', 'low', 'medium', 'high'].includes(cfg.reasoning_effort)
+        ? cfg.reasoning_effort : 'medium';
     const percent = cfg.compact_percent || 75;
     compactField.value = String(percent);
     compactValue.textContent = `${percent} %`;

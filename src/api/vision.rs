@@ -174,6 +174,10 @@ fn build_vision_request(config: &AppConfig, prompt: &str, image_url: &str) -> se
     if let Some(model) = config.model.as_ref().filter(|value| !value.trim().is_empty()) {
         request["model"] = json!(model);
     }
+    // Dieselbe Denk-Stufe wie die Chat-Anfragen — sonst beschreibt ein Seh-Modell das
+    // Bild mit anderen Denkbudgets als alles, was der Runner sonst tut.
+    let api_url = format!("{}{}", config.api_base, config.api_path);
+    crate::api::client::apply_reasoning(&mut request, &api_url, &config.reasoning_effort);
     request
 }
 

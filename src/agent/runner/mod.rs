@@ -156,6 +156,13 @@ const RETRY_IGNORED_MESSAGE: &str = "Ich kann nicht bestätigen, dass diese Aufg
     kam keine echte Aktion zustande. Bitte versuch es nochmal oder formulier die Aufgabe \
     anders.";
 
+/// Einmaliges Nachfassen, wenn eine Antwort nach schon getaner Arbeit kein Werkzeug
+/// mehr aufruft. Bis 0.1.237 beendete jede solche Antwort den Task, auch wenn sie nur
+/// weitere Schritte ankündigte — live beobachtet 2026-07-20 über mehrere Tasks hinweg.
+const POST_ACTION_NUDGE: &str = "Diese Antwort hat kein Werkzeug aufgerufen. Sind noch \
+    Schritte offen, führe den nächsten JETZT aus. Ist alles erledigt, nenne das Ergebnis \
+    ohne Ankündigung.";
+
 /// Einmalig für die erste Runde eines Tasks, wenn der VORIGE Task exakt mit
 /// RETRY_IGNORED_MESSAGE aufgegeben hat — bricht das beobachtete Muster, dass das
 /// Modell seine eigene, bereits gescheiterte Vorgehensweise (erklären statt handeln)
@@ -246,6 +253,16 @@ pub struct Runner {
     task_abort: Arc<std::sync::atomic::AtomicBool>,
     /// Usage der letzten Runde — wird am Task-Ende als einzige USAGE-Meldung gesendet.
     last_usage: Option<UsageInfo>,
+    /// Denktext der letzten Modell-Runde, noch nicht in den Verlauf committed. Wird per
+    /// `.take()` an den assistant-Turn dieser Runde gehängt (siehe
+    /// `WireMessage::reasoning_content`) — nur der ERSTE assistant-Turn einer Runde
+    /// bekommt ihn, sonst stünde derselbe Gedankengang mehrfach im Kontext.
+    last_reasoning: Option<String>,
+    /// Die Denk-SÄTZE dieses Tasks (einer pro Modell-Runde, mechanisch geschnitten —
+    /// siehe `last_thought_sentence`). Am Task-Ende in den FactStore übernommen
+    /// (`FactStore::add_decision_facts`). Das ist die einzige Art, wie Denktext bei
+    /// Horst die Dauer eines Tasks überlebt: der Rohtext selbst wird nirgends gespeichert.
+    thought_trace: Vec<String>,
     /// Einmalig beim Task-Start berechnet (siehe `looks_like_mutation_request`) —
     /// ändert sich für die Dauer des Tasks nicht, deshalb hier gecacht statt bei
     /// jedem Tool-Aufruf erneut (spart Embedding-Anfragen im heißen Pfad).
@@ -290,6 +307,71 @@ pub struct Runner {
     /// durchdringen (live beobachtet 2026-07-10: erst die Stufe mit read_file/write_file
     /// brach die Erklär-Schleife).
     tool_recipe: Option<&'static str>,
+}
+
+/// Der DENK-SATZ einer Modell-Runde: der letzte abgeschlossene Satz des Gedankengangs,
+/// mechanisch aus dem Rohtext geschnitten — kein KI-Aufruf dafür, und kein Zitat.
+///
+/// Warum der LETZTE Satz: ein Gedankengang endet mit der Entscheidung ("...also erst die
+/// Datei lesen, dann schreiben"), nicht mit der Frage, die ihn eröffnet hat.
+/// `None` bei Splittern ("OK.", "Hmm") — so kurze Fragmente wären im Fakten-Block Ballast.
+fn last_thought_sentence(text: &str) -> Option<String> {
+    const MIN_CHARS: usize = 12;
+    const MAX_CHARS: usize = 220;
+    const TERMINATORS: [char; 5] = ['.', '!', '?', '…', ':'];
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+
+    // Satzende von hinten suchen: ein Terminator, der nicht mitten in einer Zahl steht
+    // (Versionsnummern wie "0.1.240" oder "3.5" wären sonst die Satzgrenze).
+    let is_number_splitter = |index: usize| -> bool {
+        chars[index] == '.'
+            && index > 0
+            && chars[index - 1].is_ascii_digit()
+            && index + 1 < chars.len()
+            && chars[index + 1].is_ascii_digit()
+    };
+    let mut end = None;
+    for index in (0..chars.len()).rev() {
+        if !TERMINATORS.contains(&chars[index]) || is_number_splitter(index) {
+            continue;
+        }
+        end = Some(index);
+        break;
+    }
+    // Gar kein Terminator im Text (abgebrochener Gedankengang): der letzte Textabschnitt
+    // bis zum Zeilenende dient als Satz.
+    let end_index = end.unwrap_or(chars.len() - 1);
+
+    // Anfang dieses Satzes: das vorherige Satzzeichen oder der vorherige Zeilenumbruch.
+    let mut begin = 0usize;
+    for index in (0..end_index).rev() {
+        if (TERMINATORS.contains(&chars[index]) || chars[index] == '\n')
+            && !is_number_splitter(index)
+        {
+            begin = index + 1;
+            break;
+        }
+    }
+
+    let sentence: String = chars[begin..=end_index].iter().collect();
+    let sentence = sentence.trim().to_string();
+    if sentence.chars().count() < MIN_CHARS {
+        return None;
+    }
+
+    // Zu lang: Kopf behalten. Ein 2000-Zeichen-Gedankengang wäre als Fakt unbrauchbar —
+    // und ein langer wörtlicher Satz ist genau die Vorlage, die Horst gern nachspricht.
+    let sentence_chars: Vec<char> = sentence.chars().collect();
+    if sentence_chars.len() > MAX_CHARS {
+        let head: String = sentence_chars[..MAX_CHARS].iter().collect();
+        return Some(format!("{}…", head.trim_end()));
+    }
+    Some(sentence)
 }
 
 /// Stichwort-Fallback für `looks_like_mutation_request`, falls keine Embeddings
@@ -601,6 +683,7 @@ impl Runner {
             config.temperature,
             config.top_p,
             config.top_k,
+            config.reasoning_effort.clone(),
             10,
             NetworkPolicy::new(config.whitelist.clone(), config.blacklist.clone()),
             workspace,
@@ -813,6 +896,8 @@ impl Runner {
             browser_session: None,
             task_abort,
             last_usage: None,
+            last_reasoning: None,
+            thought_trace: Vec::new(),
             pending_previous_failure_note: if previous_task_gave_up {
                 Some(with_recipe(PREVIOUS_ATTEMPT_FAILED_INSTRUCTION, tool_recipe))
             } else {
@@ -1089,7 +1174,18 @@ impl Runner {
             }
         }
 
-        let existing_facts_json = serde_json::to_string(&store.facts).unwrap_or_default();
+        // Entscheidungs-Sätze (komprimierter Denktext, siehe `FactStore::add_decision_facts`)
+        // bleiben aus dem KI-Abgleich draußen: sie sind schon die dichte Endform eines
+        // Gedankengangs, und ein vom Modell umformulierter Denk-Satz wäre genau die
+        // wörtliche Vorlage, die Horst im Verlauf sonst imitiert. Sie werden unten
+        // unverändert wieder angehängt.
+        let (mergeable, preserved): (Vec<Fact>, Vec<Fact>) = store
+            .facts
+            .iter()
+            .cloned()
+            .partition(|f| f.category != crate::agent::fact_store::DECISION_CATEGORY);
+
+        let existing_facts_json = serde_json::to_string(&mergeable).unwrap_or_default();
         let goal_line = store
             .goal
             .as_deref()
@@ -1129,7 +1225,10 @@ impl Runner {
             }
         };
 
-        parse_fact_store_json(&raw, store.watch_categories.clone(), store.was_cancelled)
+        let mut updated =
+            parse_fact_store_json(&raw, store.watch_categories.clone(), store.was_cancelled)?;
+        updated.facts.extend(preserved);
+        Some(updated)
     }
 
     /// Einmaliger KI-Aufruf zu Beginn der Plan-Phase (erster `setze_plan`- oder
@@ -1259,8 +1358,50 @@ impl Runner {
     /// der neue Task startet wieder mit den wörtlichen Kopiervorlagen (live 2026-07-10
     /// per Race Condition nachgewiesen: compact_after_give_up lief nach dem Done noch,
     /// der nächste Task hatte den alten Verlauf schon gelesen).
+    /// Denktext einer Modell-Runde weiterverarbeiten: den Rohtext für den assistant-Turn
+    /// dieser Runde bereithalten (per `.take()` bei den commit_-Aufrufen) und den
+    /// DENK-SATZ dieser Runde für die FactStore-Übernahme am Task-Ende vormerken.
+    ///
+    /// Der Rohtext verlässt den Runner nie auf dem Weg nach außen: er geht an die letzten
+    /// zwei assistant-Turns (siehe `keep_recent_reasoning` in `history.rs`) und live als
+    /// `BackendMsg::ReasoningDelta` an die Denk-Leiste. Geschrieben wird davon nichts —
+    /// im FactStore landet ausschließlich der geschnittene Satz.
+    fn record_reasoning(&mut self, reasoning: Option<String>) {
+        let Some(text) = reasoning else {
+            return;
+        };
+        if let Some(sentence) = last_thought_sentence(&text) {
+            self.thought_trace.push(sentence);
+        }
+        self.last_reasoning = Some(text);
+    }
+
+    /// Denk-Sätze dieses Tasks in den FactStore übernehmen (siehe
+    /// `FactStore::add_decision_facts`). Läuft am Task-Ende VOR der Verdichtung und vor
+    /// dem evtl. FactStore-Leeren: einer noch offenen Aufgabe (auch nach einem Aufgeben,
+    /// wo automatisch neu angestoßen wird) bleiben ihre bisherigen Entscheidungen erhalten;
+    /// eine wirklich abgeschlossene Aufgabe wird mitsamt ihrer Fakten verworfen — das ist
+    /// die bestehende FactStore-Regel, daran ändert der Denktext nichts.
+    ///
+    /// Nur für echte Aufgabenstellungen (`is_task_instruction`): bei einer plauschen
+    /// Wissensfrage wären Denk-Sätze im System-Prompt der nächsten Aufgabe bloßer Ballast.
+    /// Kein zusätzlicher KI-Aufruf dafür — die Sätze sind ja schon da.
+    fn commit_thought_facts(&mut self) {
+        if !self.is_task_instruction || self.thought_trace.is_empty() {
+            return;
+        }
+        let mut store = FactStore::load(&self.workspace);
+        if !store.add_decision_facts(&self.thought_trace) {
+            return;
+        }
+        if let Err(e) = store.save(&self.workspace) {
+            warn!("Denk-Sätze konnten nicht im FactStore gespeichert werden: {e}");
+        }
+    }
+
     async fn finish_task(&mut self, done_text: String, conversation_text: &str, give_up: bool) -> Result<()> {
-        self.history.commit_final_text(done_text.clone());
+        self.commit_thought_facts();
+        self.history.commit_final_text(done_text.clone(), self.last_reasoning.take());
         // done_text wird unten (BackendMsg::Done) per Wert verschoben — für die
         // Abschluss-Prüfung danach brauchen wir eine eigene Kopie.
         let done_text_for_completion_check = done_text.clone();
@@ -1336,6 +1477,8 @@ impl Runner {
         // Ausführung) — Häufigkeits-Fenster für `is_repeated_tool_failure`.
         let mut recent_failures: Vec<String> = Vec::new();
         let mut tool_failure_nudges: usize = 0;
+        // Einmaliges Nachfassen, wenn eine Antwort nach getaner Arbeit ohne Werkzeug kommt.
+        let mut post_action_nudges: usize = 0;
 
         // Aktions-Protokoll für die Conversation: was wurde angefasst, was lief.
         let mut files_touched: Vec<String> = Vec::new();
@@ -1391,6 +1534,12 @@ impl Runner {
             // nur so lässt sich hinterher feststellen, ob diese Runde damit angestoßen wurde.
             let had_pending_question = self.pending_question_instruction.is_some();
             let response = self.chat_with_recovery(&tools).await?;
+
+            // Denktext dieser Runde: der Rohtext wird nur an den assistant-Turn dieser
+            // Runde gehängt (per `.take()` bei den commit_-Aufrufen), der DENK-SATZ geht
+            // in den Später-Verlauf dieses Tasks. Teil-Move: `response.reasoning` wird
+            // hier herausgenommen, die übrigen Felder bleiben benutzbar.
+            self.record_reasoning(response.reasoning);
 
             // Usage für den Task-Ende senden (nicht pro Runde).
             self.last_usage = response.usage.clone();
@@ -1490,7 +1639,7 @@ impl Runner {
                     // an den System-Prompt anhängen. Ohne das sah das Modell seine eigene
                     // vorige Antwort nie und wiederholte denselben Fehler unwissend
                     // (siehe commit_user_nudge-Doku in history.rs).
-                    self.history.commit_final_text(text.clone());
+                    self.history.commit_final_text(text.clone(), self.last_reasoning.take());
                     self.history.commit_user_nudge(with_recipe(
                         instructions[retry_attempt],
                         self.tool_recipe,
@@ -1551,7 +1700,7 @@ impl Runner {
                     // Wie im pending_question-Zweig: echter assistant-Turn + echter
                     // neuer user-Turn statt System-Prompt-Anhang (siehe dortiger Kommentar
                     // und commit_user_nudge-Doku in history.rs).
-                    self.history.commit_final_text(text.clone());
+                    self.history.commit_final_text(text.clone(), self.last_reasoning.take());
                     self.history.commit_user_nudge(with_recipe(
                         instructions[retry_attempt],
                         self.tool_recipe,
@@ -1590,6 +1739,23 @@ impl Runner {
                     return Ok(());
                 }
 
+                // Nach bereits getaner Arbeit greift der Schutz oben nicht mehr — jede
+                // Textantwort beendete den Task, auch wenn sie nur weitere Schritte
+                // ankündigt. Genau einmal nachfassen, statt es beim Ankündigen zu
+                // belassen; bleibt es danach bei Text, gilt der Task als fertig.
+                if !is_empty && post_action_nudges == 0 && !pure_question_or_ack_exempt {
+                    post_action_nudges += 1;
+                    self.history.commit_final_text(text.clone(), self.last_reasoning.take());
+                    self.history.commit_user_nudge(POST_ACTION_NUDGE.to_string());
+                    retry_streak += 1;
+                    let _ = self.tx.send(BackendMsg::RoundStart {
+                        id: self.task_id.clone(),
+                        reason: "no_tool_used".to_string(),
+                        retry_streak,
+                    });
+                    continue;
+                }
+
                 // Bei anhaltender Leere: ehrliche Meldung statt eines stillen "fertig".
                 // Sonst gilt die Antwort des Modells unverändert als Ergebnis — der Runner
                 // führt Werkzeuge aus und meldet echte Fehler zurück, er rät nicht am
@@ -1622,7 +1788,11 @@ impl Runner {
                     tool: tool_call.function.name.clone(),
                     arguments: tool_call.function.arguments.to_string(),
                 });
-                self.history.commit_tool_call(tool_call.clone());
+                // `.take()` hängt den Denktext nur an den ERSTEN assistant-Turn dieser
+                // Runde — bei mehreren Calls in derselben Runde stünde derselbe
+                // Gedankengang sonst mehrfach im Kontext.
+                self.history
+                    .commit_tool_call(tool_call.clone(), self.last_reasoning.take());
 
                 if executed_in_round {
                     self.history.commit_tool_result(
@@ -1881,6 +2051,23 @@ impl Runner {
             });
         };
 
+        // Denktext-Callback: derselbe Live-Stream, nur als EIGENE Nachricht
+        // (`BackendMsg::ReasoningDelta`) — die Oberfläche füllt damit die Denk-Leiste über
+        // der Eingabe und nie die Antwort-Blase. Bewusst ein zweiter Closure statt eines
+        // gemeinsamen: Antwort-Text und Denktext haben getrennte Wege, damit der Denktext
+        // nirgends als Antworttext durchgeht.
+        let tx_reasoning = self.tx.clone();
+        let task_id_reasoning = self.task_id.clone();
+        let on_reasoning = move |text: &str| {
+            if text.is_empty() {
+                return;
+            }
+            let _ = tx_reasoning.send(BackendMsg::ReasoningDelta {
+                id: task_id_reasoning.clone(),
+                text: text.to_string(),
+            });
+        };
+
         // Der aktuelle Planstand wird bei JEDER Anfrage mitgegeben (nicht in die
         // History committet) — so bleibt er im Blick, egal wie lang der Task wird.
         // Ein evtl. gesetzter Werkzeug-Fehlschlag-Hinweis wird genauso angehängt statt
@@ -1930,7 +2117,7 @@ impl Runner {
             .and_then(|text| crate::api::vision::build_inline_image_content(&self.workspace, text));
         let result = self
             .client
-            .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), image_override.clone())
+            .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), Some(&on_reasoning), image_override.clone())
             .await;
 
         let response = match result {
@@ -1955,7 +2142,7 @@ impl Runner {
                 }
                 let messages = self.history.request_messages(combined_instruction.as_deref());
                 self.client
-                    .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), image_override.clone())
+                    .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), Some(&on_reasoning), image_override.clone())
                     .await?
             }
         };
@@ -1973,7 +2160,7 @@ impl Runner {
             let retry_messages = self.history.request_messages(combined_instruction.as_deref());
             if let Ok(retry_response) = self
                 .client
-                .chat_with_tools_and_image(retry_messages, tools.to_vec(), None, Some(&on_token), image_override.clone())
+                .chat_with_tools_and_image(retry_messages, tools.to_vec(), None, Some(&on_token), Some(&on_reasoning), image_override.clone())
                 .await
             {
                 return Ok(retry_response);

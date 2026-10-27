@@ -23,9 +23,94 @@ const BLACKLISTED_MODELS: &[&str] = &[
     "qwen/qwen3-coder:free",
 ];
 
+/// Wie viel Denk-Text pro Runde höchstens behalten wird (Ende, nicht Anfang — die
+/// Entscheidung steht am Schluss eines Gedankengangs).
+pub const REASONING_KEEP_CHARS: usize = 4000;
+
 /// Prüft, ob ein Modellname auf der Blacklist steht.
 fn is_blacklisted(model: &str) -> bool {
     BLACKLISTED_MODELS.iter().any(|b| model == *b)
+}
+
+/// Wiederholungserkennung für einen Stream: bricht die Runde ab, wenn ein kurzer
+/// Textabschnitt (N-Gramm) innerhalb eines rollierenden Fensters mehrfach wortwörtlich
+/// wiederkehrt — Anzeichen einer festhängenden Generierung. Live beobachtet: eine
+/// einzelne Antwort lief 11.000+ Tokens lang in einer Wiederholungsschleife
+/// (variierender Satzbau, aber wiederkehrende Kernphrasen), ohne dass je ein
+/// finish_reason ankam (2026-07-12). N-Gramm-Zählung statt reinem Suffix-Vergleich,
+/// weil sich der Wortlaut zwischen Wiederholungen leicht unterscheiden kann (in Python
+/// gegen den echten Fall getestet). Bewusst KEIN reines Token-/Zeit-Limit, damit
+/// legitime lange Antworten (z.B. große Dateien) nicht abgeschnitten werden —
+/// `window` bleibt fensterbegrenzt, damit der Check bei solchen Antworten trotzdem
+/// O(1) bleibt. Für Antwort-Text und Denktext getrennt aufgerufen (zwei Fenster).
+fn repeat_loop_hit(window: &mut String, text: &str) -> bool {
+    const REPEAT_NGRAM_CHARS: usize = 20;
+    const REPEAT_WINDOW_CHARS: usize = 500;
+    const REPEAT_MIN_HITS: usize = 4;
+
+    window.push_str(text);
+    let window_len = window.chars().count();
+    if window_len > REPEAT_WINDOW_CHARS {
+        *window = window.chars().skip(window_len - REPEAT_WINDOW_CHARS).collect();
+    }
+    if window.chars().count() < REPEAT_WINDOW_CHARS {
+        return false;
+    }
+
+    let window_chars: Vec<char> = window.chars().collect();
+    let mut counts: std::collections::HashMap<&[char], usize> =
+        std::collections::HashMap::new();
+    for start in 0..=(window_chars.len() - REPEAT_NGRAM_CHARS) {
+        let gram = &window_chars[start..start + REPEAT_NGRAM_CHARS];
+        let count = counts.entry(gram).or_insert(0);
+        *count += 1;
+        if *count >= REPEAT_MIN_HITS {
+            return true;
+        }
+    }
+    false
+}
+
+/// UI-Wert oder config.json auf eine der vier Stufen bringen: off / low / medium / high.
+/// Was nicht erkannt wird, bleibt auf `default` — eine kaputte Config schaltet
+/// Denken nicht still aus.
+pub fn normalize_reasoning_effort(value: &str, default: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => "off".to_string(),
+        "low" | "medium" | "high" => value.trim().to_ascii_lowercase(),
+        // OpenRouter- und Template-Namen für dieselben Stufen.
+        "minimal" => "low".to_string(),
+        "xhigh" | "extra" | "on" | "auto" => "high".to_string(),
+        _ => default.to_string(),
+    }
+}
+
+/// Die Denk-Stufe in die Request-Form bringen, die der jeweilige Server versteht:
+/// - lokal (llama.cpp/Strata): `reasoning_effort` — "none" ist dort der Aus-Schalter,
+///   zusätzlich `enable_thinking: false`, weil Hybrid-Templates (Qwen3) darüber steuern.
+/// - OpenRouter: `reasoning`-Objekt mit `effort`. `exclude: true` bleibt in jeder
+///   Stufe — es ist live verifiziert (2026-07-02), hält den Denktext aus der Antwort
+///   heraus und verhindert, dass Modelle ihren Text ins Reasoning-Feld schreiben.
+///   Kehrseite, bewusst hingenommen: `exclude: true` liefert den Denktext auch nicht
+///   an Horst zurück (Doku: "the model will still use reasoning, but it won't be
+///   returned in the response") — die Denk-Leiste der Oberfläche füllt sich bei
+///   OpenRouter deshalb nicht. Sie füllt sich bei lokalen Servern (llama.cpp/Strata),
+///   wo der Denktext ohnehin am meisten bringt. Umzustellen wäre ein Request-Form-
+///   Experiment mit bekannter früherer Fehlerquelle (400 "Reasoning is mandatory",
+///   404 "No endpoints found" — siehe Kommentar weiter unten).
+pub fn apply_reasoning(request: &mut serde_json::Value, api_url: &str, effort: &str) {
+    if api_url.contains("openrouter.ai") {
+        let mut reasoning = json!({ "exclude": true });
+        if effort != "off" {
+            reasoning["effort"] = json!(effort);
+        }
+        request["reasoning"] = reasoning;
+    } else if effort == "off" {
+        request["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        request["reasoning_effort"] = json!("none");
+    } else {
+        request["reasoning_effort"] = json!(effort);
+    }
 }
 
 pub struct LlmClient {
@@ -36,6 +121,8 @@ pub struct LlmClient {
     temperature: Option<f32>,
     top_p: f32,
     top_k: u32,
+    /// Denk-Stufe dieser Anfrage: off / low / medium / high (siehe `apply_reasoning`).
+    reasoning_effort: String,
     network_policy: NetworkPolicy,
     request_debug: RequestDebugLogger,
 }
@@ -49,6 +136,7 @@ impl LlmClient {
         temperature: Option<f32>,
         top_p: f32,
         top_k: u32,
+        reasoning_effort: String,
         connect_timeout_secs: u64,
         network_policy: NetworkPolicy,
         workspace: &Path,
@@ -76,6 +164,9 @@ impl LlmClient {
             temperature,
             top_p,
             top_k,
+            // Hier noch einmal, damit auch ein direkt gesetzter Wert (Umgebungsvariable,
+            // alte Config) eine der vier Stufen ergibt.
+            reasoning_effort: normalize_reasoning_effort(&reasoning_effort, "medium"),
             network_policy,
             request_debug: RequestDebugLogger::new(workspace),
         })
@@ -94,7 +185,7 @@ impl LlmClient {
         thinking_line: Option<&str>,
         on_token: Option<&(dyn Fn(&str) + Send + Sync)>,
     ) -> Result<ModelResponse> {
-        self.chat_with_tools_and_image(messages, tools, thinking_line, on_token, None)
+        self.chat_with_tools_and_image(messages, tools, thinking_line, on_token, None, None)
             .await
     }
 
@@ -112,6 +203,9 @@ impl LlmClient {
         tools: Vec<ToolDefinition>,
         thinking_line: Option<&str>,
         on_token: Option<&(dyn Fn(&str) + Send + Sync)>,
+        // Live-Callback für den Denktext (separat von `on_token`, damit die Oberfläche
+        // ihn in eine eigene Denk-Leiste und nicht in die Antwort-Blase schreibt).
+        on_reasoning: Option<&(dyn Fn(&str) + Send + Sync)>,
         image_override: Option<serde_json::Value>,
     ) -> Result<ModelResponse> {
         self.network_policy.check(&self.api_url)?;
@@ -135,14 +229,12 @@ impl LlmClient {
             }
         }
 
-        request["chat_template_kwargs"] = json!({ "enable_thinking": false });
-        // Reasoning-Modelle (v.a. über OpenRouter, z.B. openrouter/free) streamen ihren
-        // Text sonst ins Feld delta.reasoning statt delta.content — Horst sähe nur
-        // leere Antworten. WICHTIG: "exclude", nicht "enabled: false" — manche Modelle
-        // antworten auf das Abschalten mit 400 "Reasoning is mandatory". exclude lässt
-        // sie denken, hält das Denken aber aus der Antwort raus. llama.cpp ignoriert
-        // das unbekannte Feld (alles live verifiziert 2026-07-02).
-        request["reasoning"] = json!({ "exclude": true });
+        // Denk-Stufe aus der Config (Standard: medium). Bis 0.1.238 stand hier starr
+        // "Thinking aus". WICHTIG für OpenRouter: "exclude", nicht "enabled: false" —
+        // manche Modelle antworten auf das Abschalten mit 400 "Reasoning is mandatory".
+        // exclude lässt sie denken, hält den Denktext aber aus der Antwort raus
+        // (live verifiziert 2026-07-02). llama.cpp/Strata steuern über reasoning_effort.
+        apply_reasoning(&mut request, &self.api_url, &self.reasoning_effort);
 
         // OpenRouter-spezifisch: Ausgabe-Budget deckeln — ohne max_tokens reserviert
         // OpenRouter das Modell-Maximum (z.B. 65k Tokens) vom Guthaben → 402 bei
@@ -243,10 +335,18 @@ impl LlmClient {
         // bewusst getrennt von content_buf, damit der Check bei langen (legitimen)
         // Antworten O(Fenstergröße) statt O(ganze Antwort) pro Chunk bleibt.
         let mut repeat_window = String::new();
+        // Dieselbe Fenster-Überwachung, getrennt für den Denktext (siehe unten).
+        let mut reasoning_repeat_window = String::new();
         // Echte Token-Zählung des Servers (kommt im letzten Chunk).
         let mut last_usage: Option<crate::api::types::UsageInfo> = None;
-        // Nur Diagnose: wie viel Denk-Text kam, falls die Antwort sonst leer bleibt.
+        // Denk-Text dieser Runde: komplett für die Diagnose gezählt (leere Antwort trotz
+        // Denktext → Dialekt-Warnung unten), als Text gesammelt für die Denk-Leiste und
+        // die Zwei-Runden-Rückgabe an das Modell. Bewusst NUR das Ende behalten
+        // (REASONING_KEEP_CHARS): ein Modell, das 30.000 Zeichen denkt, soll nicht die
+        // Historie aufblähen — die letzten Zeichen sind außerdem genau die, in denen die
+        // Entscheidung steht, die aus dem Denken hervorgegangen ist.
         let mut reasoning_chars: usize = 0;
+        let mut reasoning_buf: String = String::new();
         // tool_slots[index] = (id, name, accumulated_args)
         let mut tool_slots: Vec<(String, String, String)> = Vec::new();
         let mut finish_reason: Option<String> = None;
@@ -329,54 +429,49 @@ impl LlmClient {
                             }
                             content_buf.push_str(&text);
 
-                            // Wiederholungserkennung: bricht die Runde ab, wenn ein kurzer
-                            // Textabschnitt (N-Gramm) innerhalb eines rollierenden Fensters
-                            // mehrfach wortwörtlich wiederkehrt — Anzeichen einer
-                            // festhängenden Generierung. Live beobachtet: eine einzelne
-                            // Antwort lief 11.000+ Tokens lang in einer Wiederholungsschleife
-                            // (variierender Satzbau, aber wiederkehrende Kernphrasen), ohne
-                            // dass je ein finish_reason ankam (2026-07-12). N-Gramm-Zählung
-                            // statt reinem Suffix-Vergleich, weil sich der Wortlaut zwischen
-                            // Wiederholungen leicht unterscheiden kann (in Python gegen den
-                            // echten Fall getestet). Bewusst KEIN reines Token-/Zeit-Limit,
-                            // damit legitime lange Antworten (z.B. große Dateien) nicht
-                            // abgeschnitten werden — repeat_window bleibt fensterbegrenzt,
-                            // damit der Check bei solchen Antworten trotzdem O(1) bleibt.
-                            const REPEAT_NGRAM_CHARS: usize = 20;
-                            const REPEAT_WINDOW_CHARS: usize = 500;
-                            const REPEAT_MIN_HITS: usize = 4;
-                            repeat_window.push_str(&text);
-                            let rw_len = repeat_window.chars().count();
-                            if rw_len > REPEAT_WINDOW_CHARS {
-                                let skip = rw_len - REPEAT_WINDOW_CHARS;
-                                repeat_window = repeat_window.chars().skip(skip).collect();
-                            }
-                            if repeat_window.chars().count() >= REPEAT_WINDOW_CHARS {
-                                let window_chars: Vec<char> = repeat_window.chars().collect();
-                                let mut counts: std::collections::HashMap<&[char], usize> =
-                                    std::collections::HashMap::new();
-                                let mut loop_hit = false;
-                                for start in 0..=(window_chars.len() - REPEAT_NGRAM_CHARS) {
-                                    let gram = &window_chars[start..start + REPEAT_NGRAM_CHARS];
-                                    let c = counts.entry(gram).or_insert(0);
-                                    *c += 1;
-                                    if *c >= REPEAT_MIN_HITS {
-                                        loop_hit = true;
-                                        break;
-                                    }
-                                }
-                                if loop_hit {
-                                    tracing::warn!(
-                                        "LLM-Antwort in Wiederholungsschleife erkannt — Stream \
-                                        nach {token_count} Tokens abgebrochen"
-                                    );
-                                    finish_reason = Some("loop_detected".to_string());
-                                    break 'stream;
-                                }
+                            // Wiederholungserkennung (siehe `repeat_loop_hit`): bricht die
+                            // Runde ab, wenn die Antwort in einer Wiederholungsschleife
+                            // festhängt.
+                            if repeat_loop_hit(&mut repeat_window, &text) {
+                                tracing::warn!(
+                                    "LLM-Antwort in Wiederholungsschleife erkannt — Stream \
+                                    nach {token_count} Tokens abgebrochen"
+                                );
+                                finish_reason = Some("loop_detected".to_string());
+                                break 'stream;
                             }
                         }
                         if let Some(r) = choice.delta.reasoning {
                             reasoning_chars += r.chars().count();
+                            if !r.is_empty() {
+                                if let Some(cb) = on_reasoning {
+                                    cb(&r);
+                                }
+                                reasoning_buf.push_str(&r);
+                                let len = reasoning_buf.chars().count();
+                                if len > REASONING_KEEP_CHARS {
+                                    reasoning_buf = reasoning_buf
+                                        .chars()
+                                        .skip(len - REASONING_KEEP_CHARS)
+                                        .collect();
+                                }
+                            }
+                            // Derselbe Schleifen-Schutz wie bei der Antwort — jetzt aber
+                            // Pflicht: seit 0.1.239 ist Denken standardmäßig AN, und Horst
+                            // hat bewusst keine Schritt- oder Zeitgrenze. Ein Modell, das
+                            // in der Denkphase hängen bleibt (live-Form: endloses
+                            // "I need to check the file first. I should check..."),
+                            // verbraucht sonst ungehemmt Tokens, ohne dass je eine Antwort
+                            // oder ein Tool-Call ankäme.
+                            if repeat_loop_hit(&mut reasoning_repeat_window, &r) {
+                                tracing::warn!(
+                                    "LLM-Denkphase in Wiederholungsschleife erkannt — Stream \
+                                    nach {token_count} Häppchen abgebrochen ({reasoning_chars} \
+                                    Denk-Zeichen)"
+                                );
+                                finish_reason = Some("loop_detected".to_string());
+                                break 'stream;
+                            }
                         }
                         if let Some(tc_deltas) = choice.delta.tool_calls {
                             for tc in tc_deltas {
@@ -488,6 +583,10 @@ impl LlmClient {
             Some(content_buf)
         };
 
+        // Bewusst NUR die Denk-Zeichenzahl im Debug-Protokoll, nie der Denktext selbst:
+        // der Rohtext soll laut Absicht nirgends auf der Festplatte landen (der Nutzer
+        // liest ihn live im Fenster), die Zahl reicht, um eine leere Antwort oder eine
+        // Denk-Schleife nachzuvollziehen.
         self.request_debug.log_round(
             &request,
             &json!({
@@ -495,10 +594,17 @@ impl LlmClient {
                 "tool_calls": tool_calls,
                 "finish_reason": finish_reason,
                 "completion_tokens": last_usage.as_ref().map(|u| u.completion_tokens),
+                "reasoning_chars": reasoning_chars,
                 "dialect_warning": dialect_warning,
                 "elapsed_ms": started.elapsed().as_millis(),
             }),
         );
+
+        let reasoning = if reasoning_buf.trim().is_empty() {
+            None
+        } else {
+            Some(reasoning_buf)
+        };
 
         Ok(ModelResponse {
             content,
@@ -506,6 +612,7 @@ impl LlmClient {
             finish_reason,
             usage: last_usage,
             dialect_warning,
+            reasoning,
         })
     }
 }
