@@ -185,11 +185,22 @@ function openSettingsPanel(mode) {
 
 // Auswahl-Frage als Chat-Bubble: Klick, Zifferntaste oder Pfeil+Enter; Esc bricht ab.
 // Nach der Wahl bleibt die Bubble mit markierter Antwort im Verlauf stehen.
+//
+// Die letzte Zeile ist immer der Ausweg "Nein, etwas anderes": passt keine der vom Modell
+// gesetzten Optionen — im echten Gebrauch eher die Regel als die Ausnahme — öffnet er ein
+// Freitextfeld in der Bubble, statt den Task in die leere Antwort und damit in die
+// "Keine Antwort erhalten"-Meldung laufen zu lassen. Der Text geht mit klarem Vorsatz ans
+// Modell: ohne den müsste es raten, welche seiner Optionen gemeint sein könnte.
+const OTHER_OPTION_LABEL = 'Nein, etwas anderes';
+const OTHER_ANSWER_PREFIX = 'Keine der Optionen passt. Stattdessen:';
+
 function showChoiceBubble(id, question, options) {
+    const choices = options.concat([OTHER_OPTION_LABEL]);
+    const otherIdx = choices.length - 1;
     const el = document.createElement('div');
     el.className = 'message horst choice-bubble';
-    const rows = options.map((opt, i) =>
-        `<div class="question-option" data-idx="${i}">` +
+    const rows = choices.map((opt, i) =>
+        `<div class="question-option${i === otherIdx ? ' choice-other' : ''}" data-idx="${i}">` +
         `<span class="opt-num">${i + 1}</span>` +
         `<span class="opt-label">${escapeHtml(opt)}</span></div>`).join('');
     el.innerHTML = `
@@ -201,6 +212,7 @@ function showChoiceBubble(id, question, options) {
 
     const rowEls = Array.from(el.querySelectorAll('.question-option'));
     let sel = 0;
+    let otherBox = null; // schon geöffnetes Freitextfeld des Auswegs (null = noch zu)
     const mark = (i) => {
         sel = (i + rowEls.length) % rowEls.length;
         rowEls.forEach((o, k) => o.classList.toggle('selected', k === sel));
@@ -210,6 +222,7 @@ function showChoiceBubble(id, question, options) {
         document.removeEventListener('keydown', onKey);
         el.classList.add('answered');
         el.querySelector('.choice-hint').remove();
+        if (otherBox) otherBox.remove();
         rowEls.forEach((o, k) => {
             o.classList.remove('selected');
             o.classList.toggle('chosen', k === idx);
@@ -218,18 +231,58 @@ function showChoiceBubble(id, question, options) {
         });
         window.horst.send({ type: 'answer', id, value });
     };
+    const openOther = () => {
+        if (otherBox) return;
+        otherBox = document.createElement('div');
+        otherBox.className = 'choice-other-input';
+        otherBox.innerHTML = `
+            <textarea rows="3" placeholder="Was soll ich stattdessen tun?"></textarea>
+            <div class="choice-other-row">
+                <span class="choice-other-hint">Enter schickt — Esc bricht den Task ab</span>
+                <button class="choice-other-send">Antworten</button>
+            </div>`;
+        el.appendChild(otherBox);
+        const field = otherBox.querySelector('textarea');
+        field.focus();
+        mark(otherIdx);
+        scrollToBottom();
+        const send = () => {
+            const text = field.value.trim();
+            if (!text) { field.focus(); return; }
+            // In der Bubble steht danach dein Text statt des Zeilenlabels — der Verlauf zeigt
+            // also, was du wirklich geantwortet hast, nicht bloß "etwas anderes".
+            rowEls[otherIdx].querySelector('.opt-label').textContent = text;
+            finish(`${OTHER_ANSWER_PREFIX} ${text}`, otherIdx);
+        };
+        // Eigener Handler, der hier stoppt: solange getippt wird, darf keine Ziffer eine
+        // Option auswählen und kein ↑/↓ durch die Liste springen.
+        field.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+            else if (e.key === 'Escape') { e.preventDefault(); finish('', -1); }
+        });
+        otherBox.querySelector('.choice-other-send').onclick = send;
+    };
+    const pick = (i) => { if (i === otherIdx) openOther(); else finish(choices[i], i); };
     rowEls.forEach((o, i) => {
-        o.onclick = () => finish(options[i], i);
+        o.onclick = () => pick(i);
         o.onmousemove = () => mark(i);
     });
     const onKey = (e) => {
+        // Ist das Freitextfeld einmal offen, ist der Task entweder beantwortet oder
+        // abgebrochen — dazwischen per Zifferntaste die Auswahl zu wechseln wäre ein
+        // versehentlicher Abschluss mitten im Tippen.
+        if (otherBox) {
+            if (e.key === 'Escape') { e.preventDefault(); finish('', -1); }
+            return;
+        }
         if (e.key === 'ArrowDown') { e.preventDefault(); mark(sel + 1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); mark(sel - 1); }
-        else if (e.key === 'Enter') { e.preventDefault(); finish(options[sel], sel); }
+        else if (e.key === 'Enter') { e.preventDefault(); pick(sel); }
         else if (e.key === 'Escape') { e.preventDefault(); finish('', -1); }
         else if (/^[1-9]$/.test(e.key)) {
             const i = parseInt(e.key, 10) - 1;
-            if (i < rowEls.length) { e.preventDefault(); finish(options[i], i); }
+            if (i < rowEls.length) { e.preventDefault(); pick(i); }
         }
     };
     document.addEventListener('keydown', onKey);

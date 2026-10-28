@@ -570,6 +570,68 @@ body {
 }
 .question-option.selected .opt-num { background: var(--accent); color: #1a1a2e; }
 .question-option .opt-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Beantwortete Wahl: die Zeile darf umbrechen — bei "Nein, etwas anderes" steht darin der
+   ganze Freitext des Nutzers, und der soll im Verlauf lesbar bleiben, nicht abgeschnitten. */
+.choice-bubble.answered .question-option.chosen .opt-label {
+  white-space: normal;
+  overflow: visible;
+}
+
+/* Ausweg-Zeile "Nein, etwas anderes" (immer die letzte): bewusst als Randzeile gestrichelt —
+   sie ist keine weitere Inhaltsoption, sondern der Weg, wenn keine der Optionen passt. */
+.choice-bubble .question-option.choice-other {
+  margin-top: 6px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-dim);
+}
+.choice-bubble .question-option.choice-other .opt-num {
+  background: transparent;
+  border: 1px solid var(--border);
+}
+.choice-bubble .question-option.choice-other.selected {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.choice-bubble.answered .question-option.choice-other.chosen {
+  border-style: solid;
+  color: var(--text);
+}
+
+/* Freitextfeld, das die Ausweg-Zeile in der Bubble aufmacht. */
+.choice-bubble .choice-other-input { margin-top: 8px; }
+.choice-bubble .choice-other-input textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  resize: vertical;
+}
+.choice-bubble .choice-other-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+}
+.choice-bubble .choice-other-hint { font-size: 13px; color: var(--text-dim); }
+.choice-bubble .choice-other-send {
+  padding: 7px 16px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--accent);
+  color: #1a1a2e;
+}
+.choice-bubble .choice-other-send:hover { opacity: 0.85; }
 
 #question-buttons {
   display: flex;

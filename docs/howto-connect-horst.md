@@ -217,6 +217,11 @@ Quelle der Wahrheit: `src/ipc.rs`, Enums `ElectronMsg` (Client→Server) und `Ba
 // Antwort auf eine Rückfrage liefern (Antwort auf question_request)
 {"type":"answer","id":"task-1","value":"Ja"}
 
+// Antwort, wenn KEINE der options passt — das Chat-Fenster hängt seit 0.1.245 an jede
+// Auswahl-Frage die letzte Zeile "Nein, etwas anderes" und schickt den dort getippten
+// Freitext mit diesem Vorsatz (sagt dem Modell, dass keine seiner Optionen gemeint ist):
+{"type":"answer","id":"task-1","value":"Keine der Optionen passt. Stattdessen: mach lieber X ohne Y"}
+
 // Task abbrechen
 {"type":"cancel","id":"task-1"}
 
@@ -450,7 +455,7 @@ ls -lt ~/tmp/horst-bg-*.log | head -5
 - **Token-Streaming**: `token`-Nachrichten kommen fortlaufend — die KI antwortet live.
 - **Tool-Approval**: Bei `tool_request` musst du `approve` senden, bevor das Tool ausgeführt wird.
 - **Passwort-Anfrage**: Bei `password_request` musst du `{"type":"password",...}` senden, sonst hängt der Task (300s Timeout im Runner, danach FEHLER).
-- **Rückfrage**: Bei `question_request` musst du `{"type":"answer",...}` senden (einen der `options`-Werte, oder Freitext falls `options` leer ist), sonst hängt der Task ebenso.
+- **Rückfrage**: Bei `question_request` musst du `{"type":"answer",...}` senden (einen der `options`-Werte, oder Freitext falls `options` leer ist), sonst hängt der Task ebenso. Eine leere Antwort ist kein Freitext, sondern der Abbruchfall: der Runner meldet sie dem Modell als "Keine Antwort erhalten (Nutzer hat abgebrochen oder Zeitüberschreitung)". Seit 0.1.245 zeigt das Chat-Fenster deshalb in jeder Auswahl-Frage zusätzlich die Zeile "Nein, etwas anderes" (immer die letzte, auch per Zifferntaste erreichbar) und schickt den dort getippten Text als `Keine der Optionen passt. Stattdessen: …` — ein eigener Client sollte genauso antworten, wenn ihm die vorgegebenen `options` nicht passen.
 - **Done**: `done` signalisiert das Ende einer Aufgabe. Danach ist die Antwort final.
 - **cancel**: `{"type":"cancel","id":...}` bringt genau eine `done`-Meldung mit dem Text `Abgebrochen.` — sofort, ohne auf die laufende Modell-Runde zu warten. Seit 0.1.244 wird der Task dabei nicht mehr an seinem aktuellen Await-Punkt abgewürgt, sondern verlässt über dasselbe Abbruch-Flag die Modell-Runde (der Stream wird verworfen, ein laufender `run_shell`-Kindprozess wird beendet, eine ausstehende Genehmigung/Rückfrage/Passwort-Anfrage wird geschlossen) und schließt normal ab: Denk-Sätze im FactStore, ein assistant-Turn im Verlauf, Token-Meldungen. Ein Client kann danach also noch `usage`-Meldungen für Nebenaufrufe sehen, die erst nach dem `done` fertig wurden. Nur wenn der Task sich 20 s lang nicht abmeldet, wird er hart abgewürgt (Server-Log: "hat den Abbruch … nicht erreicht"). `ClearHistory` würgt weiter hart ab — dort soll der Verlauf gerade nicht neu beschrieben werden.
 - **Error**: `error` mit `ok:false` bedeutet ein Tool-Fehler. Die KI kann darauf reagieren.
