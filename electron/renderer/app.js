@@ -692,7 +692,7 @@ window.horst.onMessage((msg) => {
                     const el = document.createElement('div');
                     el.className = 'message horst';
                     el.style.fontFamily = 'monospace';
-                    el.style.fontSize = '12px';
+                    el.style.fontSize = '14px';
                     el.style.color = msg.ok ? 'var(--success)' : 'var(--danger)';
                     el.textContent = msg.output;
                     messages.appendChild(el);

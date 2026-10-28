@@ -344,7 +344,7 @@ body {
 
 .tool-output-collapsed {
   font-family: monospace;
-  font-size: 13px;
+  font-size: 14px;
 }
 .tool-output-collapsed summary {
   cursor: pointer;
@@ -374,7 +374,7 @@ body {
 
 .tool-request .tool-command {
   font-family: monospace;
-  font-size: 13px;
+  font-size: 14px;
   color: #f9e2af;
   background: #1a1a0a;
   padding: 6px 10px;
@@ -385,7 +385,7 @@ body {
 }
 
 .tool-request .tool-reason {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-dim);
   margin-bottom: 8px;
 }
@@ -406,7 +406,7 @@ body {
 .btn-approve:hover, .btn-deny:hover { opacity: 0.85; }
 
 .thinking-text {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-dim);
   font-style: italic;
   margin-bottom: 6px;
@@ -711,7 +711,7 @@ body {
   border-top: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: 13px;
   flex-shrink: 0;
   user-select: none;
 }
@@ -727,7 +727,7 @@ body {
   border-top: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 14px;
   font-style: italic;
   flex-shrink: 0;
   cursor: pointer;
@@ -757,7 +757,7 @@ body {
   border-top: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 14px;
   font-style: italic;
   line-height: 1.45;
   flex-shrink: 0;
