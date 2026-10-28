@@ -1,7 +1,7 @@
 /// WebSocket-Server: Horst-Backend kommuniziert mit Electron (und ggf. weiteren IPC-Clients
 /// wie Analyse-/Debug-Tools) über JSON-Nachrichten. Vollständiges, aktuelles Protokoll:
 /// siehe `ElectronMsg`/`BackendMsg` unten sowie `docs/howto-connect-horst.md`.
-/// Jede ausgehende Nachricht trägt zusätzlich ein `seq`-Feld (monoton, global) zur
+/// Jede ausgehende Nachricht trägt zusätzlich ein `seq`-Feld (monoton, pro Verbindung) zur
 /// zweifelsfreien Reihenfolge-Rekonstruktion (siehe `BackendMsg::to_json`).
 
 use anyhow::Result;
@@ -190,14 +190,19 @@ pub struct SkillEntry {
     pub content: String,
 }
 
-/// Monoton steigende Sequenznummer, global über alle Nachrichten und Verbindungen hinweg —
-/// erlaubt jedem IPC-Client, die Zustellreihenfolge zweifelsfrei zu rekonstruieren, auch
-/// wenn Nachrichten aus mehreren Quellen (Broadcast + D-Bus-Signal) zeitlich ineinanderlaufen.
-static SEQ_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
+/// Sequenznummer pro IPC-Verbindung, beginnend bei 1 — siehe `to_json`.
+///
+/// Bewusst kein globaler Zähler: der war es vorher, wurde aber von jeder Verbindung
+/// einzeln verbraucht (der Sink-Task läuft pro Verbindung), sah jede Verbindung für
+/// dieselbe Nachricht eine andere Nummer, und Lücken waren Normalzustand — Verlust war
+/// damit nicht erkennbar.
 impl BackendMsg {
-    pub fn to_json(&self) -> String {
-        let seq = SEQ_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    /// `seq` ist die Stellung dieser Nachricht im Strom DER Verbindung, die sie gerade
+    /// ausschickt. Normalerweise rückt sie um genau 1; überspringt die Verbindung
+    /// Nachrichten (zu langsamer Client), rückt sie um die Anzahl der Übersprungenen —
+    /// eine Lücke in der eigenen Folge sagt einem Client also, dass ihm Meldungen fehlen,
+    /// und ihre Größe sagt, wie viele.
+    pub fn to_json(&self, seq: u64) -> String {
         match serde_json::to_value(self) {
             Ok(serde_json::Value::Object(mut map)) => {
                 map.insert("seq".to_string(), serde_json::Value::from(seq));
@@ -399,7 +404,28 @@ async fn handle_connection(
     // über D-Bus oder die UI gestartet wurde.
     let sink_task = {
         tokio::spawn(async move {
-            while let Ok(msg) = broadcast_rx.recv().await {
+            // Nummer nur für diese Verbindung (siehe `BackendMsg::to_json`).
+            let mut conn_seq: u64 = 1;
+            loop {
+                let msg = match broadcast_rx.recv().await {
+                    Ok(msg) => msg,
+                    // Der Client war zu langsam und hat Meldungen im Rückstau verloren.
+                    // `while let Ok(..)` ließ den Task hier still enden: die Verbindung
+                    // blieb offen, der Client bekam ab da nichts mehr zu sehen. Nach
+                    // `Lagged` ist der Empfänger weiter brauchbar (er springt auf die
+                    // nächste Meldung) — also weiterzuhören, aber im Log sichtbar, und die
+                    // Lücke in der eigenen Zählung dem Client zeigen.
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(
+                            "IPC-Empfang rückständig: {skipped} Meldungen übersprungen \
+                             (Client zu langsam) — Empfang läuft weiter"
+                        );
+                        conn_seq += skipped;
+                        continue;
+                    }
+                    // Kanal geschlossen, es gibt nichts mehr zu empfangen (alle Sender weg).
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
                 if let Some((_conn, iface_ref)) = &dbus_registration {
                     let ctxt = iface_ref.signal_context();
                     match &msg {
@@ -416,7 +442,8 @@ async fn handle_connection(
                         _ => {}
                     }
                 }
-                let json = msg.to_json();
+                let json = msg.to_json(conn_seq);
+                conn_seq += 1;
                 if sink.send(Message::Text(json.into())).await.is_err() {
                     break;
                 }

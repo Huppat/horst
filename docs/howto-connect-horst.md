@@ -244,10 +244,13 @@ Quelle der Wahrheit: `src/ipc.rs`, Enums `ElectronMsg` (Client→Server) und `Ba
 
 ### Server → Client (Nachrichten empfangen)
 
-Jede Nachricht trägt zusätzlich ein `seq`-Feld (monoton steigende, globale Sequenznummer) —
-damit lässt sich die Zustellreihenfolge bei mehreren Quellen (Broadcast + D-Bus-Signal)
-zweifelsfrei rekonstruieren, unabhängig von Timing-Zufällen beim Empfang. In den Beispielen
-unten der Übersicht halber weggelassen.
+Jede Nachricht trägt zusätzlich ein `seq`-Feld — die Stellung dieser Nachricht im Strom
+**deiner** Verbindung (monoton, beginnend bei 1, pro Verbindung unabhängig nummeriert).
+Normalerweise rückt sie um genau 1; überspringt das Backend Meldungen für dich, weil dein
+Empfang zu langsam war, rückt sie um die Anzahl der Übersprungenen. Eine Lücke in deiner
+eigenen Folge bedeutet also: dir fehlen Meldungen, und ihre Größe sagt dir, wie viele.
+Vergleichbar über Verbindungen hinweg sind die Nummern nicht. In den Beispielen unten der
+Übersicht halber weggelassen.
 
 ```json
 // Spiegelt eine eingehende chat-Nachricht an ALLE Clients (auch den sendenden) —
@@ -449,7 +452,7 @@ ls -lt ~/tmp/horst-bg-*.log | head -5
 - **Error**: `error` mit `ok:false` bedeutet ein Tool-Fehler. Die KI kann darauf reagieren.
 - **round_start mit Grund**: `round_start` trägt ein `reason`-Feld (`pending_question` oder `no_tool_used`) — ein Client sieht damit nicht nur DASS retryt wurde, sondern WARUM.
 - **chat_echo**: Die eingehende `chat`-Nachricht wird zusätzlich als `chat_echo` an ALLE Clients gespiegelt — ein zweiter verbundener Client (Sniffer, Analyse-Tool) sieht damit auch den ursprünglichen Prompt-Text, nicht nur die Antwort-Ereignisse danach.
-- **seq**: Jede Server→Client-Nachricht trägt eine monoton steigende, globale Sequenznummer — erlaubt zweifelsfreie Reihenfolge-Rekonstruktion unabhängig von Timing-Zufällen beim Empfang.
+- **seq**: Stellung der Nachricht im Strom der jeweiligen Verbindung (monoton, pro Verbindung ab 1). Eine Lücke in der eigenen Folge zeigt verlorene Meldungen an, ihre Größe deren Anzahl — seit 0.1.242, davor war der Zähler global und wurde von jeder Verbindung einzeln verbraucht, wodurch Lücken Normalzustand waren und nichts über Verlust aussagten.
 - **dialect_warning**: Provider-Dialekt-Auffälligkeiten (z.B. Reasoning-Text landet im falschen Feld) sind jetzt auch über IPC sichtbar, nicht nur im Server-Log.
 - **compaction_event**: Jede Kontext-Verdichtung ist jetzt über IPC sichtbar — inklusive alter und neuer Zusammenfassung. Wichtig, weil dieselbe schwache lokale KI, die Horst ohnehin bedient, hier selbst entscheidet, was aus dem Verlauf erhalten bleibt; `failed:true` zeigt, wenn das schiefging und der Verlauf ungebremst weiterwächst.
 - **Kein Zustand bei Neuverbindung über IPC**: Der Broadcast-Kanal ist weiterhin reines Forward-Only — ein Client, der sich mitten in einem laufenden Task verbindet, bekommt darüber keinen Snapshot gepusht. Das ist bewusst nicht extra gebaut: `horst_llm_recent.jsonl` (siehe nächster Punkt) lässt sich jederzeit direkt lesen und zeigt den aktuellen Stand, ohne dass der Server dafür Zustand vorhalten oder pushen müsste.
