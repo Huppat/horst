@@ -184,6 +184,12 @@ const ACTION_SUMMARY_MAX_ITEMS: usize = 50;
 const ACTION_COMMAND_MAX_CHARS: usize = 500;
 const ACTION_FILE_MAX_CHARS: usize = 500;
 
+/// Wie viele Aktions-Protokolle der Zusammenfassungs-Aufruf (`refresh_state_summary`)
+/// vorgelegt bekommt. Der System-Prompt für die eigentliche Arbeit zeigt nur 5 —
+/// die Zusammenfassung muss weiter zurückreichen, weil sie der einzige Ort ist, der
+/// Belege über eine Verdichtung hinüberretten kann.
+const STATE_ACTION_NOTES: usize = 8;
+
 /// Baut die kompakte Aktions-Zusammenfassung, die ans Task-Ende in die persistente
 /// Conversation geschrieben wird (NICHT an die UI). Damit weiß der nächste Task, welche
 /// Dateien angefasst und welche Befehle ausgeführt wurden — der finale Antworttext
@@ -1039,10 +1045,27 @@ impl Runner {
     /// (20.07.2026): Nach einem Neustart blieb der Verlauf kurz, es kam nie wieder eine
     /// Verdichtung, und die eine Zusammenfassung von Stunden zuvor wurde über eine Stunde
     /// lang unverändert weitergereicht — samt einer darin gelandeten Falschbehauptung.
+    ///
+    /// Der Nachweis der geleisteten Arbeit kommt aus dem Aktions-Protokoll, nicht aus dem
+    /// Antworttext. Live belegt 2026-10-28 (Doom-Klon): hier war `turns_for_model()` die
+    /// Grundlage — genau die View, der die Aktions-Protokolle entfernt sind. Ein Task, der
+    /// mit einem Werkzeugaufruf endet, hat darin gar keinen Inhalt mehr ("(ohne Textantwort
+    /// beendet)"). Zusammen mit der Anweisung "behaupte nichts, was der Verlauf nicht
+    /// belegt" blieb dem Modell damit nur, den ganzen Arbeitsstand zu streichen: im Fenster
+    /// stand "Fertig und belegt: Nichts … der Startpunkt ist buchstäblich bei Null", und
+    /// der Plan rückte auf Schritt 1 zurück. Die Belege standen die ganze Zeit in derselben
+    /// Datei — als Aktions-Protokoll, das `recent_action_notes` liefert.
     async fn refresh_state_summary(&self) {
-        let (existing, turns) = {
+        let (existing, turns, action_notes) = {
             let c = self.conv.lock().unwrap();
-            (c.summary.clone(), c.turns_for_model())
+            (
+                c.summary.clone(),
+                c.turns_for_model(),
+                // Mehr Notizen als der System-Prompt zeigt (5): die Zusammenfassung ist der
+                // einzige Ort, der die Belege über eine Verdichtung hinüberretten kann —
+                // nach ihr sind die zugehörigen Turns weg.
+                c.recent_action_notes(STATE_ACTION_NOTES),
+            )
         };
         if turns.is_empty() {
             return;
@@ -1061,8 +1084,19 @@ impl Runner {
             .map(plan::TaskPlan::render)
             .unwrap_or_else(|| "(kein Plan gesetzt)".to_string());
 
+        // Die Belege selbst: Horsts eigene Aufzeichnung ausgeführter Aktionen, ohne den
+        // Marker "[Aktionen dieses Tasks …]" — das Format soll das Modell nicht nachahmen
+        // können (siehe `turns_for_model`).
+        let actions = if action_notes.is_empty() {
+            "(keine Aktionen protokolliert)".to_string()
+        } else {
+            action_notes.join("\n")
+        };
+
         let prompt = format!(
             "Bisheriger Stand:\n{existing}\n\nArbeitsplan:\n{plan_state}\n\n\
+            Vom Runner protokollierte Aktionen (nachweislich ausgeführt, nicht vom Modell \
+            behauptet):\n{actions}\n\n\
             Gesprächsverlauf:\n{convo}\n\n\
             Schreibe den Stand der Aufgabe fort. Halte ERGEBNISSE fest, nicht \
             Tätigkeiten — also was jetzt gilt, nicht was unternommen wurde. Halte fest:\n\
@@ -1070,10 +1104,15 @@ impl Runner {
             - Was ist über dieses System herausgefunden worden (Versionen, Pfade, \
             fehlende Komponenten)\n\
             - Was steht als Nächstes an, was ist noch offen\n\
-            Behaupte NICHTS als erledigt, was der Verlauf nicht belegt. Übernimm auch \
-            aus dem bisherigen Stand nichts ungeprüft: Steht dort etwas, das dem \
-            Verlauf widerspricht, korrigiere es. Keine Aussagen darüber, ob deine \
-            eigenen Werkzeuge funktionieren.\n\
+            Der Aktions-Abschnitt oben ist die Aufzeichnung dessen, was tatsächlich \
+            ausgeführt wurde: was dort steht, gilt als erledigt und als belegt. \
+            Fehlender Antworttext ist KEIN Gegenbeweis — die meisten Tasks enden mit \
+            einem Werkzeugaufruf und ohne Antworttext.\n\
+            Nimm den bisherigen Stand unverändert auf, soweit ihn nichts Neues widerlegt. \
+            Streiche nichts daraus, nur weil der Gesprächsverlauf es nicht noch einmal \
+            zeigt. Behaupte NICHTS als erledigt, was weder der Aktions-Abschnitt noch der \
+            Verlauf belegt. Keine Aussagen darüber, ob deine eigenen Werkzeuge \
+            funktionieren.\n\
             Gib nur den Stand aus, ohne Einleitung."
         );
         let messages = vec![
