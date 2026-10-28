@@ -130,6 +130,10 @@ pub struct LlmClient {
     /// so bleiben auch Nebenaufrufe (Verdichtung, Fakten-Scan, Abschluss-Prüfung) und
     /// verworfene Retry-Runden in der Gesamtsumme, nicht nur die Haupt-Runde.
     usage_log: std::sync::Mutex<Vec<UsageInfo>>,
+    /// Setzt der Runner, sobald der Nutzer seinen Task abbricht: der Stream unten verlässt
+    /// die Schleife beim nächsten Schnipsel, statt die Antwort noch bis zum Ende zu lesen.
+    /// `None` bei Clients ohne Task-Zuordnung (Bildbeschreibung, eigenständige Nebenaufrufe).
+    abort_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl LlmClient {
@@ -175,7 +179,21 @@ impl LlmClient {
             network_policy,
             request_debug: RequestDebugLogger::new(workspace),
             usage_log: std::sync::Mutex::new(Vec::new()),
+            abort_flag: None,
         })
+    }
+
+    /// Dem Client das Abbruch-Flag seines Tasks geben — siehe `abort_flag`.
+    pub fn set_abort_flag(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.abort_flag = Some(flag);
+    }
+
+    /// Wurde der Task dieses Clients abgebrochen?
+    fn aborted(&self) -> bool {
+        self.abort_flag
+            .as_ref()
+            .map(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(false)
     }
 
     /// Eine vom Parser abgelehnte Modellantwort in eine eigene Debug-Datei schreiben
@@ -378,6 +396,18 @@ impl LlmClient {
         }
 
         'stream: loop {
+            // Manueller Task-Abbruch: hier wird er als erstes bemerkt. Vorher lief der
+            // Stream bis zum Ende weiter — der Nutzer hatte "Abgebrochen." im Fenster, aber
+            // das Modell schrieb noch seine ganze Antwort zu Ende (und die Tokens waren weg).
+            // Abbruch am nächsten Häppchen, die halbe Antwort wird dem Runner übergeben,
+            // der den Task darüber sauber abschließt (siehe `cancelled()` im Runner).
+            if self.aborted() {
+                tracing::warn!(
+                    "Modell-Stream verworfen: Task vom Nutzer abgebrochen \
+                     ({token_count} Häppchen bisher gelesen)"
+                );
+                break 'stream;
+            }
             let chunk = match response.chunk().await {
                 Ok(Some(b)) => b,
                 Ok(None) => break,

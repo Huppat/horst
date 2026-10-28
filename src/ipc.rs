@@ -633,6 +633,9 @@ async fn handle_connection(
             ElectronMsg::Cancel { id } => {
                 let _ = approvals.lock().unwrap().remove(&id);
                 let _ = questions.lock().unwrap().remove(&id);
+                // Ausstehende Passwort-Anfrage ebenfalls schließen: sonst steht der Runner
+                // bis zu seinem Timeout da und der Abbruch erreicht ihn nicht.
+                let _ = passwords.lock().unwrap().remove(&id);
                 // Markiert, dass die nächste Nutzernachricht auf einen
                 // manuellen Abbruch folgt — siehe Runner::new für die
                 // Sonderbehandlung dieses Falls.
@@ -643,13 +646,36 @@ async fn handle_connection(
                 if let Some(flag) = task_abort_flags.lock().unwrap().get(&id) {
                     flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
-                // Handle vor dem await holen — MutexGuard darf nicht über await hinaus leben.
-                let handle = running_tasks.lock().unwrap().remove(&id);
-                if let Some(h) = handle {
-                    h.abort();
+                // Handle bewusst stehen lassen, nicht entfernen: der Runner meldet sich am
+                // Ende selbst ab (siehe start_chat_task), und der Watchdog unten braucht den
+                // Eintrag, um zu sehen, ob der Task sich abgemeldet hat oder nicht.
+                let running = running_tasks.lock().unwrap().contains_key(&id);
+                if running {
+                    // Nicht mehr hart abwürgen. Der Runner sieht das Flag an seinen Prüfpunkten
+                    // (Schleifenanfang, nach der Modell-Antwort, im Modell-Stream) und beendet
+                    // den Task über denselben Abschluss-Pfad wie eine normale Antwort —
+                    // Denk-Sätze im FactStore und der assistant-Turn im Verlauf blieben so
+                    // erhalten, beides fiel beim harten Abbruch kommentarlos weg.
+                    let watchdog_id = id.clone();
+                    let watchdog_tasks = running_tasks.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(CANCEL_GRACE_SECS)).await;
+                        // Immer noch im Register: der Runner hat an keinem Prüfpunkt
+                        // reagiert und hängt vermutlich in einem blockierenden Aufruf.
+                        if let Some(h) = watchdog_tasks.lock().unwrap().remove(&watchdog_id) {
+                            warn!(
+                                "Task hat den Abbruch nach {CANCEL_GRACE_SECS}s nicht erreicht \
+                                 (hängt in einem blockierenden Aufruf) — hart abgewürgt"
+                            );
+                            h.abort();
+                        }
+                    });
+                    // Die einzige Done-Meldung für diesen Task: der Runner schickt seine
+                    // bei einem Abbruch bewusst nicht (siehe `finish_cancelled`), sonst
+                    // stünde "Abgebrochen." zweimal im Chat.
                     let _ = msg_tx.send(BackendMsg::Done {
                         id,
-                        text: "Abgebrochen.".to_string(),
+                        text: crate::agent::runner::CANCELLED_MESSAGE.to_string(),
                     });
                 }
                 info!("Task abgebrochen");
@@ -670,6 +696,10 @@ async fn handle_connection(
                         flag.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
+                // Hier bleibt der harte Abbruch (anders als bei `Cancel` unten): der
+                // Gesprächsverlauf wird direkt danach gelöscht, ein kooperativer Abschluss
+                // nach dem Vorbild von `finish_cancelled` würde ihn gerade wieder beschreiben
+                // — der Nutzer will genau das nicht.
                 for id in ids {
                     let handle = running_tasks.lock().unwrap().remove(&id);
                     if let Some(h) = handle {
@@ -701,6 +731,13 @@ async fn handle_connection(
 /// bereits bereinigt, aber die explizite Formulierung stößt einen wirklich frischen
 /// Denkvorgang an, statt bloß denselben (zuvor gescheiterten) Prompt erneut zu senden.
 const AUTO_REIGNITE_PREFIX: &str = "Neuer Versuch, gründlich von vorne: ";
+
+/// Wie lange ein abgebrochener Task Zeit hat, sich selbst abzumelden, bevor `Cancel` ihn
+/// hart abwürgt (siehe `ElectronMsg::Cancel`). So lang ein Prüfpunkt im Runner höchstens
+/// auf sich warten lassen darf: eine Modell-Antwort wird im Stream selbst abgebrochen, ein
+/// `run_shell` killt seinen Kindprozess über dasselbe Flag, eine ausstehende Genehmigung
+/// oder Rückfrage wird durch das Entfernen ihres Senders sofort erledigt.
+const CANCEL_GRACE_SECS: u64 = 20;
 
 /// Startet einen Task exakt wie eine Chat-Nachricht aus der Electron-UI: Text in
 /// die persistente Conversation eintragen, Runner erzeugen, in running_tasks

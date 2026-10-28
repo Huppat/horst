@@ -93,6 +93,12 @@ const MAX_TOOL_FAILURE_NUDGES: usize = 2;
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
     nicht weiter. Versuch es bitte nochmal oder sag mir, wie ich weitermachen soll.";
 
+/// Meldung für einen vom Nutzer manuell abgebrochenen Task. `pub(crate)`, weil ipc.rs
+/// sie sofort an die UI schickt und der Runner denselben Wortlaut in Verlauf und
+/// Model-History schreibt — zwei verschiedene Texte an zwei Stellen wären hier ein
+/// Programmierfehler, kein Gestaltungsunterschied.
+pub(crate) const CANCELLED_MESSAGE: &str = "Abgebrochen.";
+
 /// Anweisung, die bei aktiviertem Plan-Modus für den ganzen Task an die System-
 /// Nachricht angehängt wird (temporary_instruction, wie plan_reminder).
 const PLAN_MODE_INSTRUCTION: &str = "Plan-Modus: ZUERST einzeln Klärungsfragen \
@@ -674,7 +680,7 @@ impl Runner {
         validate::check_exhaustivity();
 
         let api_url = format!("{}{}", config.api_base, config.api_path);
-        let client = LlmClient::new(
+        let mut client = LlmClient::new(
             api_url,
             config.api_key.clone(),
             config.model.clone(),
@@ -686,6 +692,10 @@ impl Runner {
             NetworkPolicy::new(config.whitelist.clone(), config.blacklist.clone()),
             workspace,
         )?;
+        // Dasselbe Flag, das unten die Shell-Kindprozesse killt, jetzt auch im Modell-Client:
+        // ein Abbruch soll nicht nur den laufenden Befehl beenden, sondern auch die gerade
+        // laufende Modell-Anfrage beenden — sonst liest der Stream die Antwort noch zu Ende.
+        client.set_abort_flag(task_abort.clone());
 
         // Verlauf + Gedächtnis-Index aus dem geteilten Zustand lesen. Der aktuelle
         // User-Turn wurde von ipc.rs bereits an die Conversation angehängt.
@@ -1459,6 +1469,43 @@ impl Runner {
         Ok(())
     }
 
+    /// Abschluss-Pfad für einen vom Nutzer manuell abgebrochenen Task.
+    ///
+    /// Vorher gab es diesen Weg nicht: `Cancel` hat den Task-Task per `JoinHandle::abort()`
+    /// an seinem aktuellen Await-Punkt abgewürgt, damit fiel der ganze Runner mitsamt
+    /// seinem Zustand einfach weg — keine Denk-Sätze im FactStore (`commit_thought_facts`),
+    /// kein assistant-Turn in der Conversation (was in dieser Task-Runde schon getan wurde,
+    /// fehlte ab da für den nächsten Task), keine Token-Meldungen der Nebenaufrufe.
+    ///
+    /// Bewusst NICHT einfach `finish_task(.., give_up: false)`:
+    /// - Done wird nicht geschickt — `ipc.rs` meldet "Abgebrochen." sofort, damit das
+    ///   Fenster nicht nach einer Modell-Runde wartet. Zwei Done für denselben Task wäre
+    ///   eine doppelte Meldung im Chat.
+    /// - Keine Abschluss-Prüfung (`assess_completion`): die würde den FactStore leeren,
+    ///   wenn das Modell "Abgebrochen." als erledigt liest — dabei hat der Nutzer die
+    ///   Aufgabe mitten drin gestoppt, ihre Fakten müssen für einen späteren Anlauf bleiben.
+    ///   Kostet außerdem eine Modell-Anfrage für etwas, das gerade gestoppt wurde.
+    /// - Keine Verdichtung: vertagt sich von selbst auf den nächsten Task.
+    async fn finish_cancelled(&mut self, conversation_text: &str) -> Result<()> {
+        self.commit_thought_facts();
+        self.history
+            .commit_final_text(CANCELLED_MESSAGE.to_string(), self.last_reasoning.take());
+        {
+            let mut c = self.conv.lock().unwrap();
+            c.push_assistant(conversation_text);
+            let _ = c.save();
+        }
+        self.flush_usage(false);
+        warn!("Task manuell abgebrochen — Abschluss-Pfad gelaufen (Denk-Sätze, Verlauf, Tokens)");
+        Ok(())
+    }
+
+    /// Wurde dieser Task vom Nutzer abgebrochen? Prüft das Flag, das `ipc.rs` bei
+    /// `Cancel` setzt — dasselbe Flag, das schon die Shell-Kindprozesse killt.
+    fn cancelled(&self) -> bool {
+        self.task_abort.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Token-Zählung aller Modell-Anfragen seit der letzten Meldung an die UI geben.
     ///
     /// Der Client führt Buch über jede Anfrage, die er gemacht hat (`take_usage_log`) —
@@ -1551,11 +1598,44 @@ impl Runner {
         // gescheiterten Versuch zu überladen (Nutzer-Feedback 2026-07-11).
         let mut retry_streak: usize = 0;
 
+        // Verlaufstext für einen manuellen Abbruch: die bis dahin protokollierten Aktionen,
+        // damit der nächste Task weiß, was in dieser Aufgabe schon getan wurde — genau wie
+        // bei einer normalen Antwort. Ohne diesen Text fehlt dem nächsten Task die halbe
+        // Arbeit, die der abgebrochene Task schon geleistet hat.
+        let cancelled_conv_text = |files: &[String], commands: &[String]| -> String {
+            match action_summary(files, commands) {
+                Some(a) => format!("{CANCELLED_MESSAGE}\n\n{a}"),
+                None => CANCELLED_MESSAGE.to_string(),
+            }
+        };
+
         loop {
+            // Manueller Abbruch: an jedem Prüfpunkt dieser Schleife wird der Task über
+            // denselben Abschluss-Pfad beendet wie eine normale Antwort (Denk-Sätze im
+            // FactStore, assistant-Turn im Verlauf, Token-Meldungen). Vorher wurde er
+            // stattdessen per `JoinHandle::abort()` abgewürgt und dieser Abschluss fiel
+            // komplett weg — siehe `finish_cancelled`.
+            if self.cancelled() {
+                let conv_text = cancelled_conv_text(&files_touched, &commands_run);
+                self.finish_cancelled(&conv_text).await?;
+                return Ok(());
+            }
+
             // Merken, BEVOR chat_with_recovery die Instruktion per `.take()` konsumiert —
             // nur so lässt sich hinterher feststellen, ob diese Runde damit angestoßen wurde.
             let had_pending_question = self.pending_question_instruction.is_some();
             let response = self.chat_with_recovery(&tools).await?;
+
+            // Zweiter Prüfpunkt: der Abbruch kam mitten in dieser Modell-Runde. Die halbe
+            // Antwort wird nicht mehr ausgewertet — kein Werkzeug wird angestoßen, kein Text
+            // gilt als Ergebnis, aber der Denktext dieser Runde geht in den FactStore.
+            if self.cancelled() {
+                self.record_reasoning(response.reasoning);
+                self.flush_usage(response.usage.is_some());
+                let conv_text = cancelled_conv_text(&files_touched, &commands_run);
+                self.finish_cancelled(&conv_text).await?;
+                return Ok(());
+            }
 
             // Denktext dieser Runde: der Rohtext wird nur an den assistant-Turn dieser
             // Runde gehängt (per `.take()` bei den commit_-Aufrufen), der DENK-SATZ geht
@@ -2172,7 +2252,10 @@ impl Runner {
         };
 
         let empty_content = response.content.as_deref().map_or(true, |c| c.trim().is_empty());
-        if empty_content && response.tool_calls.is_empty() {
+        // `cancelled()` hier, nicht erst in der Schleife oben: ein abgebrochener Task bringt
+        // eine halbe (oder leere) Modellantwort mit — die wie eine echte Leere zu behandeln
+        // und identisch neu anzufragen, würde nach dem Abbruch noch eine Anfrage rausjagen.
+        if empty_content && response.tool_calls.is_empty() && !self.cancelled() {
             self.client.dump_invalid_response(&format!(
                 "leere Modellantwort: kein Text, keine Tool-Calls, finish_reason={:?}",
                 response.finish_reason

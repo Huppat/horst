@@ -282,6 +282,9 @@ Vergleichbar über Verbindungen hinweg sind die Nummern nicht. In den Beispielen
 // Task abgeschlossen
 {"type":"done","id":"task-1","text":"Die Datei wurde erstellt."}
 
+// Task vom Nutzer abgebrochen (auf "cancel" hin; genau eine done-Meldung pro Task)
+{"type":"done","id":"task-1","text":"Abgebrochen."}
+
 // Fehler
 {"type":"error","id":"task-1","message":"FEHLER: Datei nicht gefunden"}
 
@@ -449,6 +452,7 @@ ls -lt ~/tmp/horst-bg-*.log | head -5
 - **Passwort-Anfrage**: Bei `password_request` musst du `{"type":"password",...}` senden, sonst hängt der Task (300s Timeout im Runner, danach FEHLER).
 - **Rückfrage**: Bei `question_request` musst du `{"type":"answer",...}` senden (einen der `options`-Werte, oder Freitext falls `options` leer ist), sonst hängt der Task ebenso.
 - **Done**: `done` signalisiert das Ende einer Aufgabe. Danach ist die Antwort final.
+- **cancel**: `{"type":"cancel","id":...}` bringt genau eine `done`-Meldung mit dem Text `Abgebrochen.` — sofort, ohne auf die laufende Modell-Runde zu warten. Seit 0.1.244 wird der Task dabei nicht mehr an seinem aktuellen Await-Punkt abgewürgt, sondern verlässt über dasselbe Abbruch-Flag die Modell-Runde (der Stream wird verworfen, ein laufender `run_shell`-Kindprozess wird beendet, eine ausstehende Genehmigung/Rückfrage/Passwort-Anfrage wird geschlossen) und schließt normal ab: Denk-Sätze im FactStore, ein assistant-Turn im Verlauf, Token-Meldungen. Ein Client kann danach also noch `usage`-Meldungen für Nebenaufrufe sehen, die erst nach dem `done` fertig wurden. Nur wenn der Task sich 20 s lang nicht abmeldet, wird er hart abgewürgt (Server-Log: "hat den Abbruch … nicht erreicht"). `ClearHistory` würgt weiter hart ab — dort soll der Verlauf gerade nicht neu beschrieben werden.
 - **Error**: `error` mit `ok:false` bedeutet ein Tool-Fehler. Die KI kann darauf reagieren.
 - **round_start mit Grund**: `round_start` trägt ein `reason`-Feld (`pending_question` oder `no_tool_used`) — ein Client sieht damit nicht nur DASS retryt wurde, sondern WARUM.
 - **chat_echo**: Die eingehende `chat`-Nachricht wird zusätzlich als `chat_echo` an ALLE Clients gespiegelt — ein zweiter verbundener Client (Sniffer, Analyse-Tool) sieht damit auch den ursprünglichen Prompt-Text, nicht nur die Antwort-Ereignisse danach.
