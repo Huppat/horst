@@ -42,7 +42,10 @@ fn is_blacklisted(model: &str) -> bool {
 /// gegen den echten Fall getestet). Bewusst KEIN reines Token-/Zeit-Limit, damit
 /// legitime lange Antworten (z.B. große Dateien) nicht abgeschnitten werden —
 /// `window` bleibt fensterbegrenzt, damit der Check bei solchen Antworten trotzdem
-/// O(1) bleibt. Für Antwort-Text und Denktext getrennt aufgerufen (zwei Fenster).
+/// O(1) bleibt.
+///
+/// Zuständig seit 0.1.246 nur noch für den **Antwort**text. Der Zähler selbst taugt auch
+/// für den Denktext — nur diese Maße taugen dort nicht (siehe `ReasoningLoopWatch` unten).
 fn repeat_loop_hit(window: &mut String, text: &str) -> bool {
     const REPEAT_NGRAM_CHARS: usize = 20;
     const REPEAT_WINDOW_CHARS: usize = 500;
@@ -53,22 +56,117 @@ fn repeat_loop_hit(window: &mut String, text: &str) -> bool {
     if window_len > REPEAT_WINDOW_CHARS {
         *window = window.chars().skip(window_len - REPEAT_WINDOW_CHARS).collect();
     }
-    if window.chars().count() < REPEAT_WINDOW_CHARS {
+    if window_len < REPEAT_WINDOW_CHARS {
         return false;
     }
 
     let window_chars: Vec<char> = window.chars().collect();
+    ngram_wiederholung(&window_chars, REPEAT_NGRAM_CHARS, REPEAT_MIN_HITS)
+}
+
+/// Zählt N-Gramme im Fenster und meldet, ob eines `min_hits`-mal vorkommt.
+/// `window` muss mindestens `ngram` Zeichen lang sein.
+fn ngram_wiederholung(window: &[char], ngram: usize, min_hits: usize) -> bool {
     let mut counts: std::collections::HashMap<&[char], usize> =
         std::collections::HashMap::new();
-    for start in 0..=(window_chars.len() - REPEAT_NGRAM_CHARS) {
-        let gram = &window_chars[start..start + REPEAT_NGRAM_CHARS];
+    for start in 0..=(window.len() - ngram) {
+        let gram = &window[start..start + ngram];
         let count = counts.entry(gram).or_insert(0);
         *count += 1;
-        if *count >= REPEAT_MIN_HITS {
+        if *count >= min_hits {
             return true;
         }
     }
     false
+}
+
+/// Wiederholungserkennung für den **Denk**text — eigener Wächter, weil die Maße der
+/// Antwort-Prüfung dort nachweislich falsch anschlagen.
+///
+/// Live belegt 2026-10-28 (Doom-Klon, lokales qwen3): `repeat_loop_hit` traf im Denktext
+/// den Redewendungs-Fetzen " in Zeile 15, Spalte" viermal innerhalb von 500 Zeichen und
+/// würgte die Runde kurz vor dem Tool-Call ab — dieselbe Anfrage lieferte direkt danach
+/// `edit_file` und eine richtige Antwort. Übrig blieb eine Modellantwort ohne Text und
+/// ohne Tool-Call, im Fenster: "Meine letzte Antwort kam leer zurück".
+///
+/// Der Test selbst ist derselbe N-Gramm-Zähler wie beim Antworttext — nur andere Maße.
+/// Die Maße sind durchgemessen, nicht geschätzt (Wegwerfprogramm außerhalb vom Repo,
+/// Fütterung in Häppchen wie im echten Stream) an elf Textformen: vier echte
+/// Schleifenformen (wortgleich / Worttausch pro Zyklus / mit Versatz / nur kurze Fetzen)
+/// und sieben legitime Denkformen (Gitterkoordinaten-Prosa, Zeilen-Aufzählung,
+/// Leveltabelle, freier Fließtext, Muster mit steigenden Zahlen, Prosa mit Zitaten,
+/// Prosa, die denselben Code-Ausschnitt im Wortlaut wieder aufgreift).
+///
+///   - Alle vier Schleifen treffen bis Gram 600 hinauf. Ein großer Gram ist hier nicht zu
+///     groß, weil eine Denk-Schleife den ganzen Zyklus wiederholt, nicht nur einen Fetzen
+///     daraus — und der Zyklus ist länger als 600 Zeichen.
+///   - Alle sieben legitimen Formen bleiben ruhig. Gram 120 fiel trotzdem durch: Denkprosa,
+///     die denselben 65-Zeichen-Code-Ausschnitt dreißig Mal zitiert, hat darin ein
+///     120-Zeichen-Abschnitt viermal stehen. Ab 160 nicht mehr.
+///   - Kleinere Fenster (1.200, 2.400) lassen dagegen die Gitterkoordinaten-Prosa nicht
+///     durch: bei wenig Text im Fenster reicht ein Zufallstreffer.
+///
+/// Das Fenster muss erst voll sein, bevor überhaupt geprüft wird — eine Schleife kann
+/// frühestens bei 4.000 Denk-Zeichen (grob 1.000 Tokens) gestoppt werden. Das ist der
+/// eigentliche Unterschied zum alten Verhalten: dort stand der Abbruch bei 500 Zeichen,
+/// mitten in einer Antwort, die gerade gut wurde.
+#[derive(Default)]
+struct ReasoningLoopWatch {
+    /// Rollierendes Fenster des Denktextes.
+    window: String,
+    /// Zeichen im Fenster — wird mitgezählt, damit nicht bei jedem Häppchen neu ausgezählt
+    /// werden muss.
+    laenge: usize,
+    /// Seit der letzten Prüfung hinzugekommene Zeichen.
+    seit_pruefung: usize,
+}
+
+/// Länge der zu zählenden Abschnitte, achtmal so lang wie beim Antworttext (20): im
+/// Denktext kommen kurze Abschnitte ständig wieder vor — " in Zeile 15, Spalte",
+/// Dateinamen, "Feld 7: Wand" — und vier Treffer davon sind in 500 Zeichen normal.
+const REASONING_REPEAT_NGRAM_CHARS: usize = 160;
+/// Rollierendes Denk-Fenster, deutlich größer als das Antwort-Fenster (500): die falschen
+/// Treffer kamen alle in den ersten 500 Denk-Zeichen. Volles Fenster heißt hier erst, dass
+/// vier identische 160-Zeichen-Abschnitte über 4.000 Zeichen verteilt wirklich vorkommen.
+const REASONING_REPEAT_WINDOW_CHARS: usize = 4_000;
+const REASONING_REPEAT_MIN_HITS: usize = 4;
+/// Die Prüfung läuft nicht bei jedem Häppchen, sondern alle so viele neue Zeichen.
+const REASONING_REPEAT_CHECK_CHARS: usize = 200;
+
+impl ReasoningLoopWatch {
+    /// Denk-Häppchen anfüttern. True, sobald ein Abschnitt im Fenster oft genug vorkommt.
+    ///
+    /// Kosten (gemessen, längster nicht-treffender Fall): ~0,3 s für 23.000 Denk-Zeichen,
+    /// verteilt über den Stream — der Stream selbst dauert um ein Vielfaches länger.
+    fn push(&mut self, text: &str) -> bool {
+        let added = text.chars().count();
+        if added == 0 {
+            return false;
+        }
+        self.window.push_str(text);
+        self.laenge += added;
+        if self.laenge > REASONING_REPEAT_WINDOW_CHARS {
+            self.window = self
+                .window
+                .chars()
+                .skip(self.laenge - REASONING_REPEAT_WINDOW_CHARS)
+                .collect();
+            self.laenge = REASONING_REPEAT_WINDOW_CHARS;
+        }
+        self.seit_pruefung += added;
+        if self.laenge < REASONING_REPEAT_WINDOW_CHARS
+            || self.seit_pruefung < REASONING_REPEAT_CHECK_CHARS
+        {
+            return false;
+        }
+        self.seit_pruefung = 0;
+        let window_chars: Vec<char> = self.window.chars().collect();
+        ngram_wiederholung(
+            &window_chars,
+            REASONING_REPEAT_NGRAM_CHARS,
+            REASONING_REPEAT_MIN_HITS,
+        )
+    }
 }
 
 /// UI-Wert oder config.json auf eine der vier Stufen bringen: off / low / medium / high.
@@ -365,8 +463,10 @@ impl LlmClient {
         // bewusst getrennt von content_buf, damit der Check bei langen (legitimen)
         // Antworten O(Fenstergröße) statt O(ganze Antwort) pro Chunk bleibt.
         let mut repeat_window = String::new();
-        // Dieselbe Fenster-Überwachung, getrennt für den Denktext (siehe unten).
-        let mut reasoning_repeat_window = String::new();
+        // Der Denktext wird seit 0.1.246 von einem eigenen Wächter überwacht
+        // (ReasoningLoopWatch) — derselbe Zähler, aber Maße, die zum Denktext passen.
+        // Die Antwort-Maße haben dort falsch positiv eine fertige Modellantwort zerrissen.
+        let mut reasoning_loop_watch = ReasoningLoopWatch::default();
         // Echte Token-Zählung des Servers (kommt im letzten Chunk).
         let mut last_usage: Option<crate::api::types::UsageInfo> = None;
         // Denk-Text dieser Runde: komplett für die Diagnose gezählt (leere Antwort trotz
@@ -498,18 +598,20 @@ impl LlmClient {
                                         .collect();
                                 }
                             }
-                            // Derselbe Schleifen-Schutz wie bei der Antwort — jetzt aber
-                            // Pflicht: seit 0.1.239 ist Denken standardmäßig AN, und Horst
-                            // hat bewusst keine Schritt- oder Zeitgrenze. Ein Modell, das
-                            // in der Denkphase hängen bleibt (live-Form: endloses
-                            // "I need to check the file first. I should check..."),
+                            // Schleifen-Schutz für die Denkphase — derselbe Zähler wie bei
+                            // der Antwort, andere Maße (siehe ReasoningLoopWatch). Nötig
+                            // ist er weiterhin: seit 0.1.239 ist Denken standardmäßig AN,
+                            // und Horst hat bewusst keine Schritt- oder Zeitgrenze. Ein
+                            // Modell, das in der Denkphase hängen bleibt (live-Form:
+                            // endloses "I need to check the file first. I should check..."),
                             // verbraucht sonst ungehemmt Tokens, ohne dass je eine Antwort
                             // oder ein Tool-Call ankäme.
-                            if repeat_loop_hit(&mut reasoning_repeat_window, &r) {
+                            if reasoning_loop_watch.push(&r) {
                                 tracing::warn!(
-                                    "LLM-Denkphase in Wiederholungsschleife erkannt — Stream \
-                                    nach {token_count} Häppchen abgebrochen ({reasoning_chars} \
-                                    Denk-Zeichen)"
+                                    "LLM-Denkphase in Wiederholungsschleife erkannt — \
+                                    160-Zeichen-Abschnitt vierfach im 4.000-Zeichen-Fenster; \
+                                    Stream nach {token_count} Häppchen abgebrochen \
+                                    ({reasoning_chars} Denk-Zeichen)"
                                 );
                                 finish_reason = Some("loop_detected".to_string());
                                 break 'stream;
