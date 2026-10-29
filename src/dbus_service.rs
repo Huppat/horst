@@ -17,7 +17,8 @@ use tracing::warn;
 use zbus::object_server::SignalContext;
 
 use crate::agent::runner::{
-    ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, SudoPassword, TaskAbortMap,
+    ApprovalMap, ConversationLog, EinspruchMap, MemoryStore, PasswordMap, QuestionMap, SudoPassword,
+    TaskAbortMap,
 };
 use crate::config::AppConfig;
 use crate::ipc::{build_runtime_config, start_chat_task, BackendMsg};
@@ -39,6 +40,10 @@ pub struct HorstiDbus {
     passwords: PasswordMap,
     sudo_password: SudoPassword,
     questions: QuestionMap,
+    /// Dieselbe Karte wie im Chat-Fenster. Es gibt keine D-Bus-Methode zum Einsprechen —
+    /// der Task braucht die Karte nur, damit Aufräumen und Neuzündung für ihn genauso
+    /// laufen wie für einen Task aus dem Eingabefeld.
+    einsprueche: EinspruchMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     task_abort_flags: TaskAbortMap,
 }
@@ -89,6 +94,7 @@ impl HorstiDbus {
             self.passwords.clone(),
             self.sudo_password.clone(),
             self.questions.clone(),
+            self.einsprueche.clone(),
             self.running_tasks.clone(),
             false,
             self.task_abort_flags.clone(),
@@ -131,6 +137,7 @@ pub async fn register(
     passwords: PasswordMap,
     sudo_password: SudoPassword,
     questions: QuestionMap,
+    einsprueche: EinspruchMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     task_abort_flags: TaskAbortMap,
 ) -> Option<(zbus::Connection, zbus::object_server::InterfaceRef<HorstiDbus>)> {
@@ -145,6 +152,7 @@ pub async fn register(
         passwords,
         sudo_password,
         questions,
+        einsprueche,
         running_tasks,
         task_abort_flags,
     };

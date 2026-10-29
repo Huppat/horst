@@ -49,6 +49,12 @@ pub type PasswordMap = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
 pub type SudoPassword = Arc<Mutex<Option<String>>>;
 /// Ausstehende frage_nutzer-Anfragen: task_id → Empfänger für die Antwort.
 pub type QuestionMap = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
+/// Mitten in einem laufenden Task eingesprochene Sätze (task_id → Texte in der
+/// Reihenfolge des Einsprechens). Anders als die Karten darüber wird hier niemand
+/// blockiert: der Runner holt die Texte an der Runden-Grenze ab, weil ein schon
+/// laufender Schritt bewusst zu Ende laufen darf — die Einsprache korrigiert den
+/// weiteren Weg, sie wirft den laufenden nicht weg.
+pub type EinspruchMap = Arc<Mutex<HashMap<String, Vec<String>>>>;
 /// Task-gebundenes Abbruch-Flag (task_id → Flag): wird beim "Stopp"-Klick auf
 /// `true` gesetzt, damit ein laufender run_shell-Befehl (blockierend, kein
 /// `.await`) sofort gekillt wird, statt erst auf sein Timeout zu warten.
@@ -241,6 +247,10 @@ pub struct Runner {
     passwords: PasswordMap,
     sudo_password: SudoPassword,
     questions: QuestionMap,
+    /// Mitten in diesem Task eingesprochene Sätze des Nutzers. Nichts blockiert hier auf
+    /// eine Antwort — die Sätze warten auf den nächsten Rundenrand, weil ein schon
+    /// laufender Schritt nicht unterbrochen wird (siehe `apply_einsprueche`).
+    einsprueche: EinspruchMap,
     /// Aktueller Arbeitsplan (per setze_plan gesetzt), task-gebunden.
     current_plan: Option<plan::TaskPlan>,
     /// Hinweis bei wiederholtem Werkzeug-Fehlschlag — wird EINMALIG an die nächste
@@ -677,6 +687,7 @@ impl Runner {
         passwords: PasswordMap,
         sudo_password: SudoPassword,
         questions: QuestionMap,
+        einsprueche: EinspruchMap,
         plan_mode: bool,
         task_abort: Arc<std::sync::atomic::AtomicBool>,
         skill: Option<String>,
@@ -879,6 +890,7 @@ impl Runner {
             passwords,
             sudo_password,
             questions,
+            einsprueche,
             // Plan aus der Conversation wiederaufnehmen: eine automatische
             // Fortsetzung soll dort weitermachen, wo der vorige Task stand,
             // statt wieder bei Schritt 1 zu beginnen.
@@ -1445,6 +1457,36 @@ impl Runner {
         }
     }
 
+    /// Setzt die für diesen Task eingereihten Einsprüche des Nutzers ein: jeder Satz wird
+    /// ein echter user-Turn, in der laufenden Modell-History UND im persistenten Verlauf
+    /// (der nächste Task soll denselben Satz lesen). Die Karte wird dabei geleert, damit
+    /// derselbe Satz nicht in zwei Runden doppelt steht.
+    ///
+    /// Als echter Turn und nicht als System-Prompt-Anhang: ein Anhang wurde von den kleinen
+    /// Modellen wiederholt ignoriert, weil er für sie nie eine Nachricht war — dasselbe
+    /// Muster wie bei `commit_user_nudge` (live beobachtet 2026-07-12). Der Kopfzusatz
+    /// markiert den Turn als Korrektur mitten in der Aufgabe; ohne ihn liest ein schwaches
+    /// Modell den Satz als neue Aufgabe und lässt die laufende liegen.
+    fn apply_einsprueche(&mut self) {
+        let eingesprochen = self
+            .einsprueche
+            .lock()
+            .unwrap()
+            .remove(&self.task_id)
+            .unwrap_or_default();
+        for text in eingesprochen {
+            self.history.commit_user_nudge(format!(
+                "EINSPRUCH DES NUTZERS — mitten in deiner laufenden Aufgabe, keine neue Aufgabe: {text}"
+            ));
+            {
+                let mut c = self.conv.lock().unwrap();
+                c.push_user(&text);
+                let _ = c.save();
+            }
+            let _ = self.tx.send(BackendMsg::Injected { id: self.task_id.clone(), text });
+        }
+    }
+
     async fn finish_task(&mut self, done_text: String, conversation_text: &str, give_up: bool) -> Result<()> {
         self.commit_thought_facts();
         self.history.commit_final_text(done_text.clone(), self.last_reasoning.take());
@@ -1659,6 +1701,12 @@ impl Runner {
                 self.finish_cancelled(&conv_text).await?;
                 return Ok(());
             }
+
+            // Einspruch des Nutzers: was während des gerade beendeten Schritts eingetroffen
+            // ist, kommt jetzt in den Verlauf — nach dem Schritt, der schon lief, und vor
+            // der nächsten Modell-Anfrage, damit das Modell den Satz in seiner eigenen
+            // nächsten Antwort berücksichtigen kann statt ihn als neue Aufgabe zu sehen.
+            self.apply_einsprueche();
 
             // Merken, BEVOR chat_with_recovery die Instruktion per `.take()` konsumiert —
             // nur so lässt sich hinterher feststellen, ob diese Runde damit angestoßen wurde.

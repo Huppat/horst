@@ -335,6 +335,27 @@ body {
   color: var(--text);
 }
 
+/* Einspruch im Chat: erst wartend (gestrichelt und blass — der Schritt läuft noch),
+   dann übernommen (volle Kante — der Satz steht jetzt im Verlauf der laufenden Aufgabe). */
+.message.einspruch-wartend {
+  background: transparent;
+  border: 1px dashed var(--accent);
+  color: var(--text-dim);
+}
+
+.message.einspruch-uebernommen {
+  background: var(--user-bg);
+  border: 1px solid var(--accent);
+}
+
+/* Der Task ist zu Ende, bevor der Rundenrand kam: der Satz hat es nicht mehr in den
+   laufenden Task geschafft. Grau und ohne Akzent — kein wartender Zustand mehr. */
+.message.einspruch-erledigt {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
 .message.horst {
   align-self: flex-start;
   background: var(--horst-bg);
@@ -899,6 +920,22 @@ body {
 #btn-send:hover { opacity: 0.85; }
 #btn-send:disabled { opacity: 0.4; cursor: default; }
 #btn-send.stop-mode { background: var(--danger); color: #fff; }
+
+/* Einspruch: sitzt zwischen Skill-Auswahl und Sende-/Stopp-Knopf und taucht nur auf,
+   solange ein Task läuft. Bewusst nicht in der Sende-Farbe — er ist kein neuer Auftrag. */
+#btn-einspruch {
+  background: var(--bg);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s;
+  white-space: nowrap;
+}
+#btn-einspruch:hover { opacity: 0.85; }
 
 #btn-attach {
   background: var(--bg);

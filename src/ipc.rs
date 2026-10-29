@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
-use crate::agent::runner::{ApprovalMap, ConversationLog, MemoryStore, PasswordMap, QuestionMap, Runner, SudoPassword, TaskAbortMap};
+use crate::agent::runner::{ApprovalMap, ConversationLog, EinspruchMap, MemoryStore, PasswordMap, QuestionMap, Runner, SudoPassword, TaskAbortMap};
 use crate::config::AppConfig;
 use crate::conversation::Conversation;
 use crate::memory::Memory;
@@ -42,6 +42,11 @@ pub enum ElectronMsg {
     Approve { id: String, approved: bool },
     Password { id: String, value: String },
     Answer { id: String, value: String },
+    /// "Einspruch" aus dem Eingabefeld, während der Task im Fenster noch läuft: ein Satz,
+    /// der in den laufenden Verlauf gehört, statt eine neue Aufgabe zu starten. Er bricht
+    /// nichts ab — er landet als echter user-Turn an der nächsten Runden-Grenze, also
+    /// nachdem der gerade laufende Schritt fertig ist.
+    Inject { id: String, text: String },
     Cancel { id: String },
     GetConfig,
     SaveConfig {
@@ -86,6 +91,11 @@ pub enum BackendMsg {
     /// verbundener Client (z.B. ein Analyse-Tool) nur die Antwort-Ereignisse eines Tasks,
     /// nie den ursprünglichen Prompt-Text selbst.
     ChatEcho { id: String, text: String },
+    /// Eine `inject`-Einsprache ist jetzt als user-Turn im Verlauf dieses Tasks stehen —
+    /// gemeldet vom Runner in dem Moment, in dem er sie einsetzt, also NACH dem Schritt,
+    /// der gerade noch lief. Vorher hat die Oberfläche den Satz schon als wartende Blase
+    /// gezeigt; dieses Frame ist die Übernahme, nicht die Annahme.
+    Injected { id: String, text: String },
     Token { id: String, text: String },
     /// Denktext-Häppchen einer Modell-Runde (Reasoning-Feld des Servers), getrennt von
     /// `Token` — die Oberfläche schreibt es in die Denk-Leiste, nie in die Antwort-Blase.
@@ -284,6 +294,11 @@ async fn handle_connection(
     // Ausstehende frage_nutzer-Anfragen: task_id → oneshot-Sender
     let questions: QuestionMap = Arc::new(Mutex::new(HashMap::new()));
 
+    // Mitten in einem laufenden Task eingesprochene Sätze: task_id → Texte. Hier wartet
+    // nichts auf eine Antwort — die Sätze warten auf ihren Rundenrand, den der Runner
+    // erreicht, bevor die nächste Modell-Anfrage rausgeht.
+    let einsprueche: EinspruchMap = Arc::new(Mutex::new(HashMap::new()));
+
     // Laufende Task-Handles (task_id → JoinHandle): ermöglicht echtes Abbrechen.
     let running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -313,6 +328,10 @@ async fn handle_connection(
         passwords.clone(),
         sudo_password.clone(),
         questions.clone(),
+        // Dieselbe Karte wie im Fenster: der D-Bus bekommt keinen eigenen Weg zum
+        // Einsprechen (es gibt keine SendTask-Einsprache-Methode), aber sein Task braucht
+        // die Karte, damit Aufräumen und Neuzündung für ihn genauso laufen wie für alles andere.
+        einsprueche.clone(),
         running_tasks.clone(),
         task_abort_flags.clone(),
     ).await;
@@ -601,7 +620,8 @@ async fn handle_connection(
                     id, text, config, workspace.clone(), msg_tx.clone(),
                     approvals.clone(), conversation.clone(), memory.clone(),
                     passwords.clone(), sudo_password.clone(), questions.clone(),
-                    running_tasks.clone(), plan_mode, task_abort_flags.clone(), skill,
+                    einsprueche.clone(), running_tasks.clone(), plan_mode,
+                    task_abort_flags.clone(), skill,
                     true,
                 ).await;
             }
@@ -630,9 +650,66 @@ async fn handle_connection(
                 }
             }
 
+            ElectronMsg::Inject { id, text } => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    // Leer gelassenes Eingabefeld ist keine Einsprache: kein leerer Turn im
+                    // Verlauf, keine Meldung an die Oberfläche.
+                    warn!("Einspruch ohne Text ignoriert (Task {id})");
+                } else {
+                    // Ziel ist der Task, der in diesem Fenster gerade läuft. Die gemeldete ID
+                    // ist oft die des vorigen Tasks: bei einer automatischen Neuzündung läuft
+                    // der Nachfolger unter einer anderen ID, und eine zweite Aufgabe neben ihm
+                    // wäre genau das, was der Nutzer mit der Einsprache vermeiden will.
+                    let laufende: Vec<String> = running_tasks.lock().unwrap().keys().cloned().collect();
+                    let ziel = if laufende.contains(&id) {
+                        Some(id.clone())
+                    } else if laufende.len() == 1 {
+                        info!("Einspruch gilt dem laufenden Task {ziel} (gemeldet wurde {id})", ziel = laufende[0]);
+                        Some(laufende[0].clone())
+                    } else {
+                        None
+                    };
+                    match ziel {
+                        Some(ziel) => {
+                            // Der Task läuft noch: einreihen und warten lassen. Der Runner
+                            // setzt den Satz an der Runden-Grenze ein — der gerade laufende
+                            // Schritt wird nicht angefasst, deshalb gibt es hier auch keine
+                            // Antwort an die Oberfläche.
+                            einsprueche.lock().unwrap().entry(ziel.clone()).or_default().push(text.clone());
+                            info!("Einspruch eingereiht: id={ziel}");
+                        }
+                        None => {
+                            // Es läuft kein Task, dem sich der Satz daneben stellen könnte:
+                            // er wird eine ganz normale neue Aufgabe — derselbe Weg wie unten
+                            // bei Chat, nur ohne Plan-Modus und ohne Skill. Eigene ID, damit
+                            // die Oberfläche die Aufgabe als solche erkennt (Stopp-Knopf).
+                            let nach_id = format!("{id}-einspruch");
+                            let _ = msg_tx.send(BackendMsg::ChatEcho {
+                                id: nach_id.clone(),
+                                text: text.clone(),
+                            });
+                            let config = build_runtime_config(&base_config, &live_config.lock().unwrap());
+                            start_chat_task(
+                                nach_id, text, config, workspace.clone(), msg_tx.clone(),
+                                approvals.clone(), conversation.clone(), memory.clone(),
+                                passwords.clone(), sudo_password.clone(), questions.clone(),
+                                einsprueche.clone(), running_tasks.clone(), false,
+                                task_abort_flags.clone(), None, false,
+                            ).await;
+                        }
+                    }
+                }
+            }
+
             ElectronMsg::Cancel { id } => {
                 let _ = approvals.lock().unwrap().remove(&id);
                 let _ = questions.lock().unwrap().remove(&id);
+                // Eine wartende Einsprache darf nicht in den nächsten Task hinüberwandern:
+                // Stopp heißt "diese Aufgabe nicht weitermachen", und eine automatische
+                // Neuzündung mit dem Satz des Nutzers wäre genau das Gegenteil davon. Der
+                // Satz steht schon als Blase im Chat-Fenster, also ist er nicht verloren.
+                let _ = einsprueche.lock().unwrap().remove(&id);
                 // Ausstehende Passwort-Anfrage ebenfalls schließen: sonst steht der Runner
                 // bis zu seinem Timeout da und der Abbruch erreicht ihn nicht.
                 let _ = passwords.lock().unwrap().remove(&id);
@@ -690,6 +767,9 @@ async fn handle_connection(
                 // am 2026-07-11: ein Task lief nach "Verlauf löschen" munter weiter.
                 approvals.lock().unwrap().clear();
                 questions.lock().unwrap().clear();
+                // Eingereihte Einsprüche ebenfalls fallen lassen: sonst würde einer nach der
+                // Löschung als neue Aufgabe auf einen Verlauf losgelassen, den es nicht mehr gibt.
+                einsprueche.lock().unwrap().clear();
                 let ids: Vec<String> = task_abort_flags.lock().unwrap().keys().cloned().collect();
                 for id in &ids {
                     if let Some(flag) = task_abort_flags.lock().unwrap().get(id) {
@@ -771,6 +851,7 @@ pub(crate) fn start_chat_task(
     passwords: PasswordMap,
     sudo_password: SudoPassword,
     questions: QuestionMap,
+    einsprueche: EinspruchMap,
     running_tasks: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     plan_mode: bool,
     task_abort_flags: TaskAbortMap,
@@ -792,7 +873,7 @@ pub(crate) fn start_chat_task(
 
         // Für die mögliche automatische Neuzündung vorher sichern — Runner::new
         // konsumiert config/skill/approvals/conversation/memory/passwords/
-        // sudo_password/questions gleich per Wert.
+        // sudo_password/questions/einsprueche gleich per Wert.
         let retry_config = config.clone();
         let retry_skill = skill.clone();
         let retry_workspace = workspace.clone();
@@ -802,6 +883,9 @@ pub(crate) fn start_chat_task(
         let retry_passwords = passwords.clone();
         let retry_sudo_password = sudo_password.clone();
         let retry_questions = questions.clone();
+        let retry_einsprueche = einsprueche.clone();
+        // Aufräumen braucht eigenen Griff: Runner::new konsumiert einsprueche per Wert.
+        let einsprueche_cleanup = einsprueche.clone();
         let retry_running_tasks = running_tasks.clone();
 
         let runner = match Runner::new(
@@ -815,6 +899,7 @@ pub(crate) fn start_chat_task(
             passwords,
             sudo_password,
             questions,
+            einsprueche,
             plan_mode,
             task_abort,
             skill,
@@ -839,9 +924,24 @@ pub(crate) fn start_chat_task(
             running_tasks_cleanup.lock().unwrap().remove(&id_cleanup);
             task_abort_flags_cleanup.lock().unwrap().remove(&id_cleanup);
 
+            // Was beim Task-Ende noch in der Warteschlange steht, hat seinen Rundenrand nie
+            // erlebt: der Task ist in seiner letzten Runde geendet, während der Satz kam.
+            // So eine Einsprache darf nicht einfach verschwinden — sie wird eine normale
+            // neue Aufgabe. (Nach einem Stopp-Klick ist die Karte schon leer, siehe Cancel.)
+            let nachtrag = einsprueche_cleanup.lock().unwrap().remove(&id_cleanup).unwrap_or_default();
+
             if gave_up && auto_retry {
                 let retry_id = format!("{id_cleanup}-auto");
-                let retry_text = format!("{AUTO_REIGNITE_PREFIX}{text}");
+                // Die Korrektur des Nutzers gehört zu diesem Neuversuch dazu: sonst läuft
+                // Horst genau in den Fehler zurück, vor dem der Nutzer gewarnt hat.
+                let retry_text = if nachtrag.is_empty() {
+                    format!("{AUTO_REIGNITE_PREFIX}{text}")
+                } else {
+                    format!(
+                        "{AUTO_REIGNITE_PREFIX}{text}\n\nEinspruch des Nutzers: {}",
+                        nachtrag.join("\n")
+                    )
+                };
                 let _ = msg_tx.send(BackendMsg::ChatEcho {
                     id: retry_id.clone(),
                     text: retry_text.clone(),
@@ -849,8 +949,25 @@ pub(crate) fn start_chat_task(
                 start_chat_task(
                     retry_id, retry_text, retry_config, retry_workspace, msg_tx,
                     retry_approvals, retry_conversation, retry_memory, retry_passwords,
-                    retry_sudo_password, retry_questions, retry_running_tasks, plan_mode,
+                    retry_sudo_password, retry_questions, retry_einsprueche,
+                    retry_running_tasks, plan_mode,
                     task_abort_flags_cleanup.clone(), retry_skill, false,
+                ).await;
+            } else if !nachtrag.is_empty() {
+                // Der Task war ganz normal fertig. Der Satz bekommt eine eigene Aufgabe —
+                // ohne Plan-Modus und ohne Skill des vorigen Tasks, die galten dessen Nachricht.
+                let nach_id = format!("{id_cleanup}-einspruch");
+                let nach_text = nachtrag.join("\n");
+                let _ = msg_tx.send(BackendMsg::ChatEcho {
+                    id: nach_id.clone(),
+                    text: nach_text.clone(),
+                });
+                start_chat_task(
+                    nach_id, nach_text, retry_config, retry_workspace, msg_tx,
+                    retry_approvals, retry_conversation, retry_memory, retry_passwords,
+                    retry_sudo_password, retry_questions, retry_einsprueche,
+                    retry_running_tasks, false,
+                    task_abort_flags_cleanup.clone(), None, false,
                 ).await;
             }
         });

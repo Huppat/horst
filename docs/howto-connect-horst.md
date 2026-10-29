@@ -222,6 +222,13 @@ Quelle der Wahrheit: `src/ipc.rs`, Enums `ElectronMsg` (Client→Server) und `Ba
 // Freitext mit diesem Vorsatz (sagt dem Modell, dass keine seiner Optionen gemeint ist):
 {"type":"answer","id":"task-1","value":"Keine der Optionen passt. Stattdessen: mach lieber X ohne Y"}
 
+// Einspruch: Satz mitten in einem laufenden Task einsprechen (seit 0.1.248). Er bricht
+// nichts ab — der gerade laufende Schritt läuft zu Ende, der Satz wird danach als echter
+// user-Turn in denselben Verlauf eingesetzt und die nächste Modellrunde liest ihn.
+// id ist die Task-ID des laufenden Tasks. Läuft zu der id kein Task mehr, wird der Text
+// wie eine normale neue Chat-Nachricht behandelt.
+{"type":"inject","id":"task-1","text":"Nicht test.txt schreiben, sondern alt/test.txt"}
+
 // Task abbrechen
 {"type":"cancel","id":"task-1"}
 
@@ -261,6 +268,11 @@ Vergleichbar über Verbindungen hinweg sind die Nummern nicht. In den Beispielen
 // Spiegelt eine eingehende chat-Nachricht an ALLE Clients (auch den sendenden) —
 // ohne dieses Echo sieht ein zweiter verbundener Client nie den Prompt-Text selbst
 {"type":"chat_echo","id":"task-1","text":"Schreibe eine Datei test.txt ..."}
+
+// Eine inject-Einsprache ist jetzt als user-Turn im Verlauf dieses Tasks — gemeldet in
+// dem Moment, in dem der Runner sie einsetzt, also NACH dem Schritt, der beim Drücken
+// schon lief. Vorher zeigt das Chat-Fenster den Satz als wartende Blase.
+{"type":"injected","id":"task-1","text":"Nicht test.txt schreiben, sondern alt/test.txt"}
 
 // Token-Streaming (jeder gesendete Text-Schnipsel)
 {"type":"token","id":"task-1","text":"Sch"}

@@ -1,6 +1,7 @@
 const messages = document.getElementById('messages');
 const input = document.getElementById('user-input');
 const sendBtn = document.getElementById('btn-send');
+const einspruchBtn = document.getElementById('btn-einspruch');
 
 let msgIdCounter = 0;
 let currentHorstBubble = null;
@@ -18,6 +19,15 @@ let lastRetryHintShown = 0;
 let pendingApproval = null;
 let currentTaskId = null;
 let planModeActive = false;
+// IDs, die dieses Fenster selbst abgeschickt hat. Deren chat_echo braucht die Oberfläche
+// nicht noch einmal — die eigene Blase vom Senden steht schon. Fremde IDs dagegen schon:
+// die Nachfolge-Aufgabe einer Einsprache, eine automatische Neuzündung, eine Aufgabe eines
+// anderen Clients. Ohne Blase wäre so ein Task im Fenster unsichtbar — kein Text, kein
+// Stopp-Knopf, nicht aufhaltbar.
+const selbstGesendeteIds = new Set();
+// Mitten im Task eingesprochene Sätze, deren Übernahme durch den Runner noch aussteht:
+// { text, el } in der Reihenfolge des Drückens.
+let einspruecheWartend = [];
 
 // Versionsnummer in der Titelleiste anzeigen
 window.horst.getVersion().then((v) => {
@@ -269,6 +279,10 @@ function showChoiceBubble(id, question, options) {
         o.onmousemove = () => mark(i);
     });
     const onKey = (e) => {
+        // Tasten im Haupt-Eingabefeld gehören dem Tippen, nicht der Karte: seit dem
+        // Einspruch ist das Feld während eines Tasks offen, und eine Ziffer oder Enter dort
+        // dürfte nicht still die Auswahl verschieben oder den Task beantworten.
+        if (e.target === input) return;
         // Ist das Freitextfeld einmal offen, ist der Task entweder beantwortet oder
         // abgebrochen — dazwischen per Zifferntaste die Auswahl zu wechseln wäre ein
         // versehentlicher Abschluss mitten im Tippen.
@@ -689,6 +703,44 @@ window.horst.onMessage((msg) => {
             showTyping();
             break;
 
+        case 'chat_echo': {
+            // Ein Task, den dieses Fenster nicht selbst abgeschickt hat: die Nachfolge-Aufgabe
+            // einer Einsprache oder eine automatische Neuzündung nach einem Aufgeben. Ohne
+            // diese Blase liefe er im Fenster mit, ohne dass etwas davon zu sehen wäre — und
+            // ohne Stopp-Knopf wäre er dem Nutzer nicht mehr zu entziehen.
+            if (selbstGesendeteIds.has(msg.id)) break;
+            removeTyping();
+            currentHorstBubble = null;
+            pendingRoundText = '';
+            addUserBubble(`📣 Aufgabe: ${msg.text}`);
+            setSending(true);
+            currentTaskId = msg.id;
+            resetTaskTokens();
+            clearReasoningBar();
+            showTyping();
+            break;
+        }
+
+        case 'injected': {
+            // Der Runner hat den Einspruch jetzt als echten Nutzer-Turn in den laufenden
+            // Task gesetzt — die wartende Blase vom Knopfdruck war die Annahme, diese hier
+            // ist die Übernahme: ab jetzt liest die KI den Satz in ihrer eigenen Geschichte.
+            // Dieselbe Blase wird umgeschrieben, nicht eine zweite dazugestellt.
+            const stelle = einspruecheWartend.findIndex((e) => e.text === msg.text);
+            if (stelle >= 0) {
+                const [eintrag] = einspruecheWartend.splice(stelle, 1);
+                eintrag.el.classList.remove('einspruch-wartend');
+                eintrag.el.classList.add('einspruch-uebernommen');
+                eintrag.el.textContent = `⚡ Einspruch im Verlauf: ${msg.text}`;
+            } else {
+                // Kein eigener Knopfdruck dahinter — eine Einsprache von anderswo (zweiter
+                // Client, D-Bus-Task mit eigenem Einspruch).
+                const el = addUserBubble(`⚡ Einspruch im Verlauf: ${msg.text}`);
+                el.classList.add('einspruch-uebernommen');
+            }
+            break;
+        }
+
         case 'welcome':
             showWelcomeDialog(!!msg.server_found);
             break;
@@ -826,13 +878,27 @@ function setSending(active) {
         sendBtn.textContent = '⏹ Stopp';
         sendBtn.classList.add('stop-mode');
         sendBtn.disabled = false;
-        input.disabled = true;
+        // Das Eingabefeld bleibt im Lauf eines Tasks benutzbar — sonst müsste der Nutzer
+        // erst Stopp drücken, um etwas tippen zu können, und damit wäre sein Task weg.
+        // Der Einspruch-Knopf taucht genau in dieser Zeit auf.
+        einspruchBtn.classList.remove('hidden');
     } else {
         sendBtn.textContent = 'Senden';
         sendBtn.classList.remove('stop-mode');
         sendBtn.disabled = false;
         input.disabled = false;
+        einspruchBtn.classList.add('hidden');
         currentTaskId = null;
+        // Der Task ist vorbei: was jetzt noch als "wartet" dasteht, hat seinen Rundenrand nie
+        // erlebt. Nichts behaupten — der Satz ist entweder als Nachfolge-Aufgabe weitergelaufen
+        // (dann kommt seine chat_echo-Blase) oder mit dem Task weg. Beides ist hier nicht zu
+        // wissen, also wird ehrlich umbenannt statt "wartet" stehen gelassen.
+        for (const e of einspruecheWartend) {
+            e.el.classList.remove('einspruch-wartend');
+            e.el.classList.add('einspruch-erledigt');
+            e.el.textContent = `⚡ Einspruch — nicht mehr in den laufenden Task gekommen: ${e.text}`;
+        }
+        einspruecheWartend = [];
     }
 }
 
@@ -853,6 +919,7 @@ function sendMessage() {
     currentHorstBubble = null;
     pendingRoundText = '';
     currentTaskId = newId();
+    selbstGesendeteIds.add(currentTaskId);
     resetTaskTokens();
     // Neue Aufgabe = neue Denk-Leiste: die Sätze des vorigen Tasks sind Geschichte.
     clearReasoningBar();
@@ -865,6 +932,34 @@ function sendMessage() {
     const skill = skillSelect.value || undefined;
     skillSelect.value = '';
     window.horst.send({ type: 'chat', id: currentTaskId, text, plan_mode: planMode, skill });
+}
+
+// Steht Horst gerade auf einer Antwort von uns (Auswahl-Karte, Freitext-Frage oder
+// Genehmigungs-Karte im Chat)? Der "Schritt", auf den ein Einspruch wartet, ist in diesem
+// Fall genau dieses Warten — der Runner gibt die Wartesituation durch eine Einsprache nicht
+// auf. Ohne den Hinweis wäre "wartet bis zum nächsten Schritt" in dem Fall ein Text, der ins
+// Leere läuft, während Horst bis zum Timeout wartet.
+function horstWartetAufAntwort() {
+    return !!document.querySelector('.message.tool-request')
+        || !!document.querySelector('.choice-bubble')
+        || !!document.getElementById('question-overlay');
+}
+
+// Einspruch: ein Satz mitten in den laufenden Task. Er startet keine neue Aufgabe und er
+// bricht nichts ab — der Backend-Runner setzt ihn als echten Nutzer-Turn an der nächsten
+// Runden-Grenze ein, also nachdem der gerade laufende Schritt fertig ist.
+function sendEinspruch() {
+    const text = input.value.trim();
+    if (!text) return;
+    // Läuft gerade kein Task, ist ein Einspruch einfach eine normale Nachricht.
+    if (!currentTaskId) { sendMessage(); return; }
+    input.value = '';
+    const el = addUserBubble(horstWartetAufAntwort()
+        ? `⚡ Einspruch — Horst wartet gerade auf deine Antwort, dein Satz wirkt danach: ${text}`
+        : `⚡ Einspruch — wartet bis zum nächsten Schritt: ${text}`);
+    el.classList.add('einspruch-wartend');
+    einspruecheWartend.push({ text, el });
+    window.horst.send({ type: 'inject', id: currentTaskId, text });
 }
 
 sendBtn.addEventListener('click', () => {
@@ -882,10 +977,16 @@ sendBtn.addEventListener('click', () => {
         sendMessage();
     }
 });
+
+einspruchBtn.addEventListener('click', () => sendEinspruch());
+
 input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        sendMessage();
+        // Enter heißt im Lauf eines Tasks dasselbe wie der Einspruch-Knopf: derselbe Task,
+        // eine neue Information. Ein zweiter Task neben dem laufenden wäre nicht das,
+        // wofür der Nutzer gerade in das Feld greift.
+        if (currentTaskId) sendEinspruch(); else sendMessage();
         return;
     }
     // Pfeil hoch: nur blättern, wenn der Cursor in der ersten Zeile steht
