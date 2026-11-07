@@ -274,6 +274,12 @@ Vergleichbar über Verbindungen hinweg sind die Nummern nicht. In den Beispielen
 // schon lief. Vorher zeigt das Chat-Fenster den Satz als wartende Blase.
 {"type":"injected","id":"task-1","text":"Nicht test.txt schreiben, sondern alt/test.txt"}
 
+// Ein Planschritt ist fertig (seit 0.1.249). Die Schritt-Zahlen und -Texte stammen aus
+// Horsts eigenem Plan, nicht aus einer Modell-Aussage; `next_text` fehlt, wenn der letzte
+// Schritt erledigt ist. `state` ist der Arbeitsstand, den Horst sich in diesem Moment selbst
+// fortschreibt — vorher blieb er nur in der Conversation und war einem Client unsichtbar.
+{"type":"progress_note","id":"task-1","done_step":2,"done_text":"Datei anlegen","total_steps":5,"next_text":"Test ausführen","state":"Fertig und belegt: ..."}
+
 // Token-Streaming (jeder gesendete Text-Schnipsel)
 {"type":"token","id":"task-1","text":"Sch"}
 
@@ -476,6 +482,7 @@ ls -lt ~/tmp/horst-bg-*.log | head -5
 - **seq**: Stellung der Nachricht im Strom der jeweiligen Verbindung (monoton, pro Verbindung ab 1). Eine Lücke in der eigenen Folge zeigt verlorene Meldungen an, ihre Größe deren Anzahl — seit 0.1.242, davor war der Zähler global und wurde von jeder Verbindung einzeln verbraucht, wodurch Lücken Normalzustand waren und nichts über Verlust aussagten.
 - **dialect_warning**: Provider-Dialekt-Auffälligkeiten (z.B. Reasoning-Text landet im falschen Feld) sind jetzt auch über IPC sichtbar, nicht nur im Server-Log.
 - **compaction_event**: Jede Kontext-Verdichtung ist jetzt über IPC sichtbar — inklusive alter und neuer Zusammenfassung. Wichtig, weil dieselbe schwache lokale KI, die Horst ohnehin bedient, hier selbst entscheidet, was aus dem Verlauf erhalten bleibt; `failed:true` zeigt, wenn das schiefging und der Verlauf ungebremst weiterwächst.
+- **progress_note**: Nach jedem Planschritt, der vorwärts rückt, meldet der Runner den Stand (seit 0.1.249). Der Modell-Aufruf dafür fand schon vorher bei jedem Schritt statt (`refresh_state_summary` in `src/agent/runner/mod.rs`), sein Ergebnis blieb aber ausschließlich in der Conversation stehen — der Nutzer sah von der Arbeit eines langen Tasks nichts, bis der Task endete. Ein Client, der einen zurückgesetzten Plan-Zähler sieht, bekommt keine Meldung: gemeldet wird nur echtes Vorwärtsrücken. Die Nachricht ist nur live, sie wird nirgends gespeichert.
 - **Kein Zustand bei Neuverbindung über IPC**: Der Broadcast-Kanal ist weiterhin reines Forward-Only — ein Client, der sich mitten in einem laufenden Task verbindet, bekommt darüber keinen Snapshot gepusht. Das ist bewusst nicht extra gebaut: `horst_llm_recent.jsonl` (siehe nächster Punkt) lässt sich jederzeit direkt lesen und zeigt den aktuellen Stand, ohne dass der Server dafür Zustand vorhalten oder pushen müsste.
 - **Rohe Provider-Requests/Responses**: `<workspace>/horst_llm_recent.jsonl` (`src/api/request_debug.rs`) protokolliert JEDE Runde (Erfolg UND Fehler) als eigene JSON-Zeile — kompletter Request-Body (Messages, Tools, Parameter) plus Antwort (Text, Tool-Calls, Usage, dialect_warning, Laufzeit), roh und ungekürzt. Die Datei rotiert selbst: älteste Zeilen fallen raus, sobald sie über ~150 KB wächst, damit sie durchsuchbar bleibt und nicht unbegrenzt wächst (die komplette Historie wird bei jeder Runde neu mitgeschickt, kann also allein schon mehrere hundert KB groß werden). Zusätzlich weiterhin, unverändert: `horst_llm_request_last_error.json`/`horst_llm_error_last.txt`/`horst_llm_response_last_invalid.txt` als überschriebene "letzter Fehler"-Dateien für den schnellen Blick.
 - **IPC-Sniffer**: Der beste Weg, Horsts Kommunikation live zu beobachten. Zeigt Tool-Calls, Token-Streaming und Ergebnisse in Echtzeit.

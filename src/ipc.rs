@@ -96,6 +96,18 @@ pub enum BackendMsg {
     /// der gerade noch lief. Vorher hat die Oberfläche den Satz schon als wartende Blase
     /// gezeigt; dieses Frame ist die Übernahme, nicht die Annahme.
     Injected { id: String, text: String },
+    /// Ein Planschritt ist fertig. Die Schritt-Zahlen und -Texte kommen aus Horsts eigenem
+    /// Plan (`setze_plan`), nicht aus einer Modell-Aussage — `state` ist der Arbeitsstand,
+    /// den Horst sich in diesem Moment selbst fortschreibt (vorher blieb er nur in der
+    /// Conversation und war dem Nutzer unsichtbar). Nur live, nirgends gespeichert.
+    ProgressNote {
+        id: String,
+        done_step: usize,
+        done_text: String,
+        total_steps: usize,
+        next_text: Option<String>,
+        state: String,
+    },
     Token { id: String, text: String },
     /// Denktext-Häppchen einer Modell-Runde (Reasoning-Feld des Servers), getrennt von
     /// `Token` — die Oberfläche schreibt es in die Denk-Leiste, nie in die Antwort-Blase.

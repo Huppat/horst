@@ -384,6 +384,42 @@ body {
   overflow-y: auto;
 }
 
+.progress-note {
+  align-self: flex-start;
+  background: #16222b;
+  border: 1px solid var(--accent);
+  border-left-width: 3px;
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.progress-kopf {
+  color: var(--success);
+  font-weight: 600;
+}
+.progress-next {
+  color: var(--text-dim);
+  margin-top: 3px;
+}
+.progress-note summary {
+  cursor: pointer;
+  color: var(--text-dim);
+  list-style: none;
+  margin-top: 6px;
+}
+.progress-note summary::-webkit-details-marker { display: none; }
+.progress-note summary::before { content: '▶ '; }
+.progress-note[open] summary::before { content: '▼ '; }
+.progress-note pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  max-height: 320px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
 .message.tool-request {
   align-self: flex-start;
   background: #2d2010;

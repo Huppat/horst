@@ -1067,7 +1067,9 @@ impl Runner {
     /// stand "Fertig und belegt: Nichts … der Startpunkt ist buchstäblich bei Null", und
     /// der Plan rückte auf Schritt 1 zurück. Die Belege standen die ganze Zeit in derselben
     /// Datei — als Aktions-Protokoll, das `recent_action_notes` liefert.
-    async fn refresh_state_summary(&self) {
+    /// Gibt den neuen Stand zurück, damit der Aufrufer ihn dem Nutzer zeigen kann
+    /// (`ProgressNote`); `None`, wenn nichts fortgeschrieben wurde.
+    async fn refresh_state_summary(&self) -> Option<String> {
         let (existing, turns, action_notes) = {
             let c = self.conv.lock().unwrap();
             (
@@ -1080,7 +1082,7 @@ impl Runner {
             )
         };
         if turns.is_empty() {
-            return;
+            return None;
         }
 
         let mut convo = String::new();
@@ -1138,13 +1140,20 @@ impl Runner {
         match self.client.chat_with_tools(messages, vec![], None, None).await {
             Ok(resp) => {
                 let s = resp.content.unwrap_or_default().trim().to_string();
-                if !s.is_empty() {
+                if s.is_empty() {
+                    return None;
+                }
+                {
                     let mut c = self.conv.lock().unwrap();
-                    c.set_summary(s);
+                    c.set_summary(s.clone());
                     let _ = c.save();
                 }
+                Some(s)
             }
-            Err(e) => warn!("Fortschreiben des Stands fehlgeschlagen: {e}"),
+            Err(e) => {
+                warn!("Fortschreiben des Stands fehlgeschlagen: {e}");
+                None
+            }
         }
     }
 
@@ -2391,11 +2400,39 @@ impl Runner {
                 // Rückt der Plan einen Schritt weiter, ist ein Arbeitsabschnitt fertig —
                 // der richtige Moment, den Stand fortzuschreiben, statt bis zur nächsten
                 // Verdichtung zu warten (die bei kurzem Verlauf nie kommt).
-                let before = self.current_plan.as_ref().map(plan::TaskPlan::current);
+                let vorher = self.current_plan.as_ref().map(plan::TaskPlan::current);
+                let schritt_text = self
+                    .current_plan
+                    .as_ref()
+                    .and_then(|p| p.steps().get(p.current().saturating_sub(1)).cloned())
+                    .unwrap_or_default();
+                let gesamt = self
+                    .current_plan
+                    .as_ref()
+                    .map(|p| p.steps().len())
+                    .unwrap_or(0);
                 let out = self.execute_setze_plan(args);
-                let after = self.current_plan.as_ref().map(plan::TaskPlan::current);
-                if before.is_some() && after != before {
-                    self.refresh_state_summary().await;
+                let nachher = self.current_plan.as_ref().map(plan::TaskPlan::current);
+                // Nur ein vorwärts gerückter Plan ist ein fertiger Schritt; ein zurück
+                // gesetzter Zähler soll dem Nutzer keinen Erfolg melden.
+                let weiter = matches!((vorher, nachher), (Some(v), Some(n)) if n > v)
+                    || matches!((vorher, nachher), (Some(_), None));
+                if vorher.is_some() && nachher != vorher {
+                    let stand = self.refresh_state_summary().await;
+                    if weiter {
+                        let naechster_text = self
+                            .current_plan
+                            .as_ref()
+                            .and_then(|p| p.steps().get(p.current().saturating_sub(1)).cloned());
+                        let _ = self.tx.send(BackendMsg::ProgressNote {
+                            id: self.task_id.clone(),
+                            done_step: vorher.unwrap_or(1),
+                            done_text: schritt_text,
+                            total_steps: gesamt,
+                            next_text: naechster_text,
+                            state: stand.unwrap_or_default(),
+                        });
+                    }
                 }
                 out
             }

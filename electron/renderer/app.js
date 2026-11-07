@@ -809,6 +809,41 @@ window.horst.onMessage((msg) => {
             break;
         }
 
+        case 'progress_note': {
+            // Ein Planschritt ist fertig. Kopf und nächster Schritt kommen aus Horsts
+            // eigenem Plan (nachrichtliche Zahlen, kein Modelltext) und bleiben sichtbar;
+            // der fortgeschriebene Arbeitsstand dahinter ist einklappbar.
+            flushPendingRoundText();
+            closeReasoningRound();
+            currentHorstBubble = null;
+            const box = document.createElement('div');
+            box.className = 'message horst progress-note';
+            const kopf = document.createElement('div');
+            kopf.className = 'progress-kopf';
+            kopf.textContent = `🧭 Schritt ${msg.done_step}/${msg.total_steps} erledigt: ${msg.done_text || '(ohne Schritttext)'}`;
+            const weiter = document.createElement('div');
+            weiter.className = 'progress-next';
+            weiter.textContent = msg.next_text
+                ? `→ weiter mit: ${msg.next_text}`
+                : '→ Plan fertig, alle Schritte erledigt';
+            box.appendChild(kopf);
+            box.appendChild(weiter);
+            if (msg.state) {
+                const details = document.createElement('details');
+                const zeile = document.createElement('summary');
+                zeile.textContent = 'Arbeitsstand zeigen';
+                const stand = document.createElement('pre');
+                stand.textContent = msg.state;
+                details.appendChild(zeile);
+                details.appendChild(stand);
+                box.appendChild(details);
+            }
+            messages.appendChild(box);
+            scrollToBottom();
+            showTyping();
+            break;
+        }
+
         case 'done':
             removeTyping();
             // Letzte Runde dieses Tasks abschließen: die Denk-Leiste bleibt danach stehen
