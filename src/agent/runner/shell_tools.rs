@@ -13,7 +13,7 @@ use crate::shell::manager::ShellManager;
 /// eigenen Wert angibt. Obergrenze verhindert, dass ein einzelner Befehl den
 /// Task endlos blockiert (z.B. bei versehentlicher Dauerschleife).
 const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 60;
-const MAX_SHELL_TIMEOUT_SECS: u64 = 600;
+const MAX_SHELL_TIMEOUT_SECS: u64 = 1200;
 
 /// Zeichen-Obergrenzen für Shell-Ausgaben (~8k Tokens gesamt bei 4 Zeichen/Token).
 /// Anfang und Ende bleiben erhalten — Fehlermeldungen (Compiler, Tests) stehen fast

@@ -25,7 +25,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         "erwartete_dauer_sekunden": {
                             "type": "integer",
                             "description": "Nur bei absehbar langen Befehlen setzen (Kompilieren, große \
-                                Downloads). Standard: 30 Sekunden, danach Abbruch."
+                                Downloads). Standard: 60 Sekunden, danach Abbruch. Obergrenze: 1200 Sekunden."
                         }
                     },
                     "required": ["command", "reason"]
