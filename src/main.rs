@@ -4,6 +4,8 @@ mod config;
 mod conversation;
 mod dbus;
 mod dbus_service;
+mod einrichtung;
+mod flux_umschalter;
 mod fs;
 mod gui;
 mod ipc;
@@ -43,6 +45,26 @@ async fn main() -> Result<()> {
 
     info!("Horsti Backend startet");
 
+    // Vorzeichen --einrichtung: die Einrichtungsroutine ist ein eigener Auftrag. Sie
+    // läuft sichtbar im Terminal und ist fertig, wenn das Terminal durch ist — ohne
+    // WebSocket, ohne Oberfläche, ohne dass irgendetwas anderes angerührt wird.
+    if std::env::args().any(|a| a == "--einrichtung") {
+        match einrichtung::run_in_terminal() {
+            Ok(()) => {
+                info!("Einrichtungsroutine im Terminal gestartet");
+                std::process::exit(0);
+            }
+            Err(meldung) => {
+                warn!("Einrichtungsroutine nicht gestartet: {meldung}");
+                // Dieselbe Meldung geht auch auf den Ausgabe-Kanal: das Installer-Fenster
+                // liest die Ausgabe dieses Prozesses und zeigt sie in den technischen
+                // Details, statt den Nutzer mit einem verschlossenen Fenster stehen zu lassen.
+                eprintln!("{meldung}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // Horstis Zuhause: alte Daten von ~/.local/share/horst nach ~/.local/share/horsti
     // umziehen (einmalig) und das Startskript ~/bin/horsti bereitstellen.
     config::migrate_legacy_home();
@@ -58,17 +80,28 @@ async fn main() -> Result<()> {
     // Autarkes NVIDIA-Setup-Skript bereitstellen (läuft ohne KI im Terminal).
     nvidia::ensure_setup_script();
 
+    // FLUX-Umschalter bereitstellen (Bilder erzeugen, während der Modellserver paused).
+    // Ausgeliefert wird die Vorlage mit leerem Maschinenblock; die Einrichtungsroutine füllt
+    // ihn. Ein eigener Umschalter des Nutzers wird nie überschrieben.
+    flux_umschalter::ensure_umschalter();
+
     // Persistente Konfiguration laden (aus ~/.config/horst/config.json)
     let horst_cfg = HorstConfig::load();
     let startup_model = if horst_cfg.mode == "openrouter" { &horst_cfg.openrouter_model } else { &horst_cfg.local_model };
     info!("Modus: {}, Modell: {}", horst_cfg.mode, startup_model);
 
-    // Basis-AppConfig aus Umgebungsvariablen (Fallback auf gespeicherte Werte)
+    // Basis-AppConfig aus Umgebungsvariablen (Fallback auf gespeicherte Werte, dann auf
+    // die Merkerdatei der Einrichtung, zuletzt auf die Standardadresse). Eine später in
+    // der Oberfläche gespeicherte Adresse gewinnt immer gegen die Merkerdatei.
     let base_config = AppConfig {
         api_base: std::env::var("HORST_API_BASE")
             .ok()
             .filter(|s| !s.is_empty())
-            .or_else(|| if !horst_cfg.local_api_base.is_empty() { Some(horst_cfg.local_api_base.clone()) } else { None })
+            // Eine gespeicherte Adresse gewinnt immer, auch gegen die Merkerdatei. Ohne
+            // gespeicherte Datei ist der geladene Wert nur der eingebaute Standard — keine
+            // Entscheidung des Nutzers, und der stellt sich vor die Einrichtung.
+            .or_else(|| if crate::config::has_saved_config() && !horst_cfg.local_api_base.is_empty() { Some(horst_cfg.local_api_base.clone()) } else { None })
+            .or_else(crate::config::read_server_hint)
             .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
         embedding_api_base: std::env::var("HORST_EMBEDDING_API_BASE")
             .ok()
@@ -81,6 +114,7 @@ async fn main() -> Result<()> {
             .or_else(|| if !horst_cfg.local_model.is_empty() { Some(horst_cfg.local_model.clone()) } else { None }),
         ..AppConfig::default()
     };
+    info!("Server-Adresse: {}", base_config.api_base);
 
     // Kein gespeicherter Temperatur-Override? Dann den Wert des LLM-Servers übernehmen.
     let mut horst_cfg = horst_cfg;

@@ -129,10 +129,45 @@ pub fn is_first_run() -> bool {
     !dir.join("config.json").exists() && !dir.join(".welcome_shown").exists()
 }
 
+/// Hat der Nutzer schon einmal gespeichert? Nur dann ist die gespeicherte Server-Adresse
+/// eine Entscheidung von ihm — ohne die Datei enthält der geladene Config nur den
+/// eingebauten Standard, und der darf einer Einrichtung nicht widersprechen.
+pub fn has_saved_config() -> bool {
+    data_dir().join("config.json").exists()
+}
+
 /// Merkt sich, dass der Willkommens-Dialog gezeigt wurde — er erscheint genau einmal.
 pub fn mark_welcome_shown() {
     let _ = std::fs::create_dir_all(data_dir());
     let _ = std::fs::write(data_dir().join(".welcome_shown"), b"");
+}
+
+/// Pfad der Merkerdatei für die Server-Adresse.
+pub fn server_hint_path() -> std::path::PathBuf {
+    data_dir().join(".server_hint")
+}
+
+/// Merkt sich die Server-Adresse für die nächsten Starts. Reiner Text in einer Zeile —
+/// die Einrichtungsschale schreibt dieselbe Datei auf dieselbe Weise. Bewusst NICHT
+/// `config.json`: die ist nutzerseitig und darf beim ersten Start nicht existieren.
+/// Derzeit schreibt nur die Einrichtungsschale; diese Funktion hält das Format auf der
+/// Rust-Seite bereit, damit beide Seiten dieselbe Datei schreiben.
+#[allow(dead_code)]
+pub fn write_server_hint(base: &str) {
+    let base = base.trim();
+    if base.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(server_hint_path(), format!("{base}\n"));
+}
+
+/// Die gemerkte Server-Adresse, wenn eine da und nicht leer ist. Leere Zeilen und
+/// Zeilenvorschübe (die Schale schreibt eine Zeile) werden abgeschnitten.
+pub fn read_server_hint() -> Option<String> {
+    let roh = std::fs::read_to_string(server_hint_path()).ok()?;
+    let base = roh.trim().to_string();
+    (!base.is_empty()).then_some(base)
 }
 
 /// Schreibtisch-Verzeichnis des Nutzers (lokalisiert via xdg-user-dir, mit Fallbacks).
