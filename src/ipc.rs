@@ -365,6 +365,9 @@ async fn handle_connection(
     if crate::config::is_first_run() {
         crate::config::mark_welcome_shown();
         let tx = msg_tx.clone();
+        // Dieselbe Adresse wie der Rest des Backends: Hausnummer aus Umgebungsvariable,
+        // gespeicherter Einstellung, Merkerdatei der Einrichtung oder Standardadresse.
+        let sonde = format!("{}/v1/models", base_config.api_base.trim_end_matches('/'));
         tokio::spawn(async move {
             // Läuft lokal schon ein Server? Kurzer Ping, damit der "Ja"-Klick im
             // Dialog direkt bestätigen kann statt ins Leere zu fragen.
@@ -373,7 +376,7 @@ async fn handle_connection(
                 .build();
             let server_found = match client {
                 Ok(c) => c
-                    .get("http://127.0.0.1:8080/v1/models")
+                    .get(&sonde)
                     .send()
                     .await
                     .map(|r| r.status().is_success())
@@ -520,11 +523,14 @@ async fn handle_connection(
             }
 
             ElectronMsg::RunLlmServerSetup => {
-                // Sichtbares Terminal mit dem autarken LLM-Server-Setup — kein KI-Aufruf,
-                // funktioniert also auch ganz ohne konfigurierten Server.
-                if let Err(e) = crate::llm_server_setup::run_setup_in_terminal() {
+                // Sichtbares Terminal mit der Einrichtungsroutine — kein KI-Aufruf,
+                // funktioniert also auch ganz ohne konfigurierten Server. Der Name der
+                // Nachricht bleibt, weil die Electron-Seite ihn so schickt; eingerichtet
+                // wird jetzt das Ganze (Engine, Modellordner, Bild-Erzeugung). Das alte
+                // LLM-Server-Setup liegt weiter unverändert im Repo.
+                if let Err(e) = crate::einrichtung::run_in_terminal() {
                     let _ = msg_tx.send(BackendMsg::Error {
-                        id: "llm-server-setup".to_string(),
+                        id: "einrichtung".to_string(),
                         message: e,
                     });
                 }

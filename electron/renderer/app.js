@@ -130,9 +130,10 @@ function showWelcomeDialog(serverFound) {
                 <a href="#" id="welcome-link-ollama"><strong>Ollama</strong></a> oder
                 <a href="#" id="welcome-link-lmstudio"><strong>LM Studio</strong></a> — beide
                 installieren sich selbst und laden Modelle per Klick. Oder ich richte dir
-                selbst einen lokalen Server ein (llama.cpp, passend zu deiner Hardware
-                gebaut) — dauert etwas (Kompilieren + Modell-Download), läuft aber
-                komplett automatisch in einem Terminalfenster.</p>
+                selbst einen lokalen Server ein: ich frage ein paar Dinge ab, installiere
+                die Engine passend zu deiner Grafikkarte und lege den Ordner für die
+                Modelle an — auf Wunsch auch die Bild-Erzeugung. Das läuft komplett
+                automatisch in einem Terminalfenster.</p>
                 <p><strong>Hast du schon einen lokalen KI-Server</strong> (z.&nbsp;B. Ollama,
                 LM&nbsp;Studio oder llama.cpp) — hier oder im Netzwerk?</p>
             </div>
@@ -168,8 +169,9 @@ function showWelcomeDialog(serverFound) {
         window.horst.send({ type: 'run_llm_server_setup' });
         addHorstBubble(
             'Ich richte jetzt einen lokalen KI-Server ein — dafür öffnet sich gleich ein ' +
-            'Terminalfenster (erkennt deine Hardware, baut llama.cpp passend dazu und lädt ' +
-            'ein Modell). Das kann eine Weile dauern, den Fortschritt siehst du dort live.'
+            'Terminalfenster: es erkennt deine Hardware, fragt ein paar Dinge ab (Engine, ' +
+            'Modellordner, Bild-Erzeugung) und richtet sie ein. Das kann eine Weile dauern, ' +
+            'den Fortschritt siehst du dort live.'
         );
     };
     ov.querySelector('#welcome-no').onclick = () => {

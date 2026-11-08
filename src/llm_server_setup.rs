@@ -7,6 +7,12 @@
 //! `horsti_llm_server_setup.sh` aber schon ein eigenes, komplett automatisches
 //! Setup mit (Hardware erkennen, llama.cpp passend bauen, Modell laden) — das
 //! muss als dritte, gleichwertige Option angeboten werden.
+//!
+//! Seit der Einrichtungsroutine (`einrichtung.rs`) diesen Weg geht, ruft nichts mehr hierher —
+//! das alte Skript und dieses Modul bleiben aber bewusst liegen (E19: die neue Routine
+//! überschreibt die alte nicht). Deshalb die Ruhe-erlaubend-Markierung: der tote Code ist
+//! der Auftrag, nicht ein Versehen.
+#![allow(dead_code)]
 
 const SETUP_SCRIPT: &str = include_str!("horsti_llm_server_setup.sh");
 
