@@ -1096,14 +1096,19 @@ flux_sd_cli_finden() {   # setzt SD_CLI, leer wenn nichts gefunden wurde
             return 0
         fi
     done
+    # Die große Suche: ein Durchgang durch die Home-Ordner. Vorher sagen, dass es jetzt
+    # kurz dauert — sonst steht ein stillschweigendes Terminal da, während find arbeitet.
+    printf 'in den üblichen Ordnern ist kein sd-cli — ich suche in deinen Home-Ordnern, das kann kurz dauern …\n'
     while IFS= read -r wurzel; do
         [ -d "$wurzel" ] || continue
+        printf '   ich suche in %s …\n' "$wurzel"
         treffer=$(find "$wurzel" -xdev -type f -perm -u+x -name sd-cli -print -quit 2>/dev/null)
         if [ -n "$treffer" ]; then
             SD_CLI=$treffer
             printf 'sd-cli in der Home-Suche gefunden: %s\n' "$SD_CLI"
             return 0
         fi
+        printf '   dort wurde nichts gefunden\n'
     done < <(such_ordner)
     return 1
 }
