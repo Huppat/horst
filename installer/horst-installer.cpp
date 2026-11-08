@@ -156,6 +156,31 @@ bool paketDa(const QString &name)
     return !laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), name}).isEmpty();
 }
 
+// Was an Horst auf diesem Rechner schon gesetzt ist. Nur pacman weiß das sicher: ein
+// installiertes Paket ist der einzige Grund, warum /opt/Horst überhaupt existiert, und
+// pacman kennt dabei auch die Fassung.
+struct HorstPaket {
+    bool installiert = false;
+    QString fassung;              // "0.1.258-1" aus pacman -Q, leer ohne Paket
+    bool gleicheFassung = false;  // die Installationsdatei bringt dieselbe Zahl
+};
+
+HorstPaket horstNachschau(const QString &bringteFassung)
+{
+    HorstPaket p;
+    // pacman -Q horsti antwortet "horsti 0.1.258-1"; ohne Paket kommt Fehler nach unten.
+    const QString ausgabe = laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), QStringLiteral("horsti")});
+    if (ausgabe.isEmpty())
+        return p;
+    p.installiert = true;
+    p.fassung = ausgabe.section(QLatin1Char(' '), 1).trimmed();
+    // Die Paketfassung hängt eine Bauzahl an ("…-1"), die Installationsdatei nennt nur die
+    // Zahl — verglichen wird der vordere Teil, sonst wäre "gleich" nie zu erreichen.
+    p.gleicheFassung = !bringteFassung.isEmpty()
+                       && p.fassung.section(QLatin1Char('-'), 0, 0) == bringteFassung;
+    return p;
+}
+
 // Die Grafikkarte. Leert die Spalte compute_cap, ist das Rechenwerk unbekannt: dann
 // sucht Strata selbst, und llama.cpp fragt den Nutzer.
 void kartenNachschau(Nachschau *n)
@@ -1201,6 +1226,10 @@ public:
         // nicht in diesen Prozess, sondern in eine Datei, die hier nachgelesen wird.
         fortschrittsDatei_ = QDir::homePath() + QStringLiteral("/.local/share/horsti/einrichtung-fortschritt.txt");
 
+        // Ist Horst hier schon installiert? Das wird vor dem ersten Klick gebraucht: ohne
+        // diese Antwort gibt es keinen Grund, überhaupt nach einem Update-Weg zu fragen.
+        horstPaket_ = horstNachschau(payload_.version);
+
         // Vorläufig bis zur Klickbox-Seite: die Nachschau steht in der Titelleiste.
         fund_ = nachsehen();
         setWindowTitle(QStringLiteral("Horst installieren — %1").arg(fund_.fundText));
@@ -1221,7 +1250,8 @@ protected:
         // Einrichtung: ihr Fortschritt steht in diesem Fenster, und ihr Ende wird hier
         // abgewartet. Dasselbe gilt für die Suche: sie hält gerade die Funde dieses
         // Rechners zusammen, und ohne sie stehen die Klickboxen ins Leere.
-        if ((process_ && process_->state() != QProcess::NotRunning) || einrichtungLaeuft_ || sucheLaeuft_) {
+        if ((process_ && process_->state() != QProcess::NotRunning) || einrichtungLaeuft_ || sucheLaeuft_
+            || auslieferungLaeuft_) {
             event->ignore();
             return;
         }
@@ -1246,7 +1276,24 @@ private slots:
             allowRetry();
             return;
         }
+        nurUpdate_ = false;
+        paketEinspielen();
+    }
 
+    // Der Update-Weg: dasselbe Paket, dieselbe Passwortabfrage — nur die Antworten der
+    // Klickbox-Seite werden nicht geschrieben und die Einrichtungsroutine bleibt aus. Es
+    // wird nichts gefragt, weil nichts eingerichtet wird: Horst ist hier schon eingerichtet.
+    void startUpdate()
+    {
+        stacked_->setCurrentIndex(0);
+        nurUpdate_ = true;
+        paketEinspielen();
+    }
+
+    // Beide Wege laufen über dasselbe Einspielen des Pakets. Getrennt ist nur, was danach
+    // kommt: die Einrichtung im Terminal, oder das Erneuern der ausgelieferten Dateien.
+    void paketEinspielen()
+    {
         QString error;
         packagePath_ = extractPackage(exePath_, payload_, &error);
         if (packagePath_.isEmpty()) {
@@ -1256,6 +1303,11 @@ private slots:
 
         installButton_->setEnabled(false);
         cancelButton_->setEnabled(false);
+        // Die Wegwahl ist entschieden — während pacman läuft, darf sie sich nicht mehr ändern.
+        if (wegKasten_) {
+            updateRadio_->setEnabled(false);
+            neuRadio_->setEnabled(false);
+        }
         progress_->setVisible(true);
         progress_->setRange(0, 0); // unbestimmt, bis pacman den ersten Schritt meldet
         status_->setVisible(true);
@@ -1298,6 +1350,12 @@ private slots:
             // Was der Startprozess über seinen eigenen Misserfolg sagt, ist die Meldung,
             // die am Ende im Fenster steht — das Fenster rät sie nicht.
             startMeldung_ += chunk;
+            details_->append(chunk.trimmed());
+        }
+        // Dasselbe gilt für die Auslieferung: welche Datei erneuert wurde und welche nicht,
+        // sagt Horst selbst — das Fenster erfindet keine Dateiliste.
+        if (quelle == auslieferung_ && !chunk.isEmpty()) {
+            auslieferungMeldung_ += chunk;
             details_->append(chunk.trimmed());
         }
 
@@ -1347,7 +1405,10 @@ private slots:
         status_->setVisible(false);
 
         if (exitStatus == QProcess::NormalExit && exitCode == 0) {
-            startEinrichtung();
+            if (nurUpdate_)
+                startAuslieferung();
+            else
+                startEinrichtung();
             return;
         }
 
@@ -1386,6 +1447,51 @@ private slots:
 
         showFailure(QStringLiteral("Die Installation ist fehlgeschlagen."), log_);
         allowRetry();
+    }
+
+    // Der Update-Weg nach dem Paket: die Dateien, die Horst ausliefert — die Vorlage, der
+    // FLUX-Umschalter und die Anleitungen — kommen auf den Stand dieses Programms. Das läuft
+    // in diesem Fenster und nicht im Terminal, weil hier nichts gefragt wird: es werden nur
+    // Dateien erneuert, und jede vorher gesichert. Horst meldet pro Datei einen Satz, und
+    // was es meldet, steht in den technischen Details.
+    void startAuslieferung()
+    {
+        progress_->setVisible(true);
+        progress_->setRange(0, 0);
+        status_->setVisible(true);
+        status_->setText(QStringLiteral("Erneuere die Dateien, die Horst ausliefert …"));
+        detailsToggle_->setVisible(true);
+        cancelButton_->setEnabled(false);
+
+        auslieferungLaeuft_ = true;
+        auslieferungMeldung_.clear();
+
+        auslieferung_ = new QProcess(this);
+        auslieferung_->setProcessChannelMode(QProcess::MergedChannels);
+        connect(auslieferung_, &QProcess::readyReadStandardOutput, this, &InstallerWindow::readOutput);
+        connect(auslieferung_, &QProcess::finished, this, &InstallerWindow::auslieferungFertig);
+        auslieferung_->start(QStringLiteral("/opt/Horst/resources/horst"),
+                             {QStringLiteral("--auslieferung")});
+    }
+
+    void auslieferungFertig(int exitCode, QProcess::ExitStatus exitStatus)
+    {
+        auslieferungLaeuft_ = false;
+        progress_->setVisible(false);
+        status_->setVisible(false);
+
+        if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+            // Das Paket ist schon drauf — nur die ausgelieferten Dateien blieben alt. Der
+            // Nutzer kann es im Terminal nachholen, statt alles noch einmal zu installieren.
+            showFailure(QStringLiteral(
+                            "Horst ist aktualisiert, aber die Dateien, die Horst ausliefert, "
+                            "konnten nicht erneuert werden.\n\nIm Terminal nachholen: "
+                            "/opt/Horst/resources/horst --auslieferung"),
+                        log_.isEmpty() ? auslieferungMeldung_ : log_);
+            allowRetry();
+            return;
+        }
+        showSuccess();
     }
 
     // Die Einrichtungsroutine: sie läuft sichtbar in einem Terminalfenster, weil ihr
@@ -1497,13 +1603,31 @@ private slots:
     {
         // Während die Suche läuft, ist der Knopf außer Kraft: die Suche verarbeitet dabei
         // Ereignisse, und ein zweiter Klick würde eine zweite Suche ins selbe Fenster legen.
-        if (sucheLaeuft_)
+        // Dasselbe gilt für die Auslieferung — sie erneuert gerade Dateien.
+        if (sucheLaeuft_ || auslieferungLaeuft_)
             return;
         if (stacked_->currentIndex() == 0) {
+            // Ist Horst schon installiert, entscheidet die Klickbox, welcher Weg geht. Ohne
+            // Installation gibt es diese Wahl nicht, und es bleibt der bekannte Weg.
+            if (updateRadio_ && updateRadio_->isChecked()) {
+                startUpdate();
+                return;
+            }
             zeigeEinrichtung();
             return;
         }
         startInstall();
+    }
+
+    // Die Wegwahl ist erst da, wenn sie getroffen ist: ohne Auswahl bleibt der Knopf zu.
+    void wegGeaendert()
+    {
+        // Ohne gültige Paketdatei bleibt der Knopf zu, egal welche Wegwahl getroffen wird.
+        if (!horstPaket_.installiert || !payload_.valid || sucheLaeuft_ || auslieferungLaeuft_)
+            return;
+        installButton_->setEnabled(wegGruppe_->checkedButton() != nullptr);
+        installButton_->setText(updateRadio_->isChecked() ? QStringLiteral("Aktualisieren")
+                                                          : QStringLiteral("Installieren"));
     }
 
     void zeigeEinrichtung()
@@ -1515,6 +1639,10 @@ private slots:
         status_->setText(QStringLiteral("Ich schaue auf diesem Rechner nach Engine, Bild-Erzeugung und "
                                         "Modellordner — das kann einen Augenblick dauern, weil nach schon "
                                         "vorhandener Software gesucht wird …"));
+        // Der Balken läuft ohne Zähler mit: eine Suche hat keine Bytes, die man abzählen
+        // könnte, aber ein stehendes Fenster sieht für den Nutzer aus wie ein hängt.
+        progress_->setVisible(true);
+        progress_->setRange(0, 0);
         QApplication::processEvents();
         QString nichtZugeordnet;
         HomeVorrat vorrat;                       // der Home-Durchgang wird nur einmal gegangen
@@ -1529,11 +1657,15 @@ private slots:
         sucheLaeuft_ = true;
         installButton_->setEnabled(false);
         cancelButton_->setEnabled(false);
+        QElapsedTimer suchZeit;
+        suchZeit.start();
         engineFunde_ = enginesuchen(&nichtZugeordnet, &vorrat);
         fluxFund_ = fluxsuchen(&vorrat, engineFunde_);
+        suchDauer_ = suchZeit.elapsed();
         sucheLaeuft_ = false;
         cancelButton_->setEnabled(true);
         bildGesucht_ = true;
+        progress_->setVisible(false);
         status_->setVisible(false);
 
         QStringList texte;
@@ -1547,6 +1679,10 @@ private slots:
             texte << QStringLiteral("Auf %1 antwortet ein Server, aber als sein Eigentümer ist kein bekanntes Programm zu erkennen.").arg(nichtZugeordnet);
         if (!etwasGefunden)
             texte << QStringLiteral("Auf diesem Rechner wurde keine Engine gefunden — es wird neu eingerichtet.");
+        // Die Dauer bleibt auf der Klickbox-Seite stehen: wer den Balken nicht gesehen
+        // hat, sieht wenigstens, dass die Suche wirklich gelaufen ist und wie lang sie war.
+        texte.prepend(QStringLiteral("Die Suche auf diesem Rechner hat %1 gedauert — gefunden wurde, "
+                                    "was unten steht.").arg(zeitAngabe(suchDauer_)));
         fundListe_->setText(texte.join(QStringLiteral("\n")));
         fundListe_->setVisible(true);
 
@@ -2048,13 +2184,58 @@ private:
         body->setContentsMargins(20, 20, 20, 16);
         body->setSpacing(12);
 
-        message_ = new QLabel(QStringLiteral(
-            "Horst wird auf deinem System installiert. Alle benötigten Programme "
-            "werden dabei automatisch mitinstalliert.\n\n"
-            "Zuerst fragt dieses Fenster, was eingerichtet werden soll. Danach fragt "
-            "dein System einmal nach deinem Passwort."));
+        message_ = new QLabel;
         message_->setWordWrap(true);
+        if (horstPaket_.installiert) {
+            message_->setText(QStringLiteral(
+                "Horst %1 ist auf diesem Rechner schon installiert.\n\n"
+                "Du kannst Horst nur aktualisieren: das Paket wird ersetzt, und die Dateien, "
+                "die Horst ausliefert, kommen auf den Stand dieser Fassung. Engine, Modellordner "
+                "und Bild-Modelle bleiben, wie sie sind — es wird nichts neu eingerichtet und "
+                "nichts gefragt.\n\n"
+                "Oder du installierst von Grund auf neu und richtest alles noch einmal ein.\n\n"
+                "Danach fragt dein System einmal nach deinem Passwort.").arg(horstPaket_.fassung));
+        } else {
+            message_->setText(QStringLiteral(
+                "Horst wird auf deinem System installiert. Alle benötigten Programme "
+                "werden dabei automatisch mitinstalliert.\n\n"
+                "Zuerst fragt dieses Fenster, was eingerichtet werden soll. Danach fragt "
+                "dein System einmal nach deinem Passwort."));
+        }
         body->addWidget(message_);
+
+        // Die Wegwahl. Sie gibt es nur, wenn Horst hier schon installiert ist, und keine der
+        // beiden ist vorausgewählt: welcher Weg geht, soll dieser Rechner nicht von selbst
+        // entscheiden. Der Knopf unten rechts wird erst frei, wenn eine gewählt ist.
+        wegKasten_ = new QWidget;
+        auto *weg = new QVBoxLayout(wegKasten_);
+        weg->setContentsMargins(0, 0, 0, 0);
+        weg->setSpacing(8);
+
+        horstStatusAnzeige_ = new QLabel;
+        horstStatusAnzeige_->setWordWrap(true);
+        horstStatusAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        horstStatusAnzeige_->setText(horstPaket_.gleicheFassung
+            ? QStringLiteral("Diese Datei bringt dieselbe Fassung (%1). Aktualisieren geht "
+                             "trotzdem: die Dateien, die Horst ausliefert, werden dabei auf "
+                             "ihren Stand zurückgesetzt.")
+                             .arg(horstPaket_.fassung)
+            : QStringLiteral("Diese Datei bringt %1 — installiert ist %2.")
+                  .arg(payload_.version, horstPaket_.fassung));
+        weg->addWidget(horstStatusAnzeige_);
+
+        wegGruppe_ = new QButtonGroup(this);
+        updateRadio_ = new QRadioButton(QStringLiteral("Nur Horst aktualisieren"));
+        neuRadio_ = new QRadioButton(QStringLiteral("Neu installieren und einrichten"));
+        wegGruppe_->addButton(updateRadio_);
+        wegGruppe_->addButton(neuRadio_);
+        connect(updateRadio_, &QRadioButton::toggled, this, &InstallerWindow::wegGeaendert);
+        connect(neuRadio_, &QRadioButton::toggled, this, &InstallerWindow::wegGeaendert);
+        weg->addWidget(updateRadio_);
+        weg->addWidget(neuRadio_);
+
+        wegKasten_->setVisible(horstPaket_.installiert);
+        body->addWidget(wegKasten_);
 
         progress_ = new QProgressBar;
         progress_->setVisible(false);
@@ -2094,15 +2275,30 @@ private:
         connect(installButton_, &QPushButton::clicked, this, &InstallerWindow::hauptKnopf);
         buttons->addWidget(installButton_);
         root->addLayout(buttons);
+
+        // Ist Horst installiert, soll nichts anfangen, bevor ein Weg gewählt ist.
+        installButton_->setEnabled(!horstPaket_.installiert);
     }
 
     void showSuccess()
     {
-        message_->setText(QStringLiteral(
-            "Horst wurde erfolgreich installiert.\n\n"
-            "Du findest ihn ab sofort in deinem Startmenü."));
-        detailsToggle_->setVisible(false);
-        details_->setVisible(false);
+        if (nurUpdate_) {
+            // Was erneuert wurde, sagt Horst selbst — es steht in den technischen Details,
+            // die während der Auslieferung mitgelaufen sind. Das Fenster zählt nichts nach.
+            message_->setText(QStringLiteral(
+                "Horst ist aktualisiert.\n\n"
+                "Engine, Modellordner und Bild-Modelle sind unberührt. Welche Dateien erneuert "
+                "wurden, steht unter \"Technische Details\"; die früheren Fassungen liegen in "
+                "%1/.local/share/horsti/erneuert-vorher/.").arg(QDir::homePath()));
+            detailsToggle_->setVisible(true);
+            detailsToggle_->setChecked(true);
+        } else {
+            message_->setText(QStringLiteral(
+                "Horst wurde erfolgreich installiert.\n\n"
+                "Du findest ihn ab sofort in deinem Startmenü."));
+            detailsToggle_->setVisible(false);
+            details_->setVisible(false);
+        }
         installButton_->setVisible(false);
         cancelButton_->setEnabled(true);
         cancelButton_->setText(QStringLiteral("Fertig"));
@@ -2124,6 +2320,12 @@ private:
     {
         installButton_->setEnabled(true);
         installButton_->setText(QStringLiteral("Erneut versuchen"));
+        // Nach einem Misserfolg darf der Weg noch einmal gewählt werden — auch der Wechsel
+        // vom Update zur vollständigen Neuinstallation.
+        if (horstPaket_.installiert && wegKasten_) {
+            updateRadio_->setEnabled(true);
+            neuRadio_->setEnabled(true);
+        }
     }
 
     QString exePath_;
@@ -2139,6 +2341,14 @@ private:
     qint64 fortschrittsPosition_ = 0;
     bool einrichtungLaeuft_ = false;
 
+    // Der Update-Weg: was an Horst schon gesetzt ist, welcher Weg gewählt wurde, und was die
+    // Auslieferung über die erneuerten Dateien gemeldet hat.
+    HorstPaket horstPaket_;
+    bool nurUpdate_ = false;
+    bool auslieferungLaeuft_ = false;
+    QString auslieferungMeldung_;
+    QProcess *auslieferung_ = nullptr;
+
     QLabel *message_ = nullptr;
     QLabel *status_ = nullptr;
     QProgressBar *progress_ = nullptr;
@@ -2146,6 +2356,12 @@ private:
     QTextEdit *details_ = nullptr;
     QPushButton *installButton_ = nullptr;
     QPushButton *cancelButton_ = nullptr;
+
+    QWidget *wegKasten_ = nullptr;             // die Wegwahl, nur bei installiertem Horst
+    QButtonGroup *wegGruppe_ = nullptr;
+    QRadioButton *updateRadio_ = nullptr;      // „Nur Horst aktualisieren"
+    QRadioButton *neuRadio_ = nullptr;         // „Neu installieren und einrichten"
+    QLabel *horstStatusAnzeige_ = nullptr;     // installierte Fassung gegen diese Fassung
 
     QStackedWidget *stacked_ = nullptr;
     QButtonGroup *engineGruppe_ = nullptr;
@@ -2163,6 +2379,7 @@ private:
     FluxFund fluxFund_;                  // was die Bildersuche auf diesem Rechner gefunden hat
     bool bildGesucht_ = false;           // die Suche ist erst beim Klick auf „Installieren" da
     bool sucheLaeuft_ = false;           // die Suche ist mitten drin — Knöpfe sind außer Kraft
+    qint64 suchDauer_ = 0;               // wie lang die Suche auf diesem Rechner gedauert hat
     QLabel *ordnerAnzeige_ = nullptr;
     QLabel *engineStatusAnzeige_ = nullptr;
     QLabel *fluxStatusAnzeige_ = nullptr;

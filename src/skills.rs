@@ -11,8 +11,14 @@ use tracing::info;
 /// Zeichen-Obergrenze pro Anleitung (schützt den Kontext vor versehentlichen Monstern).
 const SKILL_MAX_CHARS: usize = 8_000;
 
-fn skills_dir() -> PathBuf {
+/// Der Ordner, in dem die Anleitungen liegen. `auslieferung` braucht ihn, um dieselben
+/// Pfade zu erneuern, die `ensure_default_skills` anlegt.
+pub fn skills_ordner() -> PathBuf {
     crate::config::data_dir().join("skills")
+}
+
+fn skills_dir() -> PathBuf {
+    skills_ordner()
 }
 
 /// Die mitgelieferte Plan-Anleitung — die abgespeckte Essenz eines
@@ -47,6 +53,20 @@ const DEFAULT_KI_SERVER: &str = include_str!("skills/lokalen-ki-server-installie
 /// dieser Anleitung ist derselbe, den `flux_umschalter` beim Start schreibt.
 const DEFAULT_FLUX: &str = include_str!("skills/flux-umschalter.md");
 
+/// Die ausgelieferten Anleitungen: Dateiname und Inhalt, genau so, wie Horst sie
+/// ausliefert. `ensure_default_skills` legt damit fehlende an, `auslieferung` erneuert
+/// vorhandene — beide aus derselben Liste, damit kein Pfad zwei Mal gepflegt wird.
+pub fn ausgelieferte_anleitungen() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("planen.md", DEFAULT_PLANEN),
+        ("plan-abarbeiten.md", DEFAULT_PLAN_ABARBEITEN),
+        ("lokalen-ki-server-installieren.md", DEFAULT_KI_SERVER),
+        ("fehler-systematisch-beheben.md", DEFAULT_DEBUG),
+        ("vor-fertig-melden-pruefen.md", DEFAULT_VERIFY),
+        ("flux-umschalter.md", DEFAULT_FLUX),
+    ]
+}
+
 /// Legt den Skill-Ordner und fehlende Standard-Anleitungen an. Vorhandene Dateien
 /// werden NIE überschrieben — Nutzer-Änderungen bleiben erhalten.
 pub fn ensure_default_skills() {
@@ -55,14 +75,7 @@ pub fn ensure_default_skills() {
         info!("Skill-Ordner konnte nicht angelegt werden: {e}");
         return;
     }
-    for (file, content) in [
-        ("planen.md", DEFAULT_PLANEN),
-        ("plan-abarbeiten.md", DEFAULT_PLAN_ABARBEITEN),
-        ("lokalen-ki-server-installieren.md", DEFAULT_KI_SERVER),
-        ("fehler-systematisch-beheben.md", DEFAULT_DEBUG),
-        ("vor-fertig-melden-pruefen.md", DEFAULT_VERIFY),
-        ("flux-umschalter.md", DEFAULT_FLUX),
-    ] {
+    for (file, content) in ausgelieferte_anleitungen() {
         let path = dir.join(file);
         if !path.exists() {
             if std::fs::write(&path, content).is_ok() {

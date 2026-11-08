@@ -1,5 +1,6 @@
 mod agent;
 mod api;
+mod auslieferung;
 mod config;
 mod conversation;
 mod dbus;
@@ -63,6 +64,20 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+    }
+
+    // Vorzeichen --auslieferung: der Update-Weg des Installers, für einen Rechner, auf dem
+    // Horst schon installiert ist. Es wird nichts eingerichtet und nichts installiert — nur
+    // die Dateien, die Horst ausliefert, kommen auf den Stand dieses Programms (der Installer
+    // hat das Paket gerade erst aktualisiert). Nötig ist das, weil Horst seine Dateien sonst
+    // nur anlegt, wenn sie FEHLEN: einem vorhandenen Umschalter und vorhandenen Anleitungen
+    // bringt ein Update sonst nichts. Jede ersetzte Datei wird vorher gesichert.
+    if std::env::args().any(|a| a == "--auslieferung") {
+        for meldung in auslieferung::erneuern() {
+            // Der Installer liest die Ausgabe dieses Prozesses und zeigt sie als Details.
+            println!("{meldung}");
+        }
+        std::process::exit(0);
     }
 
     // Horstis Zuhause: alte Daten von ~/.local/share/horst nach ~/.local/share/horsti
