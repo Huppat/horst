@@ -17,26 +17,35 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QGroupBox>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPair>
 #include <QPixmap>
 #include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStackedWidget>
 #include <QStringList>
 #include <QTextEdit>
 #include <QTextStream>
 #include <QTimer>
+#include <QVector>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <cstdint>
+#include <functional>
+
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <cstring>
 
 namespace {
@@ -236,30 +245,33 @@ bool portAntwortet(QNetworkAccessManager &verwalter, const QString &adresse)
     return code == 200;
 }
 
-// Der erste Port, der antwortet, ist der benutzte. Benannt wird der Dienst dahinter nur,
-// wenn er auf diesem Rechner auch als solcher gefunden wurde — antwortet etwas aus einer
-// unbekannten Form, bleibt der Name leer und die Adresse wird trotzdem benutzt.
+// Vorwärtsangaben: die Lauscher-Helfer (unten, bei der Suche) werden schon in der
+// Nachschau gebraucht — ein Port wird einem Programm nur zugeschrieben, wenn der
+// lauschende Prozess selbst als dieses Programm erkannt wird.
+QString portVon(const QString &basis);
+QString lauscherBefehl(const QString &port);
+QString engineDesLauschers(const QString &befehl);
+QString portBesitzer(QNetworkAccessManager &verwalter, const QString &basis);
+
+// Der erste Port, der antwortet, ist der benutzte. Benannt wird der Dienst dahinter nach
+// dem lauschenden Prozess selbst — nicht nach der Portliste, denn llama.cpp und Strata
+// benutzen dieselbe Portnummer. Antwortet etwas aus einer unbekannten Form, bleibt der
+// Name leer und die Adresse wird trotzdem benutzt.
 void serverNachschau(Nachschau *n)
 {
-    struct Ziel {
-        const char *basis;
-        const char *dienst;
-        bool Nachschau::*gefunden;
+    static const char *basen[] = {
+        "http://127.0.0.1:8080", "http://127.0.0.1:11434",
+        "http://127.0.0.1:1234", "http://127.0.0.1:9931",
     };
-    static const Ziel ziele[] = {
-        {"http://127.0.0.1:8080", "strata", &Nachschau::strataDa},
-        {"http://127.0.0.1:11434", "ollama", &Nachschau::ollamaDa},
-        {"http://127.0.0.1:1234", "lmstudio", &Nachschau::lmstudioDa},
-    };
-
     QNetworkAccessManager verwalter;
-    for (const Ziel &ziel : ziele) {
-        const QString basis = QString::fromLatin1(ziel.basis);
-        if (!portAntwortet(verwalter, basis + QStringLiteral("/v1/models")))
+    for (const char *basis : basen) {
+        const QString grund = QString::fromLatin1(basis);
+        const QString besitzer = portBesitzer(verwalter, grund);
+        if (besitzer.isEmpty())
             continue;
-        n->laufendeAdresse = basis;
-        if (n->*(ziel.gefunden))
-            n->laufenderDienst = QString::fromLatin1(ziel.dienst);
+        n->laufendeAdresse = grund;
+        if (besitzer != QLatin1String("nicht zuzuordnen"))
+            n->laufenderDienst = besitzer;
         return;
     }
 }
@@ -307,6 +319,744 @@ Nachschau nachsehen()
     return n;
 }
 
+// ── Suche nach Engine und Modellordner auf diesem Rechner ────────────────────────
+// Diese Suche fällt beim Klick auf „Installieren" — also unmittelbar bevor die
+// Klickbox-Seite gezeigt wird. Sie sucht in drei Stufen:
+//   1. antwortet auf einem der bekannten Ports ein Server?
+//   2. liegt das Programm in einem der üblichen Linux-Ordner?
+//   3. wenn 1 und 2 nichts hergeben: ein einziger Durchgang durch den Home-Ordner.
+// Aus der Konfiguration eines gefundenen Programms werden Modellordner herausgelesen.
+// Genommen wird ein Ordner nur, wenn er existiert und Modelldateien darin liegen —
+// kein Schema wird vorausgesetzt, nichts erraten.
+
+struct EngineFund {
+    QString anzeige;             // so, wie es im Fenster steht
+    QString schlüssel;           // llama | strata | ollama | lmstudio
+    bool installiert = false;
+    QString fundArt;             // Standardordner | Paket | Home-Suche
+    QStringList pfade;           // Fundorte auf diesem Rechner
+    bool läuft = false;
+    QString adresse;             // die Adresse, die wirklich geantwortet hat
+    QStringList modellOrdner;    // Standardort und aus der Konfiguration
+    bool wählbar = true;         // darf als Engine gewählt werden
+};
+
+// Die üblichen Linux-Ordner des jeweiligen Programms.
+QStringList programmOrdnerFuer(const QString &schlüssel, QString *fundArt)
+{
+    const QString heim = QDir::homePath();
+    if (schlüssel == QLatin1String("llama")) {
+        *fundArt = QStringLiteral("Standardordner");
+        return { QStringLiteral("/usr/bin/llama-server"), QStringLiteral("/bin/llama-server"),
+                 QStringLiteral("/usr/local/bin/llama-server"),
+                 heim + QStringLiteral("/.local/bin/llama-server"),
+                 heim + QStringLiteral("/bin/llama-server") };
+    }
+    if (schlüssel == QLatin1String("strata")) {
+        *fundArt = QStringLiteral("Standardordner");
+        return { heim + QStringLiteral("/.local/bin/strata"),
+                 heim + QStringLiteral("/.local/share/strata/terminal/current"),
+                 QStringLiteral("/usr/bin/strata"), QStringLiteral("/usr/local/bin/strata") };
+    }
+    if (schlüssel == QLatin1String("ollama")) {
+        *fundArt = QStringLiteral("Standardordner");
+        return { QStringLiteral("/usr/bin/ollama"), QStringLiteral("/bin/ollama"),
+                 QStringLiteral("/usr/local/bin/ollama"), QStringLiteral("/usr/share/ollama"),
+                 heim + QStringLiteral("/.local/bin/ollama"), heim + QStringLiteral("/.ollama") };
+    }
+    *fundArt = QStringLiteral("Standardordner");
+    return { heim + QStringLiteral("/.lmstudio"), heim + QStringLiteral("/.lms/bin/lms"),
+             heim + QStringLiteral("/.local/bin/lms"), QStringLiteral("/usr/local/bin/lms") };
+}
+
+// Die Ports, auf denen das Programm voreingestellt antwortet. llama-server hört ohne
+// Angabe auf 9931 — Horst klopft auf 8080, deshalb werden beide gefragt.
+QStringList programmPortsFuer(const QString &schlüssel)
+{
+    if (schlüssel == QLatin1String("llama"))
+        return { QStringLiteral("http://127.0.0.1:8080"), QStringLiteral("http://127.0.0.1:9931") };
+    if (schlüssel == QLatin1String("strata"))
+        return { QStringLiteral("http://127.0.0.1:8080") };
+    if (schlüssel == QLatin1String("ollama"))
+        return { QStringLiteral("http://127.0.0.1:11434") };
+    return { QStringLiteral("http://localhost:1234") };
+}
+
+// Die Ordner, in denen das Programm seine Konfiguration hat.
+QStringList konfigOrdnerFuer(const QString &schlüssel)
+{
+    const QString heim = QDir::homePath();
+    if (schlüssel == QLatin1String("llama"))
+        return { heim + QStringLiteral("/.config/llama"), QStringLiteral("/usr/share/llama") };
+    if (schlüssel == QLatin1String("strata"))
+        return { heim + QStringLiteral("/.local/share/strata"), heim + QStringLiteral("/.config/strata") };
+    if (schlüssel == QLatin1String("ollama"))
+        return { heim + QStringLiteral("/.ollama"), QStringLiteral("/usr/share/ollama/.ollama") };
+    return { heim + QStringLiteral("/.lmstudio"), heim + QStringLiteral("/.lms") };
+}
+
+// Der Standard-Modellordner des Programms — dieselbe Zuordnung, die die Routine benutzt.
+QString standardModellOrdnerFuer(const QString &schlüssel)
+{
+    const QString heim = QDir::homePath();
+    if (schlüssel == QLatin1String("llama"))
+        return QStringLiteral("/usr/share/llama/models");
+    if (schlüssel == QLatin1String("strata"))
+        return heim + QStringLiteral("/.local/share/strata");
+    if (schlüssel == QLatin1String("ollama"))
+        return QStringLiteral("/usr/share/ollama/.ollama/models");
+    return heim + QStringLiteral("/.lmstudio/models");
+}
+
+// Liegt in diesem Ordner eine Modelldatei? Nur dann gilt ein Ordner als Modellordner.
+bool modelldateienDa(const QString &ordner)
+{
+    QDir basis(ordner);
+    return !basis.entryList({QStringLiteral("*.gguf"), QStringLiteral("*.safetensors"),
+                             QStringLiteral("*.ggml")}, QDir::Files).isEmpty();
+}
+
+// Konfigurationsdateien in diesem Ordner, bis drei Ebenen tief, nur kleine Textdateien.
+QStringList konfigDateienIm(const QString &ordner, int ebene)
+{
+    QDir basis(ordner);
+    if (!basis.exists() || ebene < 0)
+        return {};
+    QStringList dateien = basis.entryList({QStringLiteral("*.json"), QStringLiteral("*.toml"),
+                                           QStringLiteral("*.yaml"), QStringLiteral("*.yml"),
+                                           QStringLiteral("*.ini"), QStringLiteral("*.conf"),
+                                           QStringLiteral("*.env")}, QDir::Files);
+    const QStringList unterordner = basis.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &unter : unterordner) {
+        if (unter.compare(QLatin1String("models"), Qt::CaseInsensitive) == 0)
+            continue;                      // der Modellordner selbst enthält keine Konfiguration
+        dateien += konfigDateienIm(basis.filePath(unter), ebene - 1);
+    }
+    return dateien;
+}
+
+// Pfade aus einer Konfigurationsdatei herauslesen. Genommen wird nur, was als
+// absoluter Pfad dasteht und Modelldateien enthält — ein Pfad auf eine Datei zählt
+// über seinen Ordner (eine Konfiguration nennt oft die Modelldatei, nicht den Ordner).
+QStringList modellOrdnerAusDatei(const QString &dateiPfand)
+{
+    QFile datei(dateiPfand);
+    if (!datei.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    const QString inhalt = QString::fromUtf8(datei.read(200000));
+    datei.close();
+
+    static const QRegularExpression pfad(
+        QStringLiteral("/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+"));
+    QStringList gefunden;
+    QRegularExpressionMatchIterator es = pfad.globalMatch(inhalt);
+    while (es.hasNext()) {
+        const QString kandidat = es.next().captured(0);
+        if (kandidat.startsWith(QStringLiteral("/usr/bin")) || kandidat.startsWith(QStringLiteral("/bin"))
+            || kandidat.startsWith(QStringLiteral("/etc")) || kandidat.startsWith(QStringLiteral("/proc"))
+            || kandidat.startsWith(QStringLiteral("/sys")) || kandidat.startsWith(QStringLiteral("/dev"))
+            || kandidat.startsWith(QStringLiteral("/tmp")))
+            continue;
+        QString ordner = kandidat;
+        if (!QFileInfo(ordner).isDir()) {
+            // Genannt wird oft die Modelldatei selbst (…/flux-2-klein-9b-Q6_K.gguf) —
+            // ihr Ordner ist gemeint, und ein Pfad ohne Modellendung zählt nicht.
+            if (!ordner.endsWith(QLatin1String(".gguf")) && !ordner.endsWith(QLatin1String(".safetensors"))
+                && !ordner.endsWith(QLatin1String(".ggml")))
+                continue;
+            ordner = QFileInfo(ordner).absolutePath();
+        }
+        if (!QFileInfo(ordner).isDir() || !modelldateienDa(ordner))
+            continue;
+        if (!gefunden.contains(ordner))
+            gefunden << ordner;
+    }
+    return gefunden;
+}
+
+// Ein einziger Durchgang durch den Home-Ordner, wenn die üblichen Ordner nichts
+// hergeben. Sucht ausführbare Programme und die bekannten Datenordner.
+QStringList homeDurchsuch(const QString &heim)
+{
+    QProcess finder;
+    const QStringList argumente{
+        heim, QStringLiteral("-xdev"), QStringLiteral("-type"), QStringLiteral("f"),
+        QStringLiteral("-perm"), QStringLiteral("-u+x"), QStringLiteral("("),
+        QStringLiteral("-name"), QStringLiteral("llama-server"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("llama-server.exe"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("strata"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("ollama"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("lms"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("lmstudio"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("lm-studio"),
+        QStringLiteral("-o"), QStringLiteral("-name"), QStringLiteral("sd-cli"),
+        QStringLiteral(")"), QStringLiteral("-print")};
+    finder.start(QStringLiteral("find"), argumente);
+
+    // Der Durchgang kann dauern. Warten in kurzen Runden, damit das Fenster dabei
+    // ansprechbar bleibt und sein Hinweis wirklich zu sehen ist — mit einer Grenze nach
+    // oben, damit ein hängender Durchgang das Fenster nicht für immer festsetzt.
+    int runden = 0;
+    while (finder.state() != QProcess::NotRunning && !finder.waitForFinished(1000)) {
+        ++runden;
+        if (runden >= 600) {              // zehn Minuten: abbrechen und weitermachen
+            finder.kill();
+            finder.waitForFinished(2000);
+            break;
+        }
+        QApplication::processEvents();
+    }
+
+    const QString ausgabe = QString::fromUtf8(finder.readAllStandardOutput());
+    finder.deleteLater();
+    return ausgabe.trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+// Der Name des Nutzers, der dieses Programm startet — aus der Nutzerdatenbank, nicht
+// ausgedacht: auf Hans' Rechner heißt der Ordner home/hans und nicht home/hubi.
+QString benutzerName()
+{
+    if (const passwd *eintrag = getpwuid(getuid()))
+        return QString::fromUtf8(eintrag->pw_name);
+    const QString ausDerUmgebung = qEnvironmentVariable("USER");
+    return ausDerUmgebung.isEmpty() ? QStringLiteral("benutzer") : ausDerUmgebung;
+}
+
+// Alle Ordner, die dieser Nutzer im laufenden Betrieb sein Eigen nennt: sein Home und
+// jeder Ordner home/<nutzer> auf einem echten, eingehängten Datenträger ohne eigenes
+// System. Wer seine Modelle und Programme auf einer zweiten Platte hat, wird dort auch
+// gefunden. Ausgenommen sind ein Datenträger, der schon unter einem anderen Fundort zu
+// sehen ist (dasselbe Gerät), und jeder Datenträger, der eine eigene Linux-Installation
+// trägt — sind mehrere Linuxe installiert, zählt nur der des laufenden Betriebs.
+QStringList suchOrdner()
+{
+    const QString name = benutzerName();
+    QStringList wurzeln;
+    QSet<qint64> geräte;
+    const auto hinzufuegen = [&wurzeln, &geräte](const QString &ordner) {
+        struct stat eintrag;
+        if (stat(ordner.toLocal8Bit().constData(), &eintrag) != 0 || !S_ISDIR(eintrag.st_mode))
+            return;
+        if (geräte.contains(static_cast<qint64>(eintrag.st_dev)))
+            return;
+        geräte.insert(static_cast<qint64>(eintrag.st_dev));
+        wurzeln << QDir::cleanPath(ordner);
+    };
+
+    hinzufuegen(QDir::homePath());
+
+    QFile einhaengungen(QStringLiteral("/proc/mounts"));
+    if (einhaengungen.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString inhalt = QString::fromUtf8(einhaengungen.readAll());
+        einhaengungen.close();
+        static const QStringList unecht{
+            "proc", "sysfs", "devtmpfs", "tmpfs", "devpts", "cgroup", "cgroup2", "pstore",
+            "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "mqueue", "bpf",
+            "autofs", "binfmt_misc", "ramfs", "nsfs", "overlay", "squashfs", "iso9660", "udf"};
+        for (const QString &zeile : inhalt.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            const QStringList felder = zeile.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (felder.size() < 3)
+                continue;
+            if (unecht.contains(felder[2]))
+                continue;
+            QString ziel = felder[1];
+            ziel.replace(QStringLiteral("\\040"), QStringLiteral(" "));   // Leerzeichen im Einhängenamen
+            // Ein Datenträger, der eine eigene Linux-Installation trägt, ist ein anderes
+            // Betriebsystem: seine home/<nutzer> ist das Home eines anderen Betriebs und
+            // wird nicht durchsucht. Entschieden wird an der Datei, die eine Installation
+            // selbst ausweist — /etc/os-release —, nichts wird aus Ordnernamen geraten.
+            // Der Datenträger des laufenden Betriebs ist schon über sein Gerät ausgenommen.
+            if (QFileInfo(ziel + QStringLiteral("/etc/os-release")).exists())
+                continue;
+            hinzufuegen(ziel + QStringLiteral("/home/") + name);
+        }
+    }
+    return wurzeln;
+}
+
+// Die Portnummer einer Adresse wie http://127.0.0.1:8080.
+QString portVon(const QString &basis)
+{
+    return QString::number(QUrl(basis).port(80));
+}
+
+// Wer auf diesem Port lauscht: die Befehlszeile des Prozesses, nachgelesen über ss und
+// /proc/<pid>/cmdline. Leer, wenn dort nichts lauscht oder der Prozess nicht zu lesen ist.
+QString lauscherBefehl(const QString &port)
+{
+    QProcess ss;
+    ss.start(QStringLiteral("ss"), {QStringLiteral("-Htlnp")});
+    if (!ss.waitForFinished(3000)) {
+        ss.kill();
+        ss.waitForFinished(1000);
+        ss.deleteLater();
+        return QString();
+    }
+    const QString ausgabe = QString::fromUtf8(ss.readAllStandardOutput());
+    ss.deleteLater();
+    static const QRegularExpression pidReg(QStringLiteral("pid=([0-9]+)"));
+    for (const QString &zeile : ausgabe.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QStringList felder = zeile.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (felder.size() < 4 || !felder[3].endsWith(QLatin1Char(':') + port))
+            continue;
+        const QRegularExpressionMatch treffer = pidReg.match(zeile);
+        if (!treffer.hasMatch())
+            continue;
+        QFile befehl(QStringLiteral("/proc/%1/cmdline").arg(treffer.captured(1)));
+        if (!befehl.open(QIODevice::ReadOnly))
+            continue;
+        const QStringList brocken = QString::fromUtf8(befehl.read(4096)).split(QLatin1Char('\0'), Qt::SkipEmptyParts);
+        befehl.close();
+        return brocken.join(QLatin1Char(' '));
+    }
+    return QString();
+}
+
+// Zu welchem Programm ein lauschender Prozess gehört. Zuerst entscheidet der Name des
+// aufgerufenen Programms selbst; erst danach wird der ganze Befehl nach Programmnamen
+// durchsucht — Strata läuft zum Beispiel als python …/serve/server.py --engine strata.
+// llama.cpp wird zuletzt gesucht, weil andere Programme auf ihm aufsetzen. Ein Port
+// gehört damit zu höchstens einem Programm: die Portliste ist kein Beweis.
+QString engineDesLauschers(const QString &befehl)
+{
+    if (befehl.isEmpty())
+        return QString();
+    const QStringList brocken = befehl.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    const QString programm = brocken.isEmpty() ? QString() : QFileInfo(brocken.first()).fileName().toLower();
+    if (programm == QLatin1String("llama-server")) return QStringLiteral("llama");
+    if (programm == QLatin1String("strata"))       return QStringLiteral("strata");
+    if (programm == QLatin1String("ollama"))       return QStringLiteral("ollama");
+    if (programm == QLatin1String("lms") || programm == QLatin1String("lmstudio")
+        || programm == QLatin1String("lm-studio")) return QStringLiteral("lmstudio");
+
+    const QString text = befehl.toLower();
+    if (text.contains(QStringLiteral("strata")))   return QStringLiteral("strata");
+    if (text.contains(QStringLiteral("ollama")))   return QStringLiteral("ollama");
+    if (text.contains(QStringLiteral("lmstudio")) || text.contains(QStringLiteral("lm-studio")))
+        return QStringLiteral("lmstudio");
+    if (text.contains(QStringLiteral("llama")))    return QStringLiteral("llama");
+    return QString();
+}
+
+// Antwortet dieser Port, und wem gehört der Lauscher? Rückgabe: leer = dort antwortet
+// nichts; „nicht zuzuordnen" = ein Server antwortet, aber kein bekanntes Programm ist als
+// sein Eigentümer zu erkennen; sonst der Schlüssel des Programms, dem er gehört.
+QString portBesitzer(QNetworkAccessManager &verwalter, const QString &basis)
+{
+    if (!portAntwortet(verwalter, basis + QStringLiteral("/v1/models")))
+        return QString();
+    const QString besitzer = engineDesLauschers(lauscherBefehl(portVon(basis)));
+    return besitzer.isEmpty() ? QStringLiteral("nicht zuzuordnen") : besitzer;
+}
+
+// Der Home-Durchgang wird nur einmal gegangen, auch wenn Engine-Suche und Bildersuche
+// ihn beide brauchen: der Vorrat merkt sich die Funde je durchsuchter Wurzel.
+struct HomeVorrat {
+    QHash<QString, QStringList> proWurzel;
+    // Die Meldefunktion des Fensters: sie wird gerufen, bevor ein Durchgang durch eine
+    // Wurzel anfängt — dort steht, dass es jetzt einen Augenblick dauert.
+    std::function<void(const QString &wurzel)> meldung;
+};
+
+QStringList homeFundeFuer(HomeVorrat *vorrat, const QString &wurzel)
+{
+    if (!vorrat->proWurzel.contains(wurzel)) {
+        if (vorrat->meldung)
+            vorrat->meldung(wurzel);
+        vorrat->proWurzel.insert(wurzel, homeDurchsuch(wurzel));
+    }
+    return vorrat->proWurzel.value(wurzel);
+}
+
+QVector<EngineFund> enginesuchen(QString *nichtZugeordnet, HomeVorrat *vorrat)
+{
+    struct Angebot {
+        const char *anzeige;
+        const char *schluessel;
+    };
+    static const Angebot angebote[] = {
+        {"llama.cpp", "llama"}, {"Strata", "strata"}, {"Ollama", "ollama"}, {"LM Studio", "lmstudio"},
+    };
+
+    QVector<EngineFund> funde;
+
+    // Stufe 1: liegt das Programm in einem der üblichen Ordner?
+    for (const Angebot &angebot : angebote) {
+        EngineFund fund;
+        fund.anzeige = QString::fromLatin1(angebot.anzeige);
+        fund.schlüssel = QString::fromLatin1(angebot.schluessel);
+
+        QString fundArt;
+        const QStringList orte = programmOrdnerFuer(fund.schlüssel, &fundArt);
+        for (const QString &ort : orte) {
+            if (QFileInfo::exists(ort))
+                fund.pfade << ort;
+        }
+        if (fund.schlüssel == QLatin1String("llama") && paketDa(QStringLiteral("llama-cpp"))) {
+            fund.installiert = true;
+            fund.fundArt = QStringLiteral("Paket llama-cpp");
+        }
+        if (!fund.pfade.isEmpty()) {
+            fund.installiert = true;
+            if (fund.fundArt.isEmpty())
+                fund.fundArt = fundArt;
+        }
+
+        funde.append(fund);
+    }
+
+    // Stufe 2: in den üblichen Ordnern ist nichts installiert — ein einziger Durchgang
+    // durch die Home-Ordner dieses Nutzers. Ein Server, der auf einem Port antwortet, ist
+    // kein gefundenes Programm und ersetzt diesen Durchgang nicht.
+    bool etwasInstalliert = false;
+    for (const EngineFund &fund : funde) {
+        if (fund.installiert)
+            etwasInstalliert = true;
+    }
+    if (!etwasInstalliert) {
+        for (const QString &wurzel : suchOrdner()) {
+            const QStringList homeFunde = homeFundeFuer(vorrat, wurzel);
+            for (EngineFund &fund : funde) {
+                const QString gesuch = fund.schlüssel == QLatin1String("llama") ? QStringLiteral("llama-server")
+                                   : fund.schlüssel == QLatin1String("lmstudio") ? QStringLiteral("lmstudio")
+                                   : fund.schlüssel;
+                for (const QString &ort : homeFunde) {
+                    if (QFileInfo(ort).fileName() == gesuch && !fund.pfade.contains(ort))
+                        fund.pfade << ort;
+                }
+                if (!fund.pfade.isEmpty()) {
+                    fund.installiert = true;
+                    if (fund.fundArt.isEmpty())
+                        fund.fundArt = QStringLiteral("Home-Suche in %1").arg(wurzel);
+                }
+            }
+        }
+    }
+
+    // Stufe 3: antwortet auf einem der Ports ein Server, gehört er auch diesem Programm?
+    // Gefragt wird der lauschende Prozess — dieselbe Portnummer von zwei Programmen zu
+    // benutzen (llama.cpp und Strata auf 8080) macht zwei Engines nicht zu zwei Servern.
+    for (EngineFund &fund : funde) {
+        for (const QString &basis : programmPortsFuer(fund.schlüssel)) {
+            QNetworkAccessManager verwalter;
+            const QString besitzer = portBesitzer(verwalter, basis);
+            if (besitzer == fund.schlüssel) {
+                fund.läuft = true;
+                fund.adresse = basis;
+                break;
+            }
+            if (besitzer == QLatin1String("nicht zuzuordnen") && nichtZugeordnet && nichtZugeordnet->isEmpty())
+                *nichtZugeordnet = basis;
+        }
+        if (fund.läuft || fund.schlüssel != QLatin1String("strata"))
+            continue;
+        // Strata sagt selbst, welche Adresse es bedient.
+        const QString meldung = laufAusgeben(QStringLiteral("strata"),
+                                             {QStringLiteral("launch"), QStringLiteral("--status")}, 3000);
+        static const QRegularExpression adresse(QStringLiteral("https?://[0-9A-Za-z_.:-]+"));
+        const QRegularExpressionMatch treffer = adresse.match(meldung);
+        if (!treffer.hasMatch())
+            continue;
+        const QString basis = treffer.captured(0);
+        QNetworkAccessManager verwalter;
+        if (portAntwortet(verwalter, basis + QStringLiteral("/v1/models"))) {
+            fund.läuft = true;
+            fund.adresse = basis;
+        }
+    }
+
+    // Modellordner: der Standardort des Programms, was seine Konfiguration nennt, und was
+    // in den Ordnern steht, in denen das Programm selbst gefunden wurde. Ein Programm aus
+    // einem ausgepackten Quellordner legt seine Konfiguration neben sich (Strata zum
+    // Beispiel strata-<fassung>.json neben bin/strata), nicht unter ~/.local/share —
+    // deshalb werden Ordner des Programms und sein Elternordner gelesen, aber nur eine
+    // Ebene tief: der Quellbaum darunter ist keine Konfiguration.
+    for (EngineFund &fund : funde) {
+        if (!fund.installiert && !fund.läuft)
+            continue;
+        const QString standard = standardModellOrdnerFuer(fund.schlüssel);
+        if (QFileInfo(standard).isDir() && modelldateienDa(standard))
+            fund.modellOrdner << standard;
+
+        QStringList nebenordner;
+        for (const QString &ort : fund.pfade) {
+            QString vater = QFileInfo(ort).absolutePath();
+            for (int stufe = 0; stufe < 2 && !vater.isEmpty() && nebenordner.size() < 6; ++stufe) {
+                if (!nebenordner.contains(vater))
+                    nebenordner << vater;
+                vater = QFileInfo(vater).absolutePath();
+            }
+        }
+
+        const QList<QPair<QString, int>> zuLesen = [fund, &nebenordner] {
+            QList<QPair<QString, int>> liste;
+            for (const QString &ordner : konfigOrdnerFuer(fund.schlüssel))
+                liste.append({ordner, 3});
+            for (const QString &ordner : nebenordner)
+                liste.append({ordner, 0});
+            return liste;
+        }();
+        for (const QPair<QString, int> &ort : zuLesen) {
+            for (const QString &datei : konfigDateienIm(ort.first, ort.second)) {
+                for (const QString &ordner : modellOrdnerAusDatei(datei)) {
+                    if (!fund.modellOrdner.contains(ordner))
+                        fund.modellOrdner << ordner;
+                }
+            }
+        }
+    }
+
+    return funde;
+}
+
+QString groessenAngabe(qint64 byte);   // weiter unten: Größen so ausschreiben, wie ein Mensch liest
+
+// ── Bild-Erzeugung: dieselbe Suchweise wie bei den Engines ────────────────────────
+// Erst nachsehen, was auf diesem Rechner schon ist — ein gebautes sd-cli und die
+// FLUX-Modelle mit ihrem Ordner. Ein Fund wird benutzt: gebaut und geladen wird nur,
+// was fehlt. Die Ordner werden aus den Dateien gelesen, die von einer Bild-Erzeugung
+// erzählen (Merker der Routine, Maschinenblock des Umschalters, Startdateien des
+// Nutzers), nichts wird aus Ordnernamen geraten.
+
+// Die üblichen Orte eines sd-cli — dieselben, die auch die Routine durchgeht.
+QStringList sdCliOrte()
+{
+    const QString heim = QDir::homePath();
+    return {QStringLiteral("/usr/bin/sd-cli"), QStringLiteral("/usr/local/bin/sd-cli"),
+            heim + QStringLiteral("/.local/bin/sd-cli"), heim + QStringLiteral("/bin/sd-cli"),
+            heim + QStringLiteral("/.local/share/horsti/stable-diffusion.cpp/build/bin/sd-cli")};
+}
+
+// Dateien, die von einer Bild-Erzeugung auf diesem Rechner erzählen.
+QStringList bildKonfigDateien(const QString &wurzel)
+{
+    QStringList dateien{wurzel + QStringLiteral("/.local/share/horsti/flux_eingerichtet.json"),
+                        wurzel + QStringLiteral("/.local/share/horsti/flux-umschalter.sh")};
+    QProcess finder;
+    finder.start(QStringLiteral("find"), {wurzel, QStringLiteral("-xdev"), QStringLiteral("-maxdepth"), QStringLiteral("3"),
+                                          QStringLiteral("-type"), QStringLiteral("f"),
+                                          QStringLiteral("-iname"), QStringLiteral("*flux*.sh"),
+                                          QStringLiteral("-print")});
+    // Wieder in kurzen Runden, damit das Fenster ansprechbar bleibt; abgebrochen wird
+    // nach zwanzig Sekunden — für drei Ebenen ist das mehr als genug.
+    int runden = 0;
+    while (finder.state() != QProcess::NotRunning && !finder.waitForFinished(1000)) {
+        ++runden;
+        if (runden >= 20) {
+            finder.kill();
+            finder.waitForFinished(1000);
+            break;
+        }
+        QApplication::processEvents();
+    }
+    const QStringList zeilen = QString::fromUtf8(finder.readAllStandardOutput())
+                                   .trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &zeile : zeilen) {
+        if (!dateien.contains(zeile))
+            dateien << zeile;
+    }
+    finder.deleteLater();
+    return dateien;
+}
+
+// Dateien mit diesem Muster in diesem Ordner, bis <ebene> Stufen tief.
+QStringList dateienMitMuster(const QString &ordner, const QString &muster, int ebene)
+{
+    QDir basis(ordner);
+    if (!basis.exists() || ebene < 0)
+        return {};
+    QStringList treffer = basis.entryList({muster}, QDir::Files);
+    for (QString &trefferName : treffer)
+        trefferName = basis.filePath(trefferName);
+    const QStringList unter = basis.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &u : unter)
+        treffer += dateienMitMuster(basis.filePath(u), muster, ebene - 1);
+    return treffer;
+}
+
+// Die FLUX-Ordner eines Modellordners: er selbst, wenn er schon ein FLUX-Ordner ist,
+// und seine Unterordner flux-*.
+QStringList fluxOrdnerIm(const QString &ordner)
+{
+    QStringList orte;
+    if (QFileInfo(ordner).fileName().startsWith(QLatin1String("flux-")))
+        orte << QDir::cleanPath(ordner);
+    QDir basis(ordner);
+    const QStringList unter = basis.entryList({QStringLiteral("flux-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &u : unter)
+        orte << basis.filePath(u);
+    return orte;
+}
+
+struct FluxFund {
+    bool cliGefunden = false;
+    QString cliPfad;                 // das gefundene sd-cli
+    QString cliFundArt;              // üblicher Ordner | Home-Suche in …
+    QStringList modellOrdner;        // Ordner, die eine Bild-Erzeugung nannte
+    QStringList fluxOrdner;          // die FLUX-Ordner darin
+    QString grundOrdner;             // der Ordner, in dem ein FLUX-Ordner liegt
+    QStringList modelle;             // gefundene Bauteile, eine Zeile je Bauteil
+    QStringList fehlend;             // was für FLUX.3 noch geholt werden müsste
+    qint64 fehlendByte = 0;
+    bool flux2Da = false;            // eine FLUX.2-Bestückung liegt komplett — nutzbar
+    bool flux3Da = false;            // eine FLUX.3-Bestückung liegt komplett
+};
+
+// engineFunde sind die Funde der Engine-Suche: ihr Modellordner wird mit durchsucht,
+// denn die Bild-Modelle liegen bei Hans genau dort, wo die Engine ihre Modelle hat.
+FluxFund fluxsuchen(HomeVorrat *vorrat, const QVector<EngineFund> &engineFunde)
+{
+    FluxFund f;
+
+    // Stufe 1: die üblichen Ordner.
+    for (const QString &ort : sdCliOrte()) {
+        if (QFileInfo(ort).isFile() && QFileInfo(ort).isExecutable()) {
+            f.cliGefunden = true;
+            f.cliPfad = ort;
+            f.cliFundArt = QStringLiteral("üblicher Ordner");
+            break;
+        }
+    }
+    // Stufe 2: Home-Durchgang, wenn in den üblichen Ordnern nichts ist.
+    if (!f.cliGefunden) {
+        for (const QString &wurzel : suchOrdner()) {
+            for (const QString &ort : homeFundeFuer(vorrat, wurzel)) {
+                if (QFileInfo(ort).fileName() != QLatin1String("sd-cli") || !QFileInfo(ort).isExecutable())
+                    continue;
+                f.cliGefunden = true;
+                f.cliPfad = ort;
+                f.cliFundArt = QStringLiteral("Home-Suche in %1").arg(wurzel);
+                break;
+            }
+            if (f.cliGefunden)
+                break;
+        }
+    }
+
+    // Stufe 3: Modellordner aus den Dateien, die von einer Bild-Erzeugung erzählen, und
+    // aus dem, was die Engine-Suche schon als Modellordner gefunden hat.
+    for (const QString &wurzel : suchOrdner()) {
+        for (const QString &datei : bildKonfigDateien(wurzel)) {
+            for (const QString &ordner : modellOrdnerAusDatei(datei)) {
+                if (!f.modellOrdner.contains(ordner))
+                    f.modellOrdner << ordner;
+            }
+        }
+    }
+    for (const EngineFund &fund : engineFunde) {
+        for (const QString &ordner : fund.modellOrdner) {
+            if (!f.modellOrdner.contains(ordner))
+                f.modellOrdner << ordner;
+        }
+    }
+    for (const QString &ordner : f.modellOrdner) {
+        for (const QString &ort : fluxOrdnerIm(ordner)) {
+            if (!f.fluxOrdner.contains(ort))
+                f.fluxOrdner << ort;
+        }
+    }
+
+    // Der Grundordner, den die Routine als bild_ordner braucht: sie hängt den FLUX-Ordner
+    // (flux-3-image-klein | flux-2-klein-9b) daran, also wird der Vater genommen, wenn
+    // der gefundene Ordner selbst schon ein FLUX-Ordner ist.
+    QStringList gründe;
+    const auto grund = [&gründe](const QString &ordner) {
+        const QString sauber = QDir::cleanPath(ordner);
+        const QString vater = QFileInfo(sauber).fileName().startsWith(QLatin1String("flux-"))
+                                  ? QFileInfo(sauber).absolutePath() : sauber;
+        if (!vater.isEmpty() && QFileInfo(vater).isDir() && !gründe.contains(vater))
+            gründe << vater;
+    };
+    for (const QString &ort : f.fluxOrdner)
+        grund(ort);
+    for (const QString &ort : f.modellOrdner)
+        grund(ort);
+    if (!gründe.isEmpty())
+        f.grundOrdner = gründe.first();
+
+    // Stufe 4: welche Bauteile schon liegen. Ein Fund anderer Güte (andere
+    // Quantisierung desselben Modells) zählt als vorhanden.
+    struct Rolle {
+        const char *anzeige;
+        const char *muster;
+    };
+    static const Rolle rollen[] = {
+        {"FLUX.3-Diffusion", "flux3-image-klein-*.gguf"},
+        {"FLUX.3-Textencoder", "Qwen3VL-4B-Instruct-*.gguf"},
+        {"FLUX.3-Vision-Stück", "mmproj-Qwen3VL-4B-*.gguf"},
+        {"FLUX.2-Diffusion", "flux-2-klein-9b-*.gguf"},
+        {"FLUX.2-Textencoder", "qwen_3_8b*.safetensors"},
+        {"VAE", "flux2-vae.safetensors"},
+    };
+    bool da[sizeof(rollen) / sizeof(rollen)] = {};
+    const QStringList suchorte = f.fluxOrdner.isEmpty() ? f.modellOrdner : f.fluxOrdner;
+    for (int i = 0; i < int(sizeof(rollen) / sizeof(rollen)); ++i) {
+        for (const QString &ort : suchorte) {
+            const QStringList treffer = dateienMitMuster(ort, QString::fromLatin1(rollen[i].muster), 2);
+            if (treffer.isEmpty())
+                continue;
+            da[i] = true;
+            const qint64 byte = QFileInfo(treffer.first()).size();
+            f.modelle << QStringLiteral("   %1: %2 (%3)").arg(QString::fromLatin1(rollen[i].anzeige),
+                                                              QFileInfo(treffer.first()).fileName(),
+                                                              groessenAngabe(byte));
+            break;
+        }
+    }
+    f.flux2Da = da[3] && da[4] && da[5];
+    f.flux3Da = da[0] && da[1] && da[2] && da[5];
+
+    // Was für den Standard FLUX.3 noch fehlt, mit gemessenen Größen (Huggingface,
+    // 8.11.2026). Die VAE ist bei FLUX.2 schon da, wenn sie dort liegt.
+    struct Standard {
+        int rolle;
+        const char *name;
+        qint64 byte;
+    };
+    static const Standard standardDateien[] = {
+        {0, "flux3-image-klein-Q6_K.gguf", 4874083520LL},
+        {1, "Qwen3VL-4B-Instruct-Q8_0.gguf", 4280406144LL},
+        {2, "mmproj-Qwen3VL-4B-Instruct-F16.gguf", 836180256LL},
+        {5, "flux2-vae.safetensors", 336211292LL},
+    };
+    for (const Standard &s : standardDateien) {
+        if (da[s.rolle])
+            continue;
+        f.fehlend << QStringLiteral("%1 (%2)").arg(QString::fromLatin1(s.name), groessenAngabe(s.byte));
+        f.fehlendByte += s.byte;
+    }
+    return f;
+}
+
+// Ollama und LM Studio werden erkannt, aber nie installiert (E14).
+bool fremdeEngine(const QString &schlüssel)
+{
+    return schlüssel == QLatin1String("ollama") || schlüssel == QLatin1String("lmstudio");
+}
+
+// Was die Suche im Fenster zeigt — eine Zeile pro Programm, auch für nicht Gefundenes.
+QString fundTextFuer(const EngineFund &fund)
+{
+    QStringList zeilen;
+    if (fund.installiert) {
+        QString zeile = QStringLiteral("%1 ist installiert").arg(fund.anzeige);
+        if (!fund.pfade.isEmpty())
+            zeile += QStringLiteral(" — %1: %2").arg(fund.fundArt, fund.pfade.first());
+        if (fund.pfade.size() > 1)
+            zeile += QStringLiteral(" (und %1 weitere Fundorte)").arg(fund.pfade.size() - 1);
+        zeilen << zeile;
+    } else {
+        zeilen << QStringLiteral("%1 ist nicht installiert").arg(fund.anzeige);
+    }
+    if (fund.läuft)
+        zeilen << QStringLiteral("%1 läuft — Server antwortet auf %2").arg(fund.anzeige, fund.adresse);
+    else
+        zeilen << QStringLiteral("%1 läuft nicht").arg(fund.anzeige);
+    if (!fund.modellOrdner.isEmpty())
+        zeilen << QStringLiteral("Modellordner aus der Konfiguration: %1").arg(fund.modellOrdner.join(QStringLiteral(", ")));
+    return zeilen.join(QStringLiteral("\n"));
+}
+
 // ── Fortschrittsbalken: Bytes und Restzeit ──────────────────────────────────────
 // Die Zahlen kommen aus dem Bericht der Einrichtungsroutine (übertragene Bytes), nicht
 // aus einer nachgeschlagenen Paketgröße: die hängt an der Version und wäre nach dem
@@ -344,11 +1094,15 @@ QString zeitAngabe(qint64 millisekunden)
 // Was das Fenster der Einrichtungsroutine mitgibt. Leere Werte bedeutet: die Routine
 // fragt im Terminal nach.
 struct Antworten {
-    QString engine;        // "strata" | "llama"
+    QString engine;             // "strata" | "llama" | "ollama" | "lmstudio"
     bool bild = false;
-    QString ordnerModus;   // "standard" | "eigen"
-    QString ordner;        // leer bei "standard"
-    QString fluxFassung;   // "voll" | "klein"
+    QString ordnerModus;        // "standard" | "eigen"
+    QString ordner;             // leer bei "standard"
+    QString fluxFassung;        // "flux3" | "flux2"
+    QString serverAdresse;      // die Adresse eines Servers, der schon geantwortet hat
+    QString modellVorschlag;    // ein Modellordner, den die Konfiguration nannte
+    QString sdCliPfad;          // ein sd-cli, das auf diesem Rechner schon gebaut ist
+    QString bildOrdner;         // der Ordner, in dem die FLUX-Modelle schon liegen
 };
 
 // Die Antworten in die Datei der Routine schreiben: eine Zeile je Schlüssel. Bewusst
@@ -371,6 +1125,18 @@ QString antwortenSchreiben(const Antworten &antworten)
           << "ordner_modus=" << antworten.ordnerModus << '\n'
           << "ordner=" << (antworten.ordnerModus == QLatin1String("eigen") ? antworten.ordner : QString()) << '\n'
           << "flux_fassung=" << antworten.fluxFassung << '\n';
+    // Was die Suche ergeben hat, geht mit: die Adresse eines Servers, der schon antwortet,
+    // und der Modellordner, den eine Konfiguration nannte. Die Routine fragt danach nach.
+    if (!antworten.serverAdresse.isEmpty())
+        strom << "server_adresse=" << antworten.serverAdresse << '\n';
+    if (!antworten.modellVorschlag.isEmpty())
+        strom << "modell_ordner_vorschlag=" << antworten.modellVorschlag << '\n';
+    // Dasselbe für die Bild-Erzeugung: ein sd-cli, das schon gebaut ist, und der Ordner,
+    // in dem die FLUX-Modelle schon liegen. Die Routine benutzt beides, statt zu bauen.
+    if (!antworten.sdCliPfad.isEmpty())
+        strom << "sd_cli_pfad=" << antworten.sdCliPfad << '\n';
+    if (!antworten.bildOrdner.isEmpty())
+        strom << "bild_ordner=" << antworten.bildOrdner << '\n';
     strom.flush();
     if (strom.status() != QTextStream::Ok) {
         datei.close();
@@ -453,8 +1219,9 @@ protected:
         // Während pacman läuft darf das Fenster nicht weg — ein halb installiertes
         // System wäre für den Anfänger nicht mehr zu reparieren. Dasselbe gilt für die
         // Einrichtung: ihr Fortschritt steht in diesem Fenster, und ihr Ende wird hier
-        // abgewartet.
-        if ((process_ && process_->state() != QProcess::NotRunning) || einrichtungLaeuft_) {
+        // abgewartet. Dasselbe gilt für die Suche: sie hält gerade die Funde dieses
+        // Rechners zusammen, und ohne sie stehen die Klickboxen ins Leere.
+        if ((process_ && process_->state() != QProcess::NotRunning) || einrichtungLaeuft_ || sucheLaeuft_) {
             event->ignore();
             return;
         }
@@ -728,6 +1495,10 @@ private slots:
     // Die Einrichtung danach läuft in der Routine im Terminal.
     void hauptKnopf()
     {
+        // Während die Suche läuft, ist der Knopf außer Kraft: die Suche verarbeitet dabei
+        // Ereignisse, und ein zweiter Klick würde eine zweite Suche ins selbe Fenster legen.
+        if (sucheLaeuft_)
+            return;
         if (stacked_->currentIndex() == 0) {
             zeigeEinrichtung();
             return;
@@ -737,9 +1508,100 @@ private slots:
 
     void zeigeEinrichtung()
     {
+        // Die Suche fällt jetzt: der Nutzer hat gerade „Installieren" geklickt, und was auf
+        // diesem Rechner ist, soll auf der Klickbox-Seite stehen. Der Home-Durchgang kann
+        // dauern — die Meldung steht vorher da, und das Fenster malt sie vorher aus.
+        status_->setVisible(true);
+        status_->setText(QStringLiteral("Ich schaue auf diesem Rechner nach Engine, Bild-Erzeugung und "
+                                        "Modellordner — das kann einen Augenblick dauern, weil nach schon "
+                                        "vorhandener Software gesucht wird …"));
+        QApplication::processEvents();
+        QString nichtZugeordnet;
+        HomeVorrat vorrat;                       // der Home-Durchgang wird nur einmal gegangen
+        vorrat.meldung = [this](const QString &wurzel) {
+            // Die große Suche fängt gerade an: der Nutzer soll sehen, was jetzt passiert
+            // und dass es kurz dauert, statt ein stehendes Fenster zu haben.
+            status_->setVisible(true);
+            status_->setText(QStringLiteral("Ich suche in %1 nach schon vorhandener Software — "
+                                            "das kann ein paar Sekunden dauern …").arg(wurzel));
+            QApplication::processEvents();
+        };
+        sucheLaeuft_ = true;
+        installButton_->setEnabled(false);
+        cancelButton_->setEnabled(false);
+        engineFunde_ = enginesuchen(&nichtZugeordnet, &vorrat);
+        fluxFund_ = fluxsuchen(&vorrat, engineFunde_);
+        sucheLaeuft_ = false;
+        cancelButton_->setEnabled(true);
+        bildGesucht_ = true;
+        status_->setVisible(false);
+
+        QStringList texte;
+        bool etwasGefunden = false;
+        for (const EngineFund &fund : engineFunde_) {
+            texte << fundTextFuer(fund);
+            if (fund.installiert || fund.läuft)
+                etwasGefunden = true;
+        }
+        if (!nichtZugeordnet.isEmpty())
+            texte << QStringLiteral("Auf %1 antwortet ein Server, aber als sein Eigentümer ist kein bekanntes Programm zu erkennen.").arg(nichtZugeordnet);
+        if (!etwasGefunden)
+            texte << QStringLiteral("Auf diesem Rechner wurde keine Engine gefunden — es wird neu eingerichtet.");
+        fundListe_->setText(texte.join(QStringLiteral("\n")));
+        fundListe_->setVisible(true);
+
+        // Ein gefundener fremder Server wird angeboten, aber nie installiert (E14).
+        ollamaRadio_->setVisible(fundZu(QStringLiteral("ollama")) != nullptr);
+        lmstudioRadio_->setVisible(fundZu(QStringLiteral("lmstudio")) != nullptr);
+
+        // Vorausgewählt wird nur, wenn auf diesem Rechner genau eine Engine in Frage kommt.
+        const EngineFund *vorgeschlagen = nullptr;
+        int inFrage = 0;
+        for (const EngineFund &fund : engineFunde_) {
+            if (!fund.installiert && !fund.läuft)
+                continue;
+            if (fremdeEngine(fund.schlüssel) && !fund.läuft)
+                continue;              // ein fremder Server ist nur laufend eine Wahl
+            ++inFrage;
+            vorgeschlagen = &fund;
+        }
+        if (inFrage == 1 && vorgeschlagen) {
+            QRadioButton *knopf = llamaRadio_;
+            if (vorgeschlagen->schlüssel == QLatin1String("strata"))
+                knopf = strataRadio_;
+            else if (vorgeschlagen->schlüssel == QLatin1String("ollama"))
+                knopf = ollamaRadio_;
+            else if (vorgeschlagen->schlüssel == QLatin1String("lmstudio"))
+                knopf = lmstudioRadio_;
+            if (knopf->isVisible())
+                knopf->setChecked(true);
+        }
+
+        // FLUX.2 wird nur angeboten, wenn seine Bestückung wirklich vollständig hier liegt.
+        // Standard bleibt FLUX.3 — auch dann, denn die älteren Modelle bleiben trotzdem liegen.
+        flux2Radio_->setVisible(fluxFund_.flux2Da);
+        flux2Radio_->setEnabled(bildCheck_->isChecked() && fluxFund_.flux2Da);
+        if (bildCheck_->isChecked() && !flux3Radio_->isChecked() && !flux2Radio_->isChecked())
+            flux3Radio_->setChecked(true);
+
         stacked_->setCurrentIndex(1);
         installButton_->setText(QStringLiteral("Weiter"));
         installButton_->setEnabled(engineGruppe_->checkedButton() != nullptr);
+        engineStatusAktualisieren();
+        modellStatusAktualisieren();
+        fluxStatusAktualisieren();
+    }
+
+    // Ein Fund wird nur gezählt, wenn die Suche auf diesem Rechner etwas ergeben hat:
+    // installiert oder ein Server, der als dieses Programm erkannt antwortet. Ein Knopf
+    // für ein Programm, das hier nicht ist, bringt dem Nutzer nichts.
+    const EngineFund *fundZu(const QString &schlüssel) const
+    {
+        for (const EngineFund &fund : engineFunde_) {
+            if (fund.schlüssel == schlüssel && (fund.installiert || fund.läuft))
+                return &fund;
+        }
+        return nullptr;
     }
 
     // Genau eine Engine (E13): ohne gewählte Engine gibt es kein Weiter.
@@ -747,6 +1609,9 @@ private slots:
     {
         if (stacked_->currentIndex() == 1)
             installButton_->setEnabled(engineGruppe_->checkedButton() != nullptr);
+        // Die Engine entscheidet auch den Standard-Modellordner — beide Zeilen neu.
+        engineStatusAktualisieren();
+        modellStatusAktualisieren();
     }
 
     // Der Balken. Restzeit aus bereits übertragenen Bytes und verstrichener Zeit, nicht
@@ -784,19 +1649,19 @@ private slots:
     void ordnerModusGewaehlt()
     {
         if (!ordnerEigenRadio_->isChecked()) {
-            ordnerAnzeige_->setVisible(false);
+            modellStatusAktualisieren();   // zurück auf den Standardordner der Engine
             return;
         }
         const QString gewaehlt = QFileDialog::getExistingDirectory(
             this, QStringLiteral("Ordner für die Modelle wählen"), QDir::homePath());
         if (gewaehlt.isEmpty()) {
             ordnerStandardRadio_->setChecked(true);
-            ordnerAnzeige_->setVisible(false);
+            modellStatusAktualisieren();
             return;
         }
         ordnerWaehl_ = gewaehlt;
-        ordnerAnzeige_->setText(QStringLiteral("Gewählter Ordner: %1").arg(ordnerWaehl_));
-        ordnerAnzeige_->setVisible(true);
+        // Der Pfad und sein Inhalt stehen unter der Klickbox, nicht nur der Name.
+        modellStatusAktualisieren();
     }
 
 private:
@@ -808,32 +1673,44 @@ private:
         layout->setContentsMargins(20, 20, 20, 16);
         layout->setSpacing(12);
 
-        auto *fund = new QLabel(fund_.fundText);
-        fund->setWordWrap(true);
-        fund->setStyleSheet(QStringLiteral("color: palette(mid);"));
-        layout->addWidget(fund);
+        // Was die Suche beim Klick auf „Installieren" gefunden hat — steht ganz oben.
+        fundListe_ = new QLabel;
+        fundListe_->setWordWrap(true);
+        fundListe_->setVisible(false);
+        layout->addWidget(fundListe_);
 
         auto *engineKasten = new QGroupBox(QStringLiteral("Welche Engine soll laufen?"));
         auto *engineZeile = new QHBoxLayout;
         llamaRadio_ = new QRadioButton(QStringLiteral("llama.cpp"));
         strataRadio_ = new QRadioButton(QStringLiteral("Strata"));
+        // Ein schon gefundener fremder Server wird benutzt, aber nie installiert (E14).
+        ollamaRadio_ = new QRadioButton(QStringLiteral("Ollama"));
+        lmstudioRadio_ = new QRadioButton(QStringLiteral("LM Studio"));
+        ollamaRadio_->setVisible(false);
+        lmstudioRadio_->setVisible(false);
         engineGruppe_ = new QButtonGroup(this);
         engineGruppe_->addButton(llamaRadio_);
         engineGruppe_->addButton(strataRadio_);
+        engineGruppe_->addButton(ollamaRadio_);
+        engineGruppe_->addButton(lmstudioRadio_);
         engineZeile->addWidget(llamaRadio_);
         engineZeile->addWidget(strataRadio_);
+        engineZeile->addWidget(ollamaRadio_);
+        engineZeile->addWidget(lmstudioRadio_);
         engineZeile->addStretch();
         auto *engineLayout = new QVBoxLayout(engineKasten);
         engineLayout->addLayout(engineZeile);
+        engineStatusAnzeige_ = new QLabel;
+        engineStatusAnzeige_->setWordWrap(true);
+        engineStatusAnzeige_->setVisible(false);
+        engineStatusAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        engineLayout->addWidget(engineStatusAnzeige_);
         connect(llamaRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
         connect(strataRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
-        // Eine gefundene Engine ist vorausgewählt; zwei gefundene lässt der Nutzer wählen.
-        if (fund_.laufenderDienst == QLatin1String("strata")
-            || (fund_.strataDa && !fund_.llamaDa)) {
-            strataRadio_->setChecked(true);
-        } else if (fund_.llamaDa && !fund_.strataDa) {
-            llamaRadio_->setChecked(true);
-        }
+        connect(ollamaRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
+        connect(lmstudioRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
+        // Eine Engine wird nicht vorausgewählt, bevor gesucht wurde — die Auswahl fällt
+        // in zeigeEinrichtung(), weil vorher nicht bekannt ist, was auf diesem Rechner ist.
         layout->addWidget(engineKasten);
 
         auto *ordnerKasten = new QGroupBox(QStringLiteral("Wo liegen die Modelle?"));
@@ -843,9 +1720,10 @@ private:
         ordnerStandardRadio_->setChecked(true);
         ordnerLayout->addWidget(ordnerStandardRadio_);
         ordnerLayout->addWidget(ordnerEigenRadio_);
+        // Der Ordner und sein Inhalt werden gezeigt, sobald eine Engine feststeht —
+        // nicht erst nach der Ordnerwahl.
         ordnerAnzeige_ = new QLabel;
         ordnerAnzeige_->setWordWrap(true);
-        ordnerAnzeige_->setVisible(false);
         ordnerAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
         ordnerLayout->addWidget(ordnerAnzeige_);
         connect(ordnerEigenRadio_, &QRadioButton::toggled, this, &InstallerWindow::ordnerModusGewaehlt);
@@ -853,47 +1731,274 @@ private:
 
         auto *bildKasten = new QGroupBox(QStringLiteral("Bild-Erzeugung"));
         auto *bildLayout = new QVBoxLayout(bildKasten);
+        // Erst sagen, was das ist und was dafür auf diesen Rechner kommt, dann fragen.
+        auto *erklaerung = new QLabel(QStringLiteral(
+            "Bild-Erzeugung heißt: aus Text ein Bild machen. Standard ist FLUX.3 Klein — "
+            "dafür kommen in den Modellordner: das Bildmodell flux3-image-klein-Q6_K (4,9 GB), "
+            "der Textencoder Qwen3-VL 4B Q8_0 (4,3 GB) mit seinem Vision-Stück (0,8 GB) und "
+            "die VAE (0,3 GB), zusammen 10,3 GB. Dazu das Programm sd-cli aus "
+            "stable-diffusion.cpp: ist es auf diesem Rechner schon gebaut, wird es benutzt; "
+            "fehlt es, wird es geholt und hier gebaut. Was schon da ist, wird nicht noch "
+            "einmal geholt. Fertige Bilder landen immer in ~/Bilder/KI/flux, nie im "
+            "Modellordner. Für die Bild-Erzeugung hält der Umschalter den Text-Server an und "
+            "startet ihn danach wieder."));
+        erklaerung->setWordWrap(true);
+        erklaerung->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        bildLayout->addWidget(erklaerung);
         bildCheck_ = new QCheckBox(QStringLiteral("Bild-Erzeugung mit einrichten"));
         bildLayout->addWidget(bildCheck_);
         auto *fluxZeile = new QHBoxLayout;
-        fluxVollRadio_ = new QRadioButton(QStringLiteral("große Fassung (24,6 GB)"));
-        fluxKleinRadio_ = new QRadioButton(QStringLiteral("kleine Fassung (16,9 GB)"));
-        fluxZeile->addWidget(fluxVollRadio_);
-        fluxZeile->addWidget(fluxKleinRadio_);
+        flux3Radio_ = new QRadioButton(QStringLiteral("FLUX.3 Klein (10,3 GB — Standard)"));
+        flux2Radio_ = new QRadioButton(QStringLiteral("FLUX.2 Klein 9B (liegt schon hier)"));
+        fluxZeile->addWidget(flux3Radio_);
+        fluxZeile->addWidget(flux2Radio_);
         fluxZeile->addStretch();
         bildLayout->addLayout(fluxZeile);
-        fluxVollRadio_->setEnabled(false);
-        fluxKleinRadio_->setEnabled(false);
+        auto *fassungText = new QLabel(QStringLiteral(
+            "FLUX.3 ist die neuere Fassung und steht voraus. FLUX.2 wird nur angeboten, wenn "
+            "seine Modelle auf diesem Rechner schon vollständig liegen — dann bleibt alles "
+            "liegen, wie es ist, und es wird nichts geladen."));
+        fassungText->setWordWrap(true);
+        fassungText->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        bildLayout->addWidget(fassungText);
+        fluxStatusAnzeige_ = new QLabel;
+        fluxStatusAnzeige_->setWordWrap(true);
+        fluxStatusAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        bildLayout->addWidget(fluxStatusAnzeige_);
+        fluxStatusAnzeige_->setVisible(false);
+        flux3Radio_->setEnabled(false);
+        flux2Radio_->setEnabled(false);
+        flux2Radio_->setVisible(false);
         connect(bildCheck_, &QCheckBox::toggled, this, [this](bool an) {
-            fluxVollRadio_->setEnabled(an);
-            fluxKleinRadio_->setEnabled(an);
+            flux3Radio_->setEnabled(an);
+            flux2Radio_->setEnabled(an);
             if (!an) {
-                fluxVollRadio_->setChecked(false);
-                fluxKleinRadio_->setChecked(false);
+                flux3Radio_->setChecked(false);
+                flux2Radio_->setChecked(false);
+            } else if (!flux3Radio_->isChecked() && !flux2Radio_->isChecked()) {
+                flux3Radio_->setChecked(true);       // Standard, wenn nichts gewählt ist
             }
+            fluxStatusAktualisieren();
             auswahlGeaendert();
         });
-        connect(fluxVollRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
-        connect(fluxKleinRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
+        connect(flux3Radio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
+        connect(flux2Radio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
         layout->addWidget(bildKasten);
+
+        // Die Statuszeilen stehen gleich beim Aufbau: eine Engine kann vorausgewählt sein,
+        // und der Modellordner zeigt auch ohne Engine schon seinen Standardort.
+        engineStatusAktualisieren();
+        modellStatusAktualisieren();
+        fluxStatusAktualisieren();
 
         layout->addStretch();
         return seite;
     }
 
+    // ── Was die Klickboxen über diesen Rechner sagen ──────────────────────────────
+    // Die Nachschau beim Start hat einmal geschaut. Ein Klick prüft neu: der Nutzer kann
+    // in der Zwischenzeit etwas installiert oder einen Server angelassen haben.
+
+    // Was die Suche für die gerade gewählte Engine ergeben hat.
+    const EngineFund *gewählterFund() const
+    {
+        QString schlüssel;
+        if (llamaRadio_ && llamaRadio_->isChecked())
+            schlüssel = QStringLiteral("llama");
+        else if (strataRadio_ && strataRadio_->isChecked())
+            schlüssel = QStringLiteral("strata");
+        else if (ollamaRadio_ && ollamaRadio_->isChecked())
+            schlüssel = QStringLiteral("ollama");
+        else if (lmstudioRadio_ && lmstudioRadio_->isChecked())
+            schlüssel = QStringLiteral("lmstudio");
+        if (schlüssel.isEmpty())
+            return nullptr;
+        for (const EngineFund &fund : engineFunde_) {
+            if (fund.schlüssel == schlüssel)
+                return &fund;
+        }
+        return nullptr;
+    }
+
+    void engineStatusAktualisieren()
+    {
+        if (!engineStatusAnzeige_)
+            return;
+        const EngineFund *fund = gewählterFund();
+        if (!fund) {
+            engineStatusAnzeige_->setText(QStringLiteral("Keine Engine gewählt — es wird nichts eingerichtet."));
+            engineStatusAnzeige_->setVisible(true);
+            return;
+        }
+
+        QStringList zeilen;
+        if (fund->installiert) {
+            zeilen << QStringLiteral("%1 ist installiert — %2: %3")
+                          .arg(fund->anzeige, fund->fundArt,
+                               fund->pfade.isEmpty() ? QStringLiteral("Fundort unbekannt") : fund->pfade.first());
+        } else if (fremdeEngine(fund->schlüssel)) {
+            zeilen << QStringLiteral("%1 ist nicht installiert — ein fremder Server wird nicht installiert").arg(fund->anzeige);
+        } else {
+            zeilen << QStringLiteral("%1 ist nicht installiert — es wird installiert").arg(fund->anzeige);
+        }
+
+        // Ob sie läuft, wird bei jedem Klick neu geprüft — nicht aus der Suche übernommen.
+        // Ein Server auf derselben Portnummer zählt nur für den, dem der Prozess gehört.
+        const QStringList ports = programmPortsFuer(fund->schlüssel);
+        QString adresse;
+        QString fremder;
+        for (const QString &basis : ports) {
+            QNetworkAccessManager verwalter;
+            const QString besitzer = portBesitzer(verwalter, basis);
+            if (besitzer == fund->schlüssel) {
+                adresse = basis;
+                break;
+            }
+            if (besitzer == QLatin1String("nicht zuzuordnen") && fremder.isEmpty())
+                fremder = basis;
+        }
+        if (!adresse.isEmpty())
+            zeilen << QStringLiteral("%1 läuft — Server antwortet auf %2").arg(fund->anzeige, adresse);
+        else if (!fremder.isEmpty())
+            zeilen << QStringLiteral("%1 läuft nicht — auf %2 antwortet ein Server, aber er gehört zu einem anderen Programm")
+                          .arg(fund->anzeige, fremder);
+        else
+            zeilen << QStringLiteral("%1 läuft nicht — auf %2 antwortet nichts").arg(fund->anzeige, ports.join(QStringLiteral(", ")));
+
+        if (!fund->modellOrdner.isEmpty())
+            zeilen << QStringLiteral("Modellordner aus der Konfiguration: %1").arg(fund->modellOrdner.join(QStringLiteral(", ")));
+
+        engineStatusAnzeige_->setText(zeilen.join(QLatin1Char('\n')));
+        engineStatusAnzeige_->setVisible(true);
+    }
+
+    // Der Modellordner, den die Routine nimmt: der gewählte eigene Ordner, sonst der
+    // aus der Konfiguration gefundene, sonst der Standardordner der gewählten Engine.
+    QString modellOrdnerAktuell() const
+    {
+        if (ordnerEigenRadio_ && ordnerEigenRadio_->isChecked() && !ordnerWaehl_.isEmpty())
+            return ordnerWaehl_;
+        const EngineFund *fund = gewählterFund();
+        if (!fund)
+            return QString();
+        if (!fund->modellOrdner.isEmpty())
+            return fund->modellOrdner.first();
+        return standardModellOrdnerFuer(fund->schlüssel);
+    }
+
+    // Aufgezählt wird nur dieser eine Ordner — ein Durchsuchen des Dateisystems findet
+    // nicht statt. Gewertet wird wie in der Routine: .gguf ist ein Modell, ein Name mit
+    // mmproj ist das Zusatzmodell, das Bilder versteht.
+    QString modelleImOrdnerText(const QString &ordner) const
+    {
+        QDir basis(ordner);
+        if (!basis.exists())
+            return QStringLiteral("Dieser Ordner existiert noch nicht — er wird bei der Einrichtung angelegt.");
+
+        const QStringList gguf = basis.entryList({QStringLiteral("*.gguf")}, QDir::Files, QDir::Name);
+        QStringList modelle, zusatz;
+        for (const QString &name : gguf) {
+            if (name.contains(QStringLiteral("mmproj"), Qt::CaseInsensitive))
+                zusatz << name;
+            else
+                modelle << name;
+        }
+
+        QStringList zeilen;
+        if (modelle.isEmpty())
+            zeilen << QStringLiteral("In diesem Ordner liegt noch kein Modell (.gguf).");
+        else {
+            zeilen << QStringLiteral("Modelle in diesem Ordner: %1").arg(modelle.size());
+            const int gezeigt = qMin(modelle.size(), 6);
+            for (int i = 0; i < gezeigt; ++i)
+                zeilen << QStringLiteral("   %1").arg(modelle.at(i));
+            if (modelle.size() > gezeigt)
+                zeilen << QStringLiteral("   … und %1 weitere").arg(modelle.size() - gezeigt);
+        }
+        if (!zusatz.isEmpty())
+            zeilen << QStringLiteral("Zusatzmodelle für Bilder (mmproj): %1").arg(zusatz.size());
+        const QStringList fluxOrdner = basis.entryList({QStringLiteral("flux-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+        if (!fluxOrdner.isEmpty())
+            zeilen << QStringLiteral("Ordner mit Bildmodellen: %1").arg(fluxOrdner.join(QStringLiteral(", ")));
+        return zeilen.join(QLatin1Char('\n'));
+    }
+
+    void modellStatusAktualisieren()
+    {
+        if (!ordnerAnzeige_)
+            return;
+        const QString ordner = modellOrdnerAktuell();
+        if (ordner.isEmpty()) {
+            ordnerAnzeige_->setVisible(false);
+            return;
+        }
+        ordnerAnzeige_->setText(QStringLiteral("Modellordner: %1\n%2").arg(ordner, modelleImOrdnerText(ordner)));
+        ordnerAnzeige_->setVisible(true);
+    }
+
+    // Bild-Erzeugung: dieselben Stufen wie bei den Engines — übliche Ordner, ein
+    // Home-Durchgang, die Dateien, die von einer Bild-Erzeugung erzählen. Gezeigt wird
+    // der Fund und was daraus folgt, nicht eine Vermutung über den Bauordner von Horst.
+    void fluxStatusAktualisieren()
+    {
+        if (!fluxStatusAnzeige_)
+            return;
+        if (!bildGesucht_) {
+            fluxStatusAnzeige_->setVisible(false);   // vor dem Suchen steht hier nichts Echtes
+            return;
+        }
+        QStringList zeilen;
+        if (fluxFund_.cliGefunden)
+            zeilen << QStringLiteral("sd-cli ist schon da (%1): %2").arg(fluxFund_.cliFundArt, fluxFund_.cliPfad);
+        else
+            zeilen << QStringLiteral("Auf diesem Rechner wurde kein sd-cli gefunden — "
+                                     "stable-diffusion.cpp wird geholt und hier gebaut.");
+        if (!fluxFund_.modellOrdner.isEmpty())
+            zeilen << QStringLiteral("Bildmodelle liegen in: %1")
+                          .arg(fluxFund_.modellOrdner.join(QStringLiteral(", ")));
+        else
+            zeilen << QStringLiteral("Es wurde kein Ordner mit Bildmodellen gefunden.");
+        for (const QString &zeile : fluxFund_.modelle)
+            zeilen << zeile;
+        if (fluxFund_.flux3Da)
+            zeilen << QStringLiteral("FLUX.3 liegt schon vollständig hier — es wird nichts geladen.");
+        else if (!fluxFund_.fehlend.isEmpty())
+            zeilen << QStringLiteral("Für FLUX.3 zu holen, zusammen %1:").arg(groessenAngabe(fluxFund_.fehlendByte))
+                   << QStringLiteral("   ") + fluxFund_.fehlend.join(QStringLiteral("\n   "));
+        if (fluxFund_.flux2Da)
+            zeilen << QStringLiteral("FLUX.2 liegt vollständig hier — kann weiterbenutzt werden.");
+        fluxStatusAnzeige_->setText(zeilen.join(QLatin1Char('\n')));
+        fluxStatusAnzeige_->setVisible(true);
+    }
+
     Antworten antwortenSammeln() const
     {
         Antworten antworten;
-        antworten.engine = strataRadio_->isChecked()   ? QStringLiteral("strata")
-                          : llamaRadio_->isChecked()   ? QStringLiteral("llama")
-                                                       : QString();
+        antworten.engine = strataRadio_->isChecked()    ? QStringLiteral("strata")
+                          : llamaRadio_->isChecked()    ? QStringLiteral("llama")
+                          : ollamaRadio_->isChecked()   ? QStringLiteral("ollama")
+                          : lmstudioRadio_->isChecked() ? QStringLiteral("lmstudio")
+                                                        : QString();
         antworten.bild = bildCheck_->isChecked();
         antworten.ordnerModus = ordnerEigenRadio_->isChecked() ? QStringLiteral("eigen")
                                                                : QStringLiteral("standard");
         antworten.ordner = antworten.ordnerModus == QLatin1String("eigen") ? ordnerWaehl_ : QString();
-        antworten.fluxFassung = fluxVollRadio_->isChecked()  ? QStringLiteral("voll")
-                                 : fluxKleinRadio_->isChecked() ? QStringLiteral("klein")
-                                                                : QString();
+        antworten.fluxFassung = flux3Radio_->isChecked() ? QStringLiteral("flux3")
+                                 : flux2Radio_->isChecked() ? QStringLiteral("flux2")
+                                                            : QString();
+        const EngineFund *fund = gewählterFund();
+        if (fund) {
+            antworten.serverAdresse = fund->adresse;
+            if (!fund->modellOrdner.isEmpty())
+                antworten.modellVorschlag = fund->modellOrdner.first();
+        }
+        // Was die Bildersuche ergeben hat, geht genauso mit: das gefundene sd-cli und der
+        // Ordner, in dem die FLUX-Modelle schon liegen. Die Routine baut und lädt dann nur,
+        // was fehlt.
+        antworten.sdCliPfad = fluxFund_.cliPfad;
+        antworten.bildOrdner = fluxFund_.grundOrdner;
+        if (antworten.bildOrdner.isEmpty() && !fluxFund_.modellOrdner.isEmpty())
+            antworten.bildOrdner = fluxFund_.modellOrdner.first();
         return antworten;
     }
 
@@ -1046,12 +2151,21 @@ private:
     QButtonGroup *engineGruppe_ = nullptr;
     QRadioButton *llamaRadio_ = nullptr;
     QRadioButton *strataRadio_ = nullptr;
+    QRadioButton *ollamaRadio_ = nullptr;
+    QRadioButton *lmstudioRadio_ = nullptr;
+    QLabel *fundListe_ = nullptr;
+    QVector<EngineFund> engineFunde_;
     QRadioButton *ordnerStandardRadio_ = nullptr;
     QRadioButton *ordnerEigenRadio_ = nullptr;
     QCheckBox *bildCheck_ = nullptr;
-    QRadioButton *fluxVollRadio_ = nullptr;
-    QRadioButton *fluxKleinRadio_ = nullptr;
+    QRadioButton *flux3Radio_ = nullptr;
+    QRadioButton *flux2Radio_ = nullptr;
+    FluxFund fluxFund_;                  // was die Bildersuche auf diesem Rechner gefunden hat
+    bool bildGesucht_ = false;           // die Suche ist erst beim Klick auf „Installieren" da
+    bool sucheLaeuft_ = false;           // die Suche ist mitten drin — Knöpfe sind außer Kraft
     QLabel *ordnerAnzeige_ = nullptr;
+    QLabel *engineStatusAnzeige_ = nullptr;
+    QLabel *fluxStatusAnzeige_ = nullptr;
     QString ordnerWaehl_;
 
     QElapsedTimer arbeitsZeit_;

@@ -22,6 +22,7 @@ antworten_lesen() {
     local datei zeile schluessel
     datei=$(antworten_datei)
     ENGINE="" BILD="" ORDNER_MODUS="" ORDNER="" FLUX_FASSUNG="" SERVER_ADRESSE=""
+    MODELL_VORSCHLAG="" SD_CLI_PFAD="" BILD_ORDNER=""
     [ -f "$datei" ] || return 0
     while IFS= read -r zeile || [ -n "$zeile" ]; do
         case "$zeile" in
@@ -38,6 +39,14 @@ antworten_lesen() {
             # Was die Routine selbst zurückgibt (Task 9): ein zweiter Lauf weiß dann
             # schon, welche Adresse geprüft dastand.
             server_adresse) SERVER_ADRESSE=${zeile#*=} ;;
+            # Was das Installer-Fenster in den Konfigurationsdateien der gefundenen
+            # Programme gelesen hat: ein Modellordner, der dort schon drinsteht.
+            modell_ordner_vorschlag) MODELL_VORSCHLAG=${zeile#*=} ;;
+            # Dasselbe für die Bild-Erzeugung: ein sd-cli, das auf diesem Rechner schon
+            # gebaut ist, und der Ordner, in dem die FLUX-Modelle schon liegen. Beides
+            # wird benutzt, statt gebaut oder geladen zu werden, was schon da ist.
+            sd_cli_pfad) SD_CLI_PFAD=${zeile#*=} ;;
+            bild_ordner) BILD_ORDNER=${zeile#*=} ;;
             *) : ;;
         esac
     done < "$datei"
@@ -65,6 +74,45 @@ fortschritt_melden() {   # $1 = Zweig, $2 = bereits, $3 = gesamt
 # stehen darauf. Aus einer Port-Besetzung entsteht niemals ein anderer Port.
 ziel_port() {
     printf '8080\n'
+}
+
+# Der Port des Servers, den die Routine am Ende vorfindet: bei llama.cpp und Strata
+# 8080 (E15), bei einer fremden Engine der Port der geprüften Adresse. Der Umschalter
+# braucht denselben Port, den die Engine wirklich bedient — nicht den eingebauten.
+server_port() {   # nimmt die globale SERVER_ADRESSE, sonst ziel_port
+    local port
+    port=${SERVER_ADRESSE##*:}
+    port=${port%%/*}
+    case "$port" in
+        '' | *[!0-9]*) ziel_port ;;
+        *) printf '%s\n' "$port" ;;
+    esac
+}
+
+# Der Name, mit dem die gewählte Engine im Terminal angesprochen wird.
+engine_anzeige() {   # nimmt die globale ENGINE
+    case "$ENGINE" in
+        llama)    printf 'llama.cpp\n' ;;
+        strata)   printf 'Strata\n' ;;
+        ollama)   printf 'Ollama\n' ;;
+        lmstudio) printf 'LM Studio\n' ;;
+        *)        printf '%s\n' "$ENGINE" ;;
+    esac
+}
+
+# Ollama und LM Studio (E14): sie werden gefunden, aber nie installiert. Die Routine
+# kann für sie nichts einrichten außer der Adresse.
+fremde_engine() {   # $1 = Engine
+    case "$1" in ollama | lmstudio) return 0 ;; *) return 1 ;; esac
+}
+
+# Der Port, auf dem das fremde Programm voreingestellt antwortet.
+fremder_port() {   # nimmt die globale ENGINE
+    case "$ENGINE" in
+        ollama)   printf '11434\n' ;;
+        lmstudio) printf '1234\n' ;;
+        *)        ziel_port ;;
+    esac
 }
 
 # Die Adresse, die am Ende in Horsts Merkerdatei kommt.
@@ -311,12 +359,35 @@ strata_da() {
     [ -e "$HOME/.local/share/strata/terminal/current" ] || [ -x "$HOME/.local/bin/strata" ]
 }
 
-# Erfolg nur, wenn beide Routen antworten — die Doku warnt ausdrücklich, dass ein
-# guter Rückgabewert von `strata launch` nicht heißt, dass etwas bedient.
+# Erfolg nur, wenn die Routen antworten, die diese Engine bedienen muss — die Doku warnt
+# ausdrücklich, dass ein guter Rückgabewert von `strata launch` nicht heißt, dass etwas
+# bedient. /health ist llama.cpp-nativ (Horsts eigene Start-Prüfung nutzt genau diese
+# Route, src/api/health.rs). Ollama und LM Studio haben keinen /health-Endpunkt: belegt
+# am Ollama-Quelltext (server/routes.go, abgefragt am 8.11.2026 — dort stehen
+# /api/version, /api/tags, /v1/models und /v1/chat/completions, aber kein /health) und an
+# den LM-Studio-Docs (eigene Routen /api/v1/… und OpenAI-kompatible /v1/models,
+# /v1/chat/completions, ohne /health). Beide beantworten /v1/models, und das ist genau
+# die Sonde, die Horsts Willkommens-Dialog benutzt — deshalb ist sie dort die einzige
+# geforderte Route.
+sonden_fuer() {   # nimmt die globale ENGINE
+    case "$ENGINE" in
+        ollama | lmstudio) printf '/v1/models\n' ;;
+        *)                 printf '/health\n/v1/models\n' ;;
+    esac
+}
+
+sonden_text() {   # dieselben Routen als Text für Meldungen
+    case "$ENGINE" in
+        ollama | lmstudio) printf '/v1/models\n' ;;
+        *)                 printf '/health und /v1/models\n' ;;
+    esac
+}
+
 server_pruefen() {   # $1 = Adresse
-    local adresse=${1%/}
-    curl -fs --max-time 5 "$adresse/health" >/dev/null 2>&1 || return 1
-    curl -fs --max-time 5 "$adresse/v1/models" >/dev/null 2>&1 || return 1
+    local adresse=${1%/} sonde
+    for sonde in $(sonden_fuer); do
+        curl -fs --max-time 5 "$adresse$sonde" >/dev/null 2>&1 || return 1
+    done
     return 0
 }
 
@@ -429,13 +500,13 @@ strata_einrichten() {
         adresse="http://127.0.0.1:$port"
     fi
     if [ -z "$adresse" ]; then
-        printf 'Es wurde kein Server gefunden, der auf /health und /v1/models antwortet.\n'
+        printf 'Es wurde kein Server gefunden, der auf %s antwortet.\n' "$(sonden_text)"
         if ! fragen_freitext "Welche Adresse hat Strata in diesem Terminal gedruckt?"; then
             return 1
         fi
         adresse=$ANTWORT
         if ! server_pruefen "$adresse"; then
-            printf '%s antwortet nicht auf /health und /v1/models — ich trage die Adresse nicht ein.\n' "$adresse"
+            printf '%s antwortet nicht auf %s — ich trage die Adresse nicht ein.\n' "$adresse" "$(sonden_text)"
             return 1
         fi
     fi
@@ -443,6 +514,53 @@ strata_einrichten() {
     server_adresse_festlegen_von "$adresse"
     printf 'Geprüfte Adresse: %s\n' "$SERVER_ADRESSE"
     antworten_eintrag server_adresse "$SERVER_ADRESSE"
+}
+
+# ── Weg Ollama / LM Studio (E14: gefunden, aber nie installiert) ──────────────────
+# Diese Programme werden nicht installiert, nicht gestartet und nicht verändert. Die
+# Routine prüft nur, ob schon etwas antwortet, und merkt die Adresse für Horst. Eine
+# Adresse wird nicht erfunden (E16): ohne Antwort wird gefragt, und ohne geprüfte Antwort
+# bleibt sie leer — die Zusammenfassung sagt das.
+# Rückgabe: 0 = weitermachen (auch ohne Adresse), 1 = der Nutzer hat aufgehört.
+fremde_einrichten() {
+    local adresse=${SERVER_ADRESSE%/} port
+    port=$(fremder_port)
+    printf '%s wird nicht installiert und nicht gestartet — geprüft wird nur, ob es schon antwortet.\n' "$(engine_anzeige)"
+
+    if [ -n "$adresse" ] && ! server_pruefen "$adresse"; then
+        printf 'Die angekündigte Adresse %s antwortet nicht auf %s.\n' "$adresse" "$(sonden_text)"
+        adresse=""
+    fi
+    if [ -z "$adresse" ] && server_antwortet "$port"; then
+        adresse="http://127.0.0.1:$port"
+    fi
+    if [ -z "$adresse" ]; then
+        printf 'Auf Port %s antwortet nichts — %s läuft hier gerade nicht.\n' "$port" "$(engine_anzeige)"
+        if ! fragen "Was soll geschehen? (gestartet = ich habe $(engine_anzeige) jetzt gestartet, ich soll noch einmal nachsehen; abbrechen = aufhören)" gestartet abbrechen; then
+            return 1
+        fi
+        case "$ANTWORT" in
+            gestartet)
+                if server_antwortet "$port"; then
+                    adresse="http://127.0.0.1:$port"
+                else
+                    printf 'Auf Port %s antwortet immer noch nichts.\n' "$port"
+                fi ;;
+            *) return 1 ;;
+        esac
+    fi
+
+    if [ -z "$adresse" ]; then
+        DIENST_ENTSCHEID=fremd_ohne_adresse
+        printf '%s ist installiert, aber es antwortet kein Server — ohne Adresse kann Horst nichts anfangen.\n' "$(engine_anzeige)"
+        return 0
+    fi
+
+    server_adresse_festlegen_von "$adresse"
+    DIENST_ENTSCHEID=fremd_benutzt
+    printf 'Geprüfte Adresse: %s (antwortet auf %s)\n' "$SERVER_ADRESSE" "$(sonden_text)"
+    antworten_eintrag server_adresse "$SERVER_ADRESSE"
+    return 0
 }
 
 # ── Modellordner und Modell ──────────────────────────────────────────────────────
@@ -608,11 +726,70 @@ angebot_llama() {
     fi
 }
 
+# Modellordner und Modelle bei Ollama und LM Studio: die gehören dem Programm selbst.
+# Genommen wird der Ordner, den das Installer-Fenster in der Konfiguration des gefundenen
+# Programms gelesen hat — aber nur nach Rückfrage: angezeigt und erfragt, nicht still
+# übernommen. Nichts wird angelegt, nichts heruntergeladen, nichts umgeräumt.
+# Rückgabe: 0 = Ordner entschieden (auch wenn keiner genommen wurde), 1 = aufgehört.
+fremde_modelle_klaeren() {
+    local i
+    MODELL_ORDNER=""
+    MODELL_QUELLE=""
+    if [ "$ORDNER_MODUS" = eigen ] && [ -n "$ORDNER" ]; then
+        MODELL_ORDNER=$ORDNER
+        printf 'Modellordner: %s\n' "$MODELL_ORDNER"
+    elif [ -n "$MODELL_VORSCHLAG" ]; then
+        printf 'In der Konfiguration von %s steht ein Modellordner: %s\n' "$(engine_anzeige)" "$MODELL_VORSCHLAG"
+        if [ -d "$MODELL_VORSCHLAG" ]; then
+            MODELL_ORDNER=$MODELL_VORSCHLAG
+            modelle_im_ordner
+            for i in "${!MODELL_DATEIEN[@]}"; do
+                printf '     darin: %s\n' "${MODELL_DATEIEN[$i]}"
+            done
+        else
+            printf '     dieser Ordner existiert nicht (mehr)\n'
+        fi
+        if ! fragen "Soll dieser Modellordner genommen werden? (ja = nehmen, anderer = ich gebe einen anderen an, keine = nach Modellen wird nicht gefragt)" ja anderer keine; then
+            return 1
+        fi
+        case "$ANTWORT" in
+            ja) MODELL_ORDNER=$MODELL_VORSCHLAG ;;
+            anderer)
+                if ! fragen_freitext "Welcher Modellordner soll es sein?"; then return 1; fi
+                MODELL_ORDNER=$ANTWORT ;;
+            *) MODELL_ORDNER="" ;;
+        esac
+    else
+        printf 'In der Konfiguration von %s wurde kein Modellordner gefunden.\n' "$(engine_anzeige)"
+        if ! fragen "Soll ein Ordner angegeben werden? (angeben = ich gebe einen Pfad an, keine = nach Modellen wird nicht gefragt)" angeben keine; then
+            return 1
+        fi
+        if [ "$ANTWORT" = angeben ]; then
+            if ! fragen_freitext "Welcher Modellordner?"; then return 1; fi
+            MODELL_ORDNER=$ANTWORT
+        fi
+    fi
+
+    if [ -z "$MODELL_ORDNER" ]; then
+        MODELL_QUELLE=keins
+        printf 'Nach Modellen wird nicht gefragt — %s verwaltet seine Modelle selbst.\n' "$(engine_anzeige)"
+        return 0
+    fi
+    MODELL_QUELLE=fremd
+    printf 'Modellordner: %s\n' "$MODELL_ORDNER"
+    printf '%s verwaltet seine Modelle selbst: es wird nichts heruntergeladen und nichts angelegt.\n' "$(engine_anzeige)"
+    return 0
+}
+
 # Rückgabe: 0 = weitermachen (auch wenn am Ende kein Modell genommen wurde — das sagt
 # die Zusammenfassung), 1 = der Nutzer hat aufgehört.
 modell_einrichten() {
     fortschritt_melden modell 0 0
     MODELL="" MODELL_BEZEICHNUNG="" MODELL_KONTEXT="" MODELL_QUELLE="" VISION="" MMPROJ=""
+    if fremde_engine "$ENGINE"; then
+        fremde_modelle_klaeren || return 1
+        return 0
+    fi
     modellordner_bestimmen || return 1
     modelle_im_ordner
     if [ "${#MODELL_DATEIEN[@]}" -gt 0 ]; then
@@ -646,9 +823,17 @@ antworten_eintrag() {   # $1 = Schlüssel, $2 = Wert
     mv "$behelff" "$datei"
 }
 
-# ── Bild-Erzeugung (FLUX) ────────────────────────────────────────────────────────
+# ── Bild-Erzeugung (FLUX.3) ──────────────────────────────────────────────────────
+# Standard ist FLUX.3 Image Klein (destilliert): Diffusionsmodell Q6_K, Textencoder
+# Qwen3-VL 4B in Q8_0 samt Vision-Stück (mmproj), dazu die VAE — FLUX.3 benutzt
+# dieselbe VAE wie FLUX.2 (docs/flux3.md im stable-diffusion.cpp-Zweig, Stand 8.11.2026).
+# FLUX.2 bleibt, wo es liegt: es wird weder gelöscht noch überschrieben, und eine
+# gefundene FLUX.2-Bestückung kann weiterbenutzt werden (Fassung flux2).
+#
 # Für die Bild-Erzeugung gibt es kein Arch-Paket — in der Paketquelle liefern
-# stable-diffusion, diffusion und sd-cli jeweils 0 Treffer. Gebaut wird deshalb selbst.
+# stable-diffusion, diffusion und sd-cli jeweils 0 Treffer. Gebaut wird aber nur,
+# wenn auf diesem Rechner kein sd-cli zu finden ist: ein zweites sd-cli zu bauen
+# kostet Bauzeit und bringt dem Nutzer nichts.
 # Der Bauordner liegt im Datenordner von Horst: die Engine braucht keinen Systemordner,
 # sie wird nur von diesem Nutzer benutzt, und für den Bau ist keine Wurzel nötig
 # (Wurzel wird nur für die Paket-Installation bemüht).
@@ -656,11 +841,67 @@ flux_bau_ordner() {
     printf '%s\n' "$HOME/.local/share/horsti/stable-diffusion.cpp"
 }
 
+# Die Ordner, die dieser Nutzer im laufenden Betrieb sein Eigen nennt: sein Home und
+# jeder home/<nutzer> auf einem echten Datenträger ohne eigenes System — dasselbe
+# Muster, nach dem auch das Installer-Fenster sucht. Mehrere Linuxe auf anderen
+# Datenträgern werden nicht bemüht, nur der des laufenden Betriebs.
+such_ordner() {
+    local name zeile ziel frei probe
+    name=$(id -un 2>/dev/null)
+    [ -n "$name" ] || name=${USER:-benutzer}
+    printf '%s\n' "$HOME"
+    while IFS= read -r zeile || [ -n "$zeile" ]; do
+        set -- $zeile
+        [ "$#" -ge 3 ] || continue
+        case "$2" in
+            proc | sysfs | devtmpfs | tmpfs | devpts | cgroup | cgroup2 | pstore | \
+            securityfs | debugfs | tracefs | configfs | fusectl | mqueue | bpf | \
+            autofs | binfmt_misc | ramfs | nsfs | overlay | squashfs | iso9660 | udf) continue ;;
+        esac
+        ziel=${2//\\040/ }
+        # Ein Datenträger mit eigener Linux-Installation ist ein anderes Betriebsystem:
+        # sein home/<nutzer> gehört zu dem Betrieb und wird nicht durchsucht.
+        [ -e "$ziel/etc/os-release" ] && continue
+        probe="$ziel/home/$name"
+        [ -d "$probe" ] && printf '%s\n' "$probe"
+    done < /proc/mounts
+}
+
+# Der Grundordner über dem FLUX-Ordner: der Fund des Fensters, sonst der Modellordner
+# der Engine. Ist der Fund selbst schon ein FLUX-Ordner, wird sein Vater genommen —
+# die Fassungen liegen nebeneinander (flux-2-klein-9b/ neben flux-3-image-klein/).
+flux_modelle_grund() {   # nimmt BILD_ORDNER, sonst MODELL_ORDNER
+    local ordner=${BILD_ORDNER:-}
+    [ -n "$ordner" ] || ordner=${MODELL_ORDNER:-}
+    [ -n "$ordner" ] || { printf '\n'; return 0; }
+    case "$(basename "$ordner")" in
+        flux-2-klein-9b | flux-3-image-klein) dirname "$ordner" ;;
+        *) printf '%s\n' "$ordner" ;;
+    esac
+}
+
 # Die FLUX-Modelle kommen in einen Unterordner des Modellordners, nicht flach hinein:
 # die Modellauswahl sammelt *.gguf nur in der obersten Stufe (E10) — flach abgelegt
-# würde beim nächsten Lauf ein Bildmodell als Sprachmodell angeboten.
-flux_modell_ordner() {
-    printf '%s/flux-2-klein-9b\n' "$MODELL_ORDNER"
+# würde beim nächsten Lauf ein Bildmodell als Sprachmodell angeboten. Innerhalb
+# dieses Unterordners liegt die Diffusion flach, Encoder und VAE in ihren Unterordnern.
+flux_modell_ordner() {   # nimmt FLUX_FASSUNG und den Grundordner
+    local grund
+    grund=$(flux_modelle_grund)
+    case "$FLUX_FASSUNG" in
+        flux2) printf '%s/flux-2-klein-9b\n' "$grund" ;;
+        *)     printf '%s/flux-3-image-klein\n' "$grund" ;;
+    esac
+}
+
+# Wo nach vorhandenen Modellen gesehen wird: der FLUX-Ordner selbst, sein Grundordner
+# und die FLUX-Ordner daneben. Der VAE von FLUX.2 ist auch der von FLUX.3 — wer ihn
+# schon hat, soll ihn nicht noch einmal herunterladen.
+flux_such_ordner() {   # nimmt den FLUX-Ordner als $1
+    local ordner=$1 grund
+    grund=$(dirname "$ordner")
+    printf '%s\n' "$ordner" "$grund"
+    [ -d "$grund" ] || return 0
+    find "$grund" -maxdepth 1 -mindepth 1 -type d -name 'flux-*' -print 2>/dev/null
 }
 
 # Die Bau-Pakete sind in der Paketquelle nachgeschlagen (alle vorhanden). git und make
@@ -675,41 +916,103 @@ flux_bau_pakete() {   # nimmt die globale KARTE
     printf '%s\n' "${pakete[@]}"
 }
 
-# Die Fassung unterscheidet sich nur im Textencoder; Diffusionsmodell und VAE sind
-# dieselben. Die Größen sind gemessen (Huggingface-Abfrage am 8.11.2026), nicht geschätzt:
-#   Diffusionsmodell Q6_K 7 865 162 016 B · VAE 336 211 292 B
-#   Textencoder voll 16 381 517 176 B · klein (fp8mixed) 8 664 848 742 B
-flux_fassung_setzen() {   # nimmt FLUX_FASSUNG, setzt FLUX_DATEIEN FLUX_ENCODER FLUX_GESAMT_MB
+# Die Bauteile der gewählten Fassung, je Zeile „Rolle|Unterordner|Suchmuster|Adresse|Byte".
+# Die Größen sind gemessen (Huggingface-Abfrage am 8.11.2026), nicht geschätzt. Das
+# Suchmuster nimmt auch eine andere Güte desselben Modells, die schon auf dem Rechner
+# liegt — ein anderes Modell nimmt es nicht: FLUX.3 rechnet mit Qwen3-VL, FLUX.2 mit
+# dem Qwen-3-8B-Encoder. Die FLUX.2-Adressen bleiben stehen, weil die Fassung weiter
+# benutzt werden kann, wo sie schon liegt.
+flux_rollen() {   # nimmt FLUX_FASSUNG
     local grund="https://huggingface.co"
-    FLUX_DATEIEN=(
-        "diffusion/flux-2-klein-9b-Q6_K.gguf|$grund/unsloth/FLUX.2-klein-9B-GGUF/resolve/main/flux-2-klein-9b-Q6_K.gguf|7865162016"
-        "vae/flux2-vae.safetensors|$grund/Comfy-Org/flux2-klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors|336211292"
-    )
     case "$FLUX_FASSUNG" in
-        klein)
-            FLUX_ENCODER=qwen_3_8b_fp8mixed.safetensors
-            FLUX_GESAMT_MB=16900
-            FLUX_DATEIEN+=("text_encoders/$FLUX_ENCODER|$grund/Comfy-Org/flux2-klein-9B/resolve/main/split_files/text_encoders/$FLUX_ENCODER|8664848742") ;;
+        flux2)
+            printf 'diffusion||flux-2-klein-9b-*.gguf|%s/unsloth/FLUX.2-klein-9B-GGUF/resolve/main/flux-2-klein-9b-Q6_K.gguf|7865162016\n' "$grund"
+            printf 'encoder|text_encoders|qwen_3_8b*.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors|8664848742\n' "$grund"
+            printf 'vae|vae|flux2-vae.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors|336211292\n' "$grund" ;;
         *)
-            FLUX_FASSUNG=voll
-            FLUX_ENCODER=qwen_3_8b.safetensors
-            FLUX_GESAMT_MB=24600
-            FLUX_DATEIEN+=("text_encoders/$FLUX_ENCODER|$grund/Comfy-Org/flux2-klein-9B/resolve/main/split_files/text_encoders/$FLUX_ENCODER|16381517176") ;;
+            printf 'diffusion||flux3-image-klein-*.gguf|%s/leejet/flux-3-image-klein-GGUF/resolve/main/flux3-image-klein-Q6_K.gguf|4874083520\n' "$grund"
+            printf 'encoder|text_encoders|Qwen3VL-4B-Instruct-*.gguf|%s/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q8_0.gguf|4280406144\n' "$grund"
+            printf 'mmproj|text_encoders|mmproj-Qwen3VL-4B-*.gguf|%s/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-F16.gguf|836180256\n' "$grund"
+            # Die VAE von FLUX.2 ist die VAE von FLUX.3 (docs/flux3.md). Die Originalstelle
+            # bei black-forest-labs ist lizanzpflichtig (401 ohne Zugang) — Comfy-Org liefert
+            # dieselbe Datei frei.
+            printf 'vae|vae|flux2-vae.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors|336211292\n' "$grund" ;;
     esac
-    printf 'FLUX-Fassung %s: Textencoder %s — zusammen %s MB Modelle.\n' \
-        "$FLUX_FASSUNG" "$FLUX_ENCODER" "$(zahl_de "$FLUX_GESAMT_MB")"
+}
+
+# FLUX.3 Image Klein ist destilliert: 16 Schritte bei cfg 1,0, Bildmaße nur als
+# Vielfache von 16 (Rezept flux3-klein im stable-diffusion.cpp-Zweig). FLUX.2 klein
+# bleibt bei dem, was auf diesem Rechner geprüft ist: 12 Schritte, Vielfache von 8.
+flux_fassung_setzen() {   # nimmt FLUX_FASSUNG, setzt FLUX_SCHRITTE FLUX_MASSVIELE
+    local zusatz=""
+    case "$FLUX_FASSUNG" in
+        flux2) FLUX_FASSUNG=flux2 FLUX_SCHRITTE=12 FLUX_MASSVIELE=8 ;;
+        *)     FLUX_FASSUNG=flux3 FLUX_SCHRITTE=16 FLUX_MASSVIELE=16
+               zusatz=" samt Vision-Stück (mmproj)" ;;
+    esac
+    printf 'FLUX-Fassung %s: Diffusion, Textencoder%s und VAE — %s Schritte, Bildmaße als Vielfache von %s.\n' \
+        "$FLUX_FASSUNG" "$zusatz" "$FLUX_SCHRITTE" "$FLUX_MASSVIELE"
+}
+
+# Erst suchen, dann laden: was in den Suchordnern schon liegt, wird benutzt und nicht
+# noch einmal geholt. Je Rolle entsteht FLUX_PFAD_<rolle>; was fehlt, kommt in
+# FLUX_FEHLEND als „Zielpfad|Adresse|Byte“ und in FLUX_GESAMT_MB als deren Summe.
+# Ein Fund anderer Güte (anderer Buchstabe hinter dem Querstrich) zählt als vorhanden —
+# der Nutzer soll nicht zweimal dasselbe Modell herunterladen.
+flux_modelle_suchen() {   # $1 = FLUX-Ordner; setzt FLUX_PFAD_*, FLUX_FEHLEND, FLUX_GESAMT_MB
+    local eintrag rolle unterordner muster url byte ordner treffer ziel gesamt=0
+    FLUX_PFAD_diffusion="" FLUX_PFAD_encoder="" FLUX_PFAD_mmproj="" FLUX_PFAD_vae=""
+    FLUX_FEHLEND=() FLUX_GESAMT_MB=0
+    while IFS= read -r eintrag; do
+        rolle=${eintrag%%|*}
+        eintrag=${eintrag#*|}
+        unterordner=${eintrag%%|*}
+        eintrag=${eintrag#*|}
+        muster=${eintrag%%|*}
+        eintrag=${eintrag#*|}
+        url=${eintrag%|*}
+        byte=${eintrag##*|}
+        treffer=""
+        for ordner in $(flux_such_ordner "$1"); do
+            treffer=$(find "$ordner" -maxdepth 3 -type f -name "$muster" -print -quit 2>/dev/null)
+            [ -n "$treffer" ] && break
+        done
+        if [ -n "$treffer" ]; then
+            printf 'schon da (%s): %s\n' "$rolle" "$treffer"
+            case "$rolle" in
+                diffusion) FLUX_PFAD_diffusion=$treffer ;;
+                encoder)   FLUX_PFAD_encoder=$treffer ;;
+                mmproj)    FLUX_PFAD_mmproj=$treffer ;;
+                vae)       FLUX_PFAD_vae=$treffer ;;
+            esac
+            continue
+        fi
+        ziel=$1${unterordner:+/$unterordner}/$(basename "$url")
+        FLUX_FEHLEND+=("$rolle|$ziel|$url|$byte")
+        case "$byte" in '' | *[!0-9]*) byte=0 ;; esac
+        gesamt=$((gesamt + byte))
+    done < <(flux_rollen)
+    FLUX_GESAMT_MB=$((gesamt / 1048576))
+    if [ "${#FLUX_FEHLEND[@]}" -eq 0 ]; then
+        printf 'Alle FLUX-Modelle dieses Rechners sind da — es wird nichts geladen.\n'
+    else
+        printf 'Es fehlt: %s Dateien, zusammen %s MB.\n' \
+            "${#FLUX_FEHLEND[@]}" "$(zahl_de "$FLUX_GESAMT_MB")"
+    fi
+    return 0
 }
 
 # Herunterladen soll nichts halbfertig hinterlassen (Entwurf 3.4): erst werden alle
 # Adressen geprüft, dann der Platz, dann wird geladen. Abbruch ist ein Abbruch.
 flux_modelle_pruefen() {   # $1 = Modellordner für FLUX
     local eintrag url
-    for eintrag in "${FLUX_DATEIEN[@]}"; do
-        url=${eintrag#*|}
+    for eintrag in "${FLUX_FEHLEND[@]}"; do
+        url=${eintrag#*|}      # die Rolle fällt weg
+        url=${url#*|}          # der Zielpfad fällt weg
         url=${url%|*}          # die Größe hängt hinten an — sie gehört nicht zur Adresse
         if ! curl -fsI --max-time 15 "$url" >/dev/null 2>&1; then
             printf 'Diese Modell-Datei ist nicht erreichbar: %s\n' "$url"
-            printf 'Es wird nichts geladen — ohne die drei Dateien rechnet FLUX nicht.\n'
+            printf 'Es wird nichts geladen — ohne diese Dateien rechnet FLUX nicht.\n'
             return 1
         fi
     done
@@ -733,15 +1036,19 @@ flux_platz_pruefen() {   # $1 = Ordner
     return 0
 }
 
-flux_modelle_laden() {   # $1 = FLUX-Modellordner
-    local eintrag pfad url groesse ziel mb
+flux_modelle_laden() {   # $1 = FLUX-Modellordner; lädt, was flux_modelle_suchen als fehlend gemerkt hat
+    local eintrag rolle url groesse ziel pfad mb rest
     if ! flux_modelle_pruefen "$1" || ! flux_platz_pruefen "$MODELL_ORDNER"; then return 1; fi
-    for eintrag in "${FLUX_DATEIEN[@]}"; do
-        pfad=${eintrag%%|*}
-        url=${eintrag#*|}
-        url=${url%|*}
-        groesse=${eintrag##*|}
-        ziel="$1/$pfad"
+    if [ "${#FLUX_FEHLEND[@]}" -eq 0 ]; then return 0; fi
+    fortschritt_melden flux 0 "$((FLUX_GESAMT_MB * 1048576))"
+    for eintrag in "${FLUX_FEHLEND[@]}"; do
+        rolle=${eintrag%%|*}
+        rest=${eintrag#*|}
+        ziel=${rest%%|*}
+        rest=${rest#*|}
+        url=${rest%|*}
+        groesse=${rest##*|}
+        pfad=${ziel#"$1"/}
         if [ -f "$ziel" ]; then
             printf '%s ist schon da — es wird nicht noch einmal geladen.\n' "$pfad"
             continue
@@ -755,8 +1062,50 @@ flux_modelle_laden() {   # $1 = FLUX-Modellordner
             printf 'Was schon geladen ist, bleibt stehen — ein erneuter Lauf setzt dort an.\n'
             return 1
         fi
+        # Geladen und da: ab jetzt gilt diese Datei als Bauteil der Fassung.
+        case "$rolle" in
+            diffusion) FLUX_PFAD_diffusion=$ziel ;;
+            encoder)   FLUX_PFAD_encoder=$ziel ;;
+            mmproj)    FLUX_PFAD_mmproj=$ziel ;;
+            vae)       FLUX_PFAD_vae=$ziel ;;
+        esac
     done
     return 0
+}
+
+# Ein sd-cli auf diesem Rechner: dasselbe Muster wie bei den Engines — erst das, was
+# das Installer-Fenster gemeldet hat, dann die üblichen Ordner, dann Horsts eigener
+# Bauordner, dann ein einziger Durchgang durch die Home-Ordner des laufenden Betriebs.
+# Ein Gefundenen wird benutzt: ein zweites sd-cli zu bauen kostet Bauzeit und bringt
+# dem Nutzer nichts. Gebaut wird nur, wenn wirklich nichts zu finden ist.
+flux_sd_cli_finden() {   # setzt SD_CLI, leer wenn nichts gefunden wurde
+    local kandidat wurzel treffer
+    SD_CLI=""
+    kandidat=${SD_CLI_PFAD:-}
+    if [ -n "$kandidat" ] && [ -x "$kandidat" ]; then
+        SD_CLI=$kandidat
+        printf 'sd-cli gefunden (vom Fenster gemeldet): %s\n' "$SD_CLI"
+        return 0
+    fi
+    for kandidat in /usr/bin/sd-cli /usr/local/bin/sd-cli \
+                    "$HOME/.local/bin/sd-cli" "$HOME/bin/sd-cli" \
+                    "$HOME/.local/share/horsti/stable-diffusion.cpp/build/bin/sd-cli"; do
+        if [ -x "$kandidat" ]; then
+            SD_CLI=$kandidat
+            printf 'sd-cli gefunden: %s\n' "$SD_CLI"
+            return 0
+        fi
+    done
+    while IFS= read -r wurzel; do
+        [ -d "$wurzel" ] || continue
+        treffer=$(find "$wurzel" -xdev -type f -perm -u+x -name sd-cli -print -quit 2>/dev/null)
+        if [ -n "$treffer" ]; then
+            SD_CLI=$treffer
+            printf 'sd-cli in der Home-Suche gefunden: %s\n' "$SD_CLI"
+            return 0
+        fi
+    done < <(such_ordner)
+    return 1
 }
 
 # stable-diffusion.cpp mit Untermodulen (ggml auf eigenem Zweig, cutlass für CUDA).
@@ -848,10 +1197,19 @@ umschalter_schreiben() {   # $1 = Engine, $2 = Server-Pfad, $3 = Modellordner
     {
         printf 'MASCHINE_ENGINE=%q\n'        "$1"
         printf 'MASCHINE_SERVER=%q\n'        "$2"
-        printf 'MASCHINE_PORT=%q\n'          "$(ziel_port)"
+        printf 'MASCHINE_PORT=%q\n'          "$(server_port)"
         printf 'MASCHINE_MODELLORDNER=%q\n'  "$3"
         printf 'MASCHINE_SD_CLI=%q\n'        "$SD_CLI"
-        printf 'MASCHINE_FLUX_ENCODER=%q\n'  "$FLUX_ENCODER"
+        # Die FLUX-Bauteile werden als fertige Pfade übergeben, nicht als Namen, die der
+        # Umschalter sich selbst zusammenreimt: ein Fund anderer Güte (andere Quantisierung,
+        # eine VAE aus dem FLUX.2-Ordner) hat einen anderen Namen als die Standarddatei.
+        printf 'MASCHINE_FLUX_ORDNER=%q\n'   "$(flux_modell_ordner)"
+        printf 'MASCHINE_FLUX_DIFFUSION=%q\n' "$FLUX_PFAD_diffusion"
+        printf 'MASCHINE_FLUX_ENCODER=%q\n'  "$FLUX_PFAD_encoder"
+        printf 'MASCHINE_FLUX_MMPROJ=%q\n'   "$FLUX_PFAD_mmproj"
+        printf 'MASCHINE_FLUX_VAE=%q\n'      "$FLUX_PFAD_vae"
+        printf 'MASCHINE_FLUX_SCHRITTE=%s\n' "$FLUX_SCHRITTE"
+        printf 'MASCHINE_FLUX_MASSVIELE=%s\n' "$FLUX_MASSVIELE"
         printf 'MASCHINE_STARTBEFEHL=%q\n'   "$STARTBEFEHL"
     } > "$block" || return 1
     if ! awk -v blockfile="$block" '
@@ -890,8 +1248,10 @@ flux_merker_schreiben() {
     local datei
     datei="$HOME/.local/share/horsti/flux_eingerichtet.json"
     mkdir -p "$(dirname "$datei")" 2>/dev/null || return 1
-    printf '{ "sd_cli": "%s", "modelle": "%s", "fassung": "%s", "umschalter": "%s", "seit": "%s" }\n' \
-        "$SD_CLI" "$(flux_modell_ordner)" "$FLUX_FASSUNG" "$UMSCHALTER" "$(date +%Y-%m-%dT%H:%M:%S)" > "$datei"
+    printf '{ "sd_cli": "%s", "modelle": "%s", "fassung": "%s", "diffusion": "%s", "textencoder": "%s", "vision": "%s", "vae": "%s", "schritte": %s, "massvielfache": %s, "umschalter": "%s", "seit": "%s" }\n' \
+        "$SD_CLI" "$(flux_modell_ordner)" "$FLUX_FASSUNG" "$FLUX_PFAD_diffusion" "$FLUX_PFAD_encoder" \
+        "$FLUX_PFAD_mmproj" "$FLUX_PFAD_vae" "$FLUX_SCHRITTE" "$FLUX_MASSVIELE" "$UMSCHALTER" \
+        "$(date +%Y-%m-%dT%H:%M:%S)" > "$datei"
     printf 'Merker geschrieben: %s\n' "$datei"
 }
 
@@ -899,8 +1259,8 @@ flux_merker_schreiben() {
 # Ein Misserfolg hier bricht die Einrichtung nicht ab — die Zusammenfassung sagt, was fehlt.
 bild_einrichten() {
     local bau_ordner
-    BILD_ENTSCHEID="" SD_CLI="" FLUX_ENCODER="" UMSCHALTER="" FLUX_GESAMT_MB=0
-    FLUX_DATEIEN=()
+    BILD_ENTSCHEID="" SD_CLI="" UMSCHALTER="" FLUX_GESAMT_MB=0
+    FLUX_FEHLEND=()
     if [ "$BILD" != ja ]; then
         BILD_ENTSCHEID=abgelehnt
         return 0
@@ -925,17 +1285,54 @@ bild_einrichten() {
     fi
     bau_ordner=$(flux_bau_ordner)
     flux_fassung_setzen
-    if ! flux_bau_pakete_installieren "$bau_ordner"; then
-        BILD_ENTSCHEID=fehlgeschlagen
-        return 1
+    # Erst suchen, dann bauen: ein sd-cli, das auf diesem Rechner schon liegt, wird
+    # benutzt. Die Bau-Werkzeuge werden nur bemüht, wenn wirklich gebaut werden muss.
+    if ! flux_sd_cli_finden; then
+        printf 'Auf diesem Rechner ist kein sd-cli zu finden — stable-diffusion.cpp wird geholt und gebaut.\n'
+        if ! flux_bau_pakete_installieren "$bau_ordner"; then
+            BILD_ENTSCHEID=fehlgeschlagen
+            return 1
+        fi
+        if ! flux_engine_bauen "$bau_ordner"; then
+            BILD_ENTSCHEID=fehlgeschlagen
+            return 1
+        fi
     fi
-    if ! flux_engine_bauen "$bau_ordner"; then
+    if ! flux_modelle_suchen "$(flux_modell_ordner)"; then
         BILD_ENTSCHEID=fehlgeschlagen
         return 1
     fi
     if ! flux_modelle_laden "$(flux_modell_ordner)"; then
         BILD_ENTSCHEID=fehlgeschlagen
         return 1
+    fi
+    # Eine Fassung ist nur dann eine Fassung, wenn alle ihre Bauteile benannt sind.
+    # FLUX.2 kommt nur in Frage, wo seine Modelle wirklich liegen — sonst wird auf
+    # den Standard FLUX.3 umgestellt, dessen Bauteile geladen werden können.
+    if [ "$FLUX_FASSUNG" = flux2 ] &&
+       { [ -z "$FLUX_PFAD_diffusion" ] || [ -z "$FLUX_PFAD_encoder" ] || [ -z "$FLUX_PFAD_vae" ]; }; then
+        printf 'FLUX.2 liegt hier nicht vollständig — es wird auf FLUX.3 umgestellt.\n'
+        FLUX_FASSUNG=flux3
+        flux_fassung_setzen
+        flux_modelle_suchen "$(flux_modell_ordner)" || true
+        if ! flux_modelle_laden "$(flux_modell_ordner)"; then
+            BILD_ENTSCHEID=fehlgeschlagen
+            return 1
+        fi
+    fi
+    if [ -z "$FLUX_PFAD_diffusion" ] || [ -z "$FLUX_PFAD_encoder" ] || [ -z "$FLUX_PFAD_vae" ]; then
+        printf 'Die FLUX-Bauteile sind nicht alle zusammengekommen — Diffusion, Textencoder und VAE müssen benannt sein.\n'
+        BILD_ENTSCHEID=fehlgeschlagen
+        return 1
+    fi
+    if fremde_engine "$ENGINE"; then
+        # Der Umschalter hält den Text-Server an und lässt ihn danach wieder anlaufen —
+        # er kennt nur llama.cpp und Strata. Für eine fremde Engine ist dieser Weg nicht
+        # gebaut: Modelle und sd-cli liegen, das Anhalten bleibt dem Programm selbst.
+        printf 'Der Umschalter wird nicht geschrieben: er hält nur llama.cpp und Strata an und startet sie danach neu.\n'
+        printf 'Die FLUX-Modelle und sd-cli liegen im Modellordner — Bilder erzeugen geht damit von Hand.\n'
+        BILD_ENTSCHEID=ohne_umschalter
+        return 0
     fi
     if ! umschalter_schreiben "$ENGINE" "$(server_pfad_bestimmen)" "$MODELL_ORDNER"; then
         BILD_ENTSCHEID=fehlgeschlagen
@@ -999,6 +1396,11 @@ zusammenfassung() {
             printf '   Engine:   Strata ist neu eingerichtet.\n' ;;
         strata_vorhanden)
             printf '   Engine:   Strata war schon eingerichtet — es wurde nichts heruntergeladen.\n' ;;
+        fremd_benutzt)
+            printf '   Engine:   %s ist schon da — nichts installiert, nichts gestartet, nichts verändert.\n' "$(engine_anzeige)" ;;
+        fremd_ohne_adresse)
+            printf '   Engine:   %s ist installiert, aber es antwortet kein Server.\n' "$(engine_anzeige)"
+            fehlend+=("kein Server gestartet: Horst findet beim nächsten Start nichts") ;;
         fehlgeschlagen)
             printf '   Engine:   die Engine konnte nicht eingerichtet werden.\n'
             fehlend+=("keine Engine eingerichtet") ;;
@@ -1025,6 +1427,8 @@ zusammenfassung() {
             fehlend+=("kein Modell gewählt") ;;
         strata)
             printf '   Modell:   Strata wählt Modell und Quantisierung selbst.\n' ;;
+        fremd)
+            printf '   Modell:   %s verwaltet seine Modelle selbst — Ordner %s\n' "$(engine_anzeige)" "$MODELL_ORDNER" ;;
         *)
             printf '   Modell:   nach einem Modell wurde nicht gefragt.\n'
             fehlend+=("nach keinem Modell gefragt") ;;
@@ -1037,7 +1441,11 @@ zusammenfassung() {
 
     if [ "$BILD" = ja ]; then
         if [ "$BILD_ENTSCHEID" = eingerichtet ]; then
-            printf '   Bild-Erzeugung: eingerichtet.\n'
+            printf '   Bild-Erzeugung: eingerichtet — Fassung %s, sd-cli %s, Modelle in %s.\n' \
+                "$FLUX_FASSUNG" "$SD_CLI" "$(flux_modell_ordner)"
+        elif [ "$BILD_ENTSCHEID" = ohne_umschalter ]; then
+            printf '   Bild-Erzeugung: Modelle und sd-cli sind da, aber ohne Umschalter.\n'
+            fehlend+=("kein Umschalter für $(engine_anzeige): Bilder müssen von Hand erzeugt werden")
         else
             printf '   Bild-Erzeugung: war angekündigt, ist aber nicht eingerichtet.\n'
             fehlend+=("Bild-Erzeugung nicht eingerichtet")
@@ -1065,7 +1473,9 @@ einrichtung_hauptlauf() {
     DIENST_ENTSCHEID="" DIENST_PAKETE="" BILD_ENTSCHEID=""
     MODELL="" MODELL_BEZEICHNUNG="" MODELL_KONTEXT="" MODELL_QUELLE="" MODELL_ORDNER=""
     VISION="" MMPROJ="" KARTE="" KARTE_GEPRUEFT=""
-    STARTBEFEHL="" SD_CLI="" FLUX_ENCODER="" UMSCHALTER="" FLUX_GESAMT_MB=0 FLUX_DATEIEN=()
+    STARTBEFEHL="" SD_CLI="" UMSCHALTER="" FLUX_GESAMT_MB=0 FLUX_FEHLEND=()
+    FLUX_PFAD_diffusion="" FLUX_PFAD_encoder="" FLUX_PFAD_mmproj="" FLUX_PFAD_vae=""
+    FLUX_SCHRITTE=16 FLUX_MASSVIELE=16
     trap 'fortschritt_melden fertig 1 1' EXIT
 
     antworten_lesen
@@ -1079,6 +1489,7 @@ einrichtung_hauptlauf() {
     case "$ENGINE" in
         llama) llama_einrichten || { zusammenfassung; return 1; } ;;
         strata) strata_einrichten || { zusammenfassung; return 1; } ;;
+        ollama | lmstudio) fremde_einrichten || { zusammenfassung; return 1; } ;;
         *)
             printf 'Mit %s kann die Routine nichts anfangen — es wird nichts eingerichtet.\n' "$ENGINE"
             zusammenfassung
@@ -1089,8 +1500,10 @@ einrichtung_hauptlauf() {
 
     # Was auf dem Ziel-Port bedient, wird abgelesen, bevor die Bild-Erzeugung dazukommt:
     # der Umschalter braucht es, um denselben Server danach wieder anlaufen zu lassen.
-    startbefehl_ablesen "$(ziel_port)" ||
-        printf 'Es wurde kein Server-Prozess auf Port %s gefunden — der Umschalter muss das Anlaufen dem Nutzer überlassen.\n' "$(ziel_port)"
+    if ! fremde_engine "$ENGINE"; then
+        startbefehl_ablesen "$(server_port)" ||
+            printf 'Es wurde kein Server-Prozess auf Port %s gefunden — der Umschalter muss das Anlaufen dem Nutzer überlassen.\n' "$(server_port)"
+    fi
 
     # Ein Misserfolg hier bricht nichts ab: Engine und Modell sind eingerichtet, und die
     # Zusammenfassung sagt, was bei der Bild-Erzeugung fehlt.

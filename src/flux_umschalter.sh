@@ -4,7 +4,7 @@
 # Benutzung (Optionsnamen wie bei sd-cli, Prompt kommt zuerst):
 #   ./flux-umschalter.sh "PROMPT" [-b N] [--steps N] [-W N] [-H N] [-o NAME] [-i BILD] [--strength N]
 #     -b, --batch-count N   Anzahl Bilder in EINEM Lauf   (Standard 1)
-#         --steps N         Rechenschritte pro Bild       (Standard 12)
+#         --steps N         Rechenschritte pro Bild  (Standard: Fassung dieser Maschine)
 #     -W, --width / -H      Bildmaß in Pixeln             (Standard 1024 x 1024)
 #     -o, --output NAME     Dateiname ohne Pfad           (Standard flux-<hhmmss>.png)
 #     -i, --init-img BILD   Vorlagenbild (Pfad)           (Standard: keine Vorlage)
@@ -35,21 +35,32 @@ set -uo pipefail
 MASCHINE_ENGINE=""          # llama | strata
 MASCHINE_SERVER=""          # der Text-Server: /usr/bin/llama-server bzw. ~/.local/bin/strata
 MASCHINE_PORT=8080          # bleibt 8080 (Horsts Sonde steht darauf)
-MASCHINE_MODELLORDNER=""    # der Ordner, in dem flux-2-klein-9b/ liegt
-MASCHINE_SD_CLI=""          # das gebaute sd-cli
-MASCHINE_FLUX_ENCODER=""    # Textencoder-Datei der gewählten FLUX-Fassung
+MASCHINE_MODELLORDNER=""    # der Ordner, in dem die FLUX-Ordner liegen
+MASCHINE_SD_CLI=""          # das sd-cli dieses Rechners — gebaut oder gefunden
+MASCHINE_FLUX_ORDNER=""     # der FLUX-Ordner dieser Fassung (flux-3-image-klein/ oder flux-2-klein-9b/)
+MASCHINE_FLUX_DIFFUSION=""  # die Diffusionsdatei, wie sie auf diesem Rechner liegt
+MASCHINE_FLUX_ENCODER=""    # der Textencoder, wie er auf diesem Rechner liegt
+MASCHINE_FLUX_MMPROJ=""     # das Vision-Stück zum Textencoder (leer: keins — FLUX.2 hat keines)
+MASCHINE_FLUX_VAE=""        # die VAE (FLUX.3 benutzt dieselbe VAE wie FLUX.2)
+MASCHINE_FLUX_SCHRITTE=16   # Standardschritte dieser Fassung: FLUX.3 destilliert 16, FLUX.2 12
+MASCHINE_FLUX_MASSVIELE=16  # Bildmaße nur als Vielfache davon: FLUX.3 16, FLUX.2 8
 MASCHINE_STARTBEFEHL=""     # der Befehl des Servers, der beim Einrichten auf dem Port bediente
 
 # Bild-Ausgabe ist immer dieser Ordner — nie der Modellordner.
 FLUX_DIR="$HOME/Bilder/KI/flux"
 
-# Die FLUX-Modelle liegen im Unterordner flux-2-klein-9b/, nicht flach im Modellordner:
-# flach abgelegt würde die Einrichtungsroutine beim nächsten Lauf ein Bildmodell als
-# Sprachmodell anbieten (sie sammelt *.gguf nur in der obersten Ordnerstufe).
-FLUX_MODELL_ORDNER="$MASCHINE_MODELLORDNER/flux-2-klein-9b"
-FLUX_DIFFUSION="$FLUX_MODELL_ORDNER/diffusion/flux-2-klein-9b-Q6_K.gguf"
-FLUX_ENCODER_DATEI="$FLUX_MODELL_ORDNER/text_encoders/$MASCHINE_FLUX_ENCODER"
-FLUX_VAE="$FLUX_MODELL_ORDNER/vae/flux2-vae.safetensors"
+# Die FLUX-Modelle liegen im Unterordner flux-3-image-klein/ (FLUX.2: flux-2-klein-9b/),
+# nicht flach im Modellordner: flach abgelegt würde die Einrichtungsroutine beim nächsten
+# Lauf ein Bildmodell als Sprachmodell anbieten (sie sammelt *.gguf nur in der obersten
+# Ordnerstufe). Innerhalb dieses Ordners liegt die Diffusion flach.
+# Welche Dateien es genau sind, sagt die Einrichtung — ein Rechner mit anderer
+# Quantisierung oder mit einer VAE aus dem FLUX.2-Ordner hat andere Namen, als sie sich
+# hier erraten ließen. Darum kommen die fertigen Pfade in den Maschinenblock.
+FLUX_MODELL_ORDNER="$MASCHINE_FLUX_ORDNER"
+FLUX_DIFFUSION="$MASCHINE_FLUX_DIFFUSION"
+FLUX_ENCODER_DATEI="$MASCHINE_FLUX_ENCODER"
+FLUX_MMPROJ_DATEI="$MASCHINE_FLUX_MMPROJ"
+FLUX_VAE="$MASCHINE_FLUX_VAE"
 
 RUN_DIR="/tmp/flux-umschalter"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -62,7 +73,7 @@ STATUS="$RUN_DIR/status.txt"
 # Die Optionsnamen sind dieselben wie bei sd-cli, es gibt keine eigenen Namen dafür.
 # Der Prompt ist das einzige freie Argument und kommt immer zuerst.
 ANZAHL=1
-STEPS=12
+STEPS=${MASCHINE_FLUX_SCHRITTE:-16}   # die Fassung dieser Maschine entscheidet
 WIDTH=1024
 HEIGHT=1024
 IMG_NAME=""
@@ -77,7 +88,8 @@ Benutzung:
   flux-umschalter.sh "PROMPT" [Optionen]
 
   -b, --batch-count N   Anzahl Bilder in EINEM Lauf (Standard: 1)
-      --steps N         Rechenschritte pro Bild (Standard: 12)
+      --steps N         Rechenschritte pro Bild (Standard: die Fassung dieser Maschine —
+                        16 bei FLUX.3 Image Klein, 12 bei FLUX.2 klein)
   -W, --width N         Bildbreite in Pixeln (Standard: 1024)
   -H, --height N        Bildhöhe in Pixeln (Standard: 1024)
   -o, --output NAME     Dateiname ohne Pfad, ohne .png (Standard: flux-<hhmmss>.png)
@@ -121,6 +133,20 @@ for z in ANZAHL STEPS WIDTH HEIGHT; do
 done
 [ "$ANZAHL" -lt 1 ] && ANZAHL=1
 [ "$ANZAHL" -gt 6 ] && { echo "--batch-count über 6 wird nicht unterstützt." >&2; exit 1; }
+
+# Bildmaße als Vielfache der Fassung: FLUX.3 Image Klein nimmt nur Vielfache von 16
+# (Rezept flux3-klein im stable-diffusion.cpp-Zweig), FLUX.2 klein nimmt Vielfache von 8.
+# Eine bestellte 1080 wird auf das nächste Vielfache gerückt — und es wird gesagt, dass
+# sie gerückt ist, statt stillschweigend ein anderes Bild zu liefern.
+VIEL=${MASCHINE_FLUX_MASSVIELE:-16}
+case "$VIEL" in ''|*[!0-9]*) VIEL=16 ;; esac
+for z in WIDTH HEIGHT; do
+  GERUECKT=$(awk -v w="${!z}" -v v="$VIEL" 'BEGIN{r=int(w/v+0.5)*v; if(r<v)r=v; printf "%d", r}')
+  if [ "$GERUECKT" != "${!z}" ]; then
+    echo "Hinweis: $z von ${!z} auf $GERUECKT gerückt — diese Fassung nimmt nur Vielfache von $VIEL." >&2
+    printf -v "$z" '%s' "$GERUECKT"
+  fi
+done
 BESTELLT_MASS="${WIDTH}x${HEIGHT}"
 
 # --- Vorlage ---------------------------------------------------------------------
@@ -142,16 +168,17 @@ if [ -n "$INIT_IMG" ]; then
   # größere der beiden bestellten Maße, die kürzere Seite skaliert im Verhältnis der Vorlage
   # mit. Grund - sd-cli schneidet bei abweichendem Seitenverhältnis ein Stück aus der Vorlage
   # heraus, bei Querformat links und rechts, bei Hochformat oben und unten. Die ganze Vorlage
-  # soll zu sehen bleiben. Gerundet auf Vielfache von 8, weil sd-cli nur solche Maße annimmt.
+  # soll zu sehen bleiben. Gerundet auf ein Vielfache der Fassung ($VIEL), weil sd-cli
+  # nur solche Maße annimmt.
   TW="$(identify -format '%w' "$INIT_IMG" 2>/dev/null)"
   TH="$(identify -format '%h' "$INIT_IMG" 2>/dev/null)"
   case "$TW$TH" in ''|*[!0-9]*) echo "Vorlagenmaß nicht lesbar: '$INIT_IMG'" >&2; exit 1 ;; esac
-  MAESSE="$(awk -v tw="$TW" -v th="$TH" -v w="$WIDTH" -v h="$HEIGHT" 'BEGIN{
+  MAESSE="$(awk -v tw="$TW" -v th="$TH" -v w="$WIDTH" -v h="$HEIGHT" -v viel="$VIEL" 'BEGIN{
     m  = (w > h) ? w : h
-    if (tw >= th) { nw = m;                   nh = int(m * th / tw / 8 + 0.5) * 8 }
-    else          { nw = int(m * tw / th / 8 + 0.5) * 8; nh = m }
-    if (nw < 8) nw = 8
-    if (nh < 8) nh = 8
+    if (tw >= th) { nw = m;                   nh = int(m * th / tw / viel + 0.5) * viel }
+    else          { nw = int(m * tw / th / viel + 0.5) * viel; nh = m }
+    if (nw < viel) nw = viel
+    if (nh < viel) nh = viel
     print nw, nh }')"
   WIDTH="${MAESSE% *}"; HEIGHT="${MAESSE#* }"
   if [ "${WIDTH}x${HEIGHT}" != "$BESTELLT_MASS" ]; then
@@ -349,6 +376,9 @@ run_flux() {
     --batch-count "$ANZAHL" --sampling-method euler
     --flash-attn off,diffusion=on
     -p "$PROMPT" -o "$IMG_PATH")
+  # FLUX.3 bringt sein Vision-Stück als eigene Datei (mmproj) — sd-cli will sie als
+  # --llm_vision. FLUX.2 hat keins: dann bleibt der Aufruf genau so, wie er geprüft ist.
+  [ -n "$FLUX_MMPROJ_DATEI" ] && befehl+=(--llm_vision "$FLUX_MMPROJ_DATEI")
   if [ -n "$INIT_IMG" ]; then
     log "Vorlage: $INIT_IMG (Stärke $STRENGTH)"
     befehl+=(--init-img "$INIT_IMG" --strength "$STRENGTH")
@@ -527,9 +557,10 @@ fi
 
 # Erst prüfen, dann den Server stoppen. Ein Lauf, der die Bildrechnung gar nicht starten
 # kann, würde den Server grundlos für eine halbe Minute abschalten.
-if [ -z "$MASCHINE_ENGINE" ] || [ -z "$MASCHINE_SD_CLI" ] || [ -z "$MASCHINE_FLUX_ENCODER" ]; then
+if [ -z "$MASCHINE_ENGINE" ] || [ -z "$MASCHINE_SD_CLI" ] || [ -z "$MASCHINE_FLUX_DIFFUSION" ] ||
+   [ -z "$MASCHINE_FLUX_ENCODER" ] || [ -z "$MASCHINE_FLUX_VAE" ]; then
   echo "Bild-Erzeugung ist auf diesem Rechner nicht eingerichtet — das Einrichtungsskript kann sie nachrüsten." >&2
-  echo "Ungefüllt im Maschinenblock: Engine='$MASCHINE_ENGINE' sd-cli='$MASCHINE_SD_CLI' Textencoder='$MASCHINE_FLUX_ENCODER'" >&2
+  echo "Ungefüllt im Maschinenblock: Engine='$MASCHINE_ENGINE' sd-cli='$MASCHINE_SD_CLI' Diffusion='$MASCHINE_FLUX_DIFFUSION' Textencoder='$MASCHINE_FLUX_ENCODER' VAE='$MASCHINE_FLUX_VAE'" >&2
   exit 1
 fi
 if [ ! -x "$MASCHINE_SD_CLI" ]; then
@@ -540,10 +571,15 @@ fi
 for d in "$FLUX_DIFFUSION" "$FLUX_ENCODER_DATEI" "$FLUX_VAE"; do
   [ -f "$d" ] || { echo "FLUX-Modell fehlt: $d" >&2; exit 1; }
 done
+if [ -n "$FLUX_MMPROJ_DATEI" ] && [ ! -f "$FLUX_MMPROJ_DATEI" ]; then
+  echo "Vision-Stück zum Textencoder fehlt: $FLUX_MMPROJ_DATEI" >&2; exit 1
+fi
 
 mkdir -p "$RUN_DIR"
 log "=== Umschalter startet ==="
-log "Engine:  $MASCHINE_ENGINE   Modellordner: $MASCHINE_MODELLORDNER"
+log "Engine:  $MASCHINE_ENGINE   Modellordner: $MASCHINE_MODELLORDNER   FLUX-Ordner: $MASCHINE_FLUX_ORDNER"
+log "Bauteile: Diffusion $FLUX_DIFFUSION · Textencoder $FLUX_ENCODER_DATEI · VAE $FLUX_VAE"
+[ -n "$FLUX_MMPROJ_DATEI" ] && log "Vision-Stück: $FLUX_MMPROJ_DATEI"
 log "vorher:  VRAM frei $(free_vram_mib) MiB,  RAM verfügbar $(free_ram_mib) MiB"
 
 server_stop
