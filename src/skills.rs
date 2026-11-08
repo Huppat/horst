@@ -41,6 +41,12 @@ const DEFAULT_VERIFY: &str = include_str!("skills/vor-fertig-melden-pruefen.md")
 /// ausdrücklich "richte mir llama.cpp ein" sagen oder volle Kontrolle wollen.
 const DEFAULT_KI_SERVER: &str = include_str!("skills/lokalen-ki-server-installieren.md");
 
+/// Die mitgelieferte Anleitung zum Bilder erzeugen mit FLUX. Ohne sie kennt Horst das
+/// fertige Umschalt-Skript nicht und würde versuchen, Modellserver und Bildrechnung
+/// gleichzeitig laufen zu lassen — was auf einem vollen Speicher scheitert. Der Pfad in
+/// dieser Anleitung ist derselbe, den `flux_umschalter` beim Start schreibt.
+const DEFAULT_FLUX: &str = include_str!("skills/flux-umschalter.md");
+
 /// Legt den Skill-Ordner und fehlende Standard-Anleitungen an. Vorhandene Dateien
 /// werden NIE überschrieben — Nutzer-Änderungen bleiben erhalten.
 pub fn ensure_default_skills() {
@@ -55,6 +61,7 @@ pub fn ensure_default_skills() {
         ("lokalen-ki-server-installieren.md", DEFAULT_KI_SERVER),
         ("fehler-systematisch-beheben.md", DEFAULT_DEBUG),
         ("vor-fertig-melden-pruefen.md", DEFAULT_VERIFY),
+        ("flux-umschalter.md", DEFAULT_FLUX),
     ] {
         let path = dir.join(file);
         if !path.exists() {
