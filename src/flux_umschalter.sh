@@ -203,17 +203,25 @@ IMG_PATH="$FLUX_DIR/$IMG_NAME"
 # Die erwartete Dauer unten ist nur noch eine Information für den, der das Skript benutzt.
 STILLSTAND_SEKUNDEN=300
 
-# Zum Vergleich, wie lange ein Lauf voraussichtlich braucht. Gemessen auf diesem Rechner:
-#   1024x1024:  1 Bild  4 Steps =  22 s,  1 Bild 20 Steps = 42 s,  3 Bilder 12 Steps =  62 s
-#   2048x2048:  3 Bilder 12 Steps = 260 s   (sd-cli meldet 6,2 s pro Step statt 1,25 bei 1024²)
-# Grundlast (~4 s Modelladen + ~10 s Textencoder) läuft pro Stapel nur EIN Mal, darum skaliert
-# nur der Step-Anteil mit Bildanzahl und Pixelzahl - und der skaliert NICHT proportional.
-# Vierfache Pixelzahl kostet das ~5,4-Fache, nicht das Vierfache: die Aufmerksamkeit im Modell
+# Wie lange der Text-Server nach dem FLUX-Lauf höchstens warten darf, bis er sein Modell
+# wieder meldet. Die Grenze ist nicht dafür da, einen schnellen Start abzubrechen, sondern
+# damit ein Server, der gar nicht anläuft, das Skript nicht für immer festhält.
+SERVER_WARTEN_MAX=180
+SERVER_WARTEN_TAKT=2
+
+# Zum Vergleich, wie lange ein Lauf voraussichtlich braucht. Gemessen am 8. November 2026 mit
+# FLUX.3 Klein (Diffusion Q6_K + Qwen3VL-4B Q8_0) auf dieser Maschine (RTX 4070 SUPER, 12 GiB):
+#   1024x1024:  3 Bilder 16 Steps =  42 s      2048x2048:  3 Bilder 16 Steps = 204 s
+# Zum Vergleich dieselben drei Bilder mit der alten FLUX.2-Bestückung (12 Steps): 62 s bzw.
+# 260 s — FLUX.3 ist also schneller, obwohl es MEHR Schritte macht (16 statt 12).
+# Grundlast (Modelladen + Textencoder, hier ~7 s) läuft pro Stapel nur EIN Mal, darum skaliert
+# nur der Step-Anteil mit Bildanzahl und Pixelzahl - und der skaliert NICHT proportional:
+# vierfache Pixelzahl kostet das ~4,9-Fache, nicht das Vierfache: die Aufmerksamkeit im Modell
 # wächst mit der Zahl der Bildteile überproportional. Der Hochpunkt 1,25 sitzt aus den beiden
-# Messpunkten 1024² und 2048² gewonnen eine Spur über dem rein rechnerischen Wert (1,22) -
-# lieber eine Frist, die zu lang ist, als ein Bild, das abgeschnitten wird.
+# Messpunkten 1024² und 2048² gewonnen über dem rein rechnerischen Wert (1,13) -
+# lieber eine Zahl, die zu hoch ist, als eine, die zu niedrig ist.
 PIXFAKTOR="$(awk -v w="$WIDTH" -v h="$HEIGHT" 'BEGIN{m=(w*h)/1048576; if(m<1)m=1; printf "%.3f", m^1.25}')"
-ERWARTET="$(awk -v a="$ANZAHL" -v s="$STEPS" -v f="$PIXFAKTOR" 'BEGIN{printf "%d", 17 + a*s*1.25*f}')"
+ERWARTET="$(awk -v a="$ANZAHL" -v s="$STEPS" -v f="$PIXFAKTOR" 'BEGIN{printf "%d", 7 + a*s*0.8*f}')"
 
 FLUX_OK=0
 BERICHT=""
@@ -489,6 +497,42 @@ report_images() {
   fi
 }
 
+# Woran zu erkennen ist, dass der Text-Server wieder FERTIG ist — gefragt wird das geladene
+# Modell, nicht der Port. Beide Server halten den Port nämlich offen, bevor ihr Modell da ist:
+# llama.cpp startet den HTTP-Server ausdrücklich vor der Modell-Ladung, um /health bedienen zu
+# können (tools/server/server.cpp), und antwortet dort mit 503 „Loading model", erst mit 200,
+# wenn geladen ist (tools/server/README.md, GET /health). Strata antwortet auf /health immer
+# mit 200 — dort sagt erst das Feld „loaded": true, dass das Modell wirklich da ist
+# (serve/server.py, /health-Handler). Ollama und LM Studio haben keinen /health-Endpunkt, für
+# sie ist /v1/models die Sonde — dieselbe, die auch die Einrichtungsroutine benutzt.
+sonden_text() {
+  case "$MASCHINE_ENGINE" in
+    ollama | lmstudio) printf '/v1/models' ;;
+    strata)            printf '/health (mit „loaded\": true)' ;;
+    *)                 printf '/health' ;;
+  esac
+}
+
+server_modell_da() {   # 0 = das Modell ist da und bedient, 1 = noch nicht
+  local antwort
+  case "$MASCHINE_ENGINE" in
+    ollama | lmstudio)
+      curl -fs --max-time 4 "http://127.0.0.1:$MASCHINE_PORT/v1/models" >/dev/null 2>&1
+      ;;
+    strata)
+      antwort=$(curl -fs --max-time 4 "http://127.0.0.1:$MASCHINE_PORT/health" 2>/dev/null) || return 1
+      case "$antwort" in
+        *'"loaded": true'* | *'"loaded":true'*) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *)
+      # llama.cpp: 503, solange geladen wird — curl -f lässt eine 503 durchfallen
+      curl -fs --max-time 4 "http://127.0.0.1:$MASCHINE_PORT/health" >/dev/null 2>&1
+      ;;
+  esac
+}
+
 server_start() {
   log "Text-Server neu starten"
   # KEIN wartendes Rest-Subshell hinterlassen. Ein Subshell wartet beim Exit auf seine
@@ -497,12 +541,14 @@ server_start() {
   # Ende der Ausgabe und hängt für immer (genau das ist am 6.11. passiert).
   # Der Trick: das hinterlegte Subshell exec't direkt in den Server, es bleibt kein bash übrig.
   local -a teile=()
+  local gestartet=""
   if [ -n "$MASCHINE_STARTBEFEHL" ]; then
     # Der Befehl ist beim Einrichten abgelesen und mit %q quotiert worden — eval setzt
     # daraus die Wortliste zusammen, auch bei Pfaden mit Leerzeichen.
     eval "teile=($MASCHINE_STARTBEFEHL)"
     log "Startbefehl: ${teile[*]}"
     ( exec setsid nohup "${teile[@]}" >> "$STRATALOG" 2>&1 ) &
+    gestartet=$!                     # das Subshell ist jetzt der Server selbst (exec)
     disown 2>/dev/null
   elif [ "$MASCHINE_ENGINE" = llama ] && llama_unit_da; then
     log "Dienst anlaufen lassen: systemctl --user start llama-server.service"
@@ -512,8 +558,38 @@ server_start() {
     log "         Strata: 'strata launch' · llama.cpp: 'systemctl --user start llama-server.service'"
   fi
 
-  log "40s Startzeit abwarten"
-  sleep 40
+  # Der Server wird nicht nach einer festen Uhr freigegeben, sondern in dem Moment, in dem er
+  # sein Modell selbst meldet. Eine feste Uhr ist in beide Richtungen falsch: sie hält einen
+  # schnellen Start unnötig auf und gibt einen langsamen frei, obwohl noch gar nichts bedient.
+  # Der Port allein reicht nicht — siehe sonden_text().
+  if command -v curl >/dev/null 2>&1; then
+    log "Text-Server abwarten: gefragt wird $(sonden_text), Obergrenze ${SERVER_WARTEN_MAX}s"
+    local gewartet=0
+    while :; do
+      if server_modell_da; then
+        log "Text-Server meldet sein Modell nach ${gewartet}s"
+        break
+      fi
+      # Der gestartete Prozess ist weg, ohne dass etwas antwortet: da kommt nichts mehr an,
+      # und weiterwarten hielte den Rechner nur unnötig besetzt.
+      if [ -n "$gestartet" ] && ! kill -0 "$gestartet" 2>/dev/null; then
+        log "WARNUNG: der gestartete Text-Server (PID $gestartet) ist nach ${gewartet}s weg - Details in $STRATALOG"
+        tail -15 "$STRATALOG" 2>/dev/null | tee -a "$LOG"
+        break
+      fi
+      if [ "$gewartet" -ge "$SERVER_WARTEN_MAX" ]; then
+        log "WARNUNG: nach ${gewartet}s meldet der Text-Server sein Modell nicht - Details in $STRATALOG"
+        tail -15 "$STRATALOG" 2>/dev/null | tee -a "$LOG"
+        break
+      fi
+      sleep "$SERVER_WARTEN_TAKT"
+      gewartet=$((gewartet + SERVER_WARTEN_TAKT))
+    done
+  else
+    # Ohne curl ist keine Sonde möglich: dann bleibt es beim alten einen Male nach 40s.
+    log "kein curl auf diesem Rechner — der Text-Server wird nach 40s nur einmal geprüft"
+    sleep 40
+  fi
 
   local pid
   if pid="$(server_pid)"; then
