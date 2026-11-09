@@ -68,8 +68,9 @@ impl TaskPlan {
     pub fn reminder(&self) -> String {
         format!(
             "Aktueller Arbeitsplan:\n{}\nArbeite den mit → markierten Schritt ab. ! Wichtig: \
-            Danach erhöhe setze_plan mit aktueller_schritt={} (gleiche Schritte). Nicht vom \
-            Plan abweichen, außer der Nutzer ändert die Aufgabe.",
+            Danach setze_plan erneut aufrufen — mit aktueller_schritt={} und denselben \
+            Schritten als Liste im Feld 'schritte'. Ohne 'schritte' wird der Aufruf abgelehnt. \
+            Nicht vom Plan abweichen, außer der Nutzer ändert die Aufgabe.",
             self.render(),
             self.current + 1
         )
