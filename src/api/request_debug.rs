@@ -32,8 +32,10 @@ const MAX_DUMP_CHARS: usize = 2000;
 // EINE Ausnahme: Denktext (siehe `strip_reasoning_text`), der soll laut Absicht nirgends
 // auf der Festplatte landen.
 // Älteste Zeilen fallen raus, sobald die Datei über MAX_RECENT_LOG_BYTES wächst.
+// 300 KB statt 150 KB: die Runden mit `setze_plan` sind die ersten eines Tasks — bei 150 KB
+// waren genau die weg, bevor man nachsehen wollte, ob der Plan wirklich fortgeschrieben wurde.
 const RECENT_LOG: &str = "horst_llm_recent.jsonl";
-const MAX_RECENT_LOG_BYTES: usize = 150_000;
+const MAX_RECENT_LOG_BYTES: usize = 300_000;
 
 /// Felder, in denen der Request DENKTEXT mit sich führt (seit dem Zwei-Runden-Echo in
 /// `ModelHistory::keep_recent_reasoning`). Werden aus jeder Debug-Datei entfernt.
