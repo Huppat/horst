@@ -67,9 +67,9 @@ impl TaskPlan {
     /// Die Erinnerung, die bei jeder Modell-Anfrage mitgegeben wird.
     pub fn reminder(&self) -> String {
         format!(
-            "Aktueller Arbeitsplan:\n{}\nArbeite den mit → markierten Schritt ab. Danach \
-            setze_plan mit aktueller_schritt={} (gleiche Schritte). Nicht vom Plan abweichen, \
-            außer der Nutzer ändert die Aufgabe.",
+            "Aktueller Arbeitsplan:\n{}\nArbeite den mit → markierten Schritt ab. ! Wichtig: \
+            Danach erhöhe setze_plan mit aktueller_schritt={} (gleiche Schritte). Nicht vom \
+            Plan abweichen, außer der Nutzer ändert die Aufgabe.",
             self.render(),
             self.current + 1
         )
