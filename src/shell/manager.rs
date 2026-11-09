@@ -646,7 +646,10 @@ fn should_detach_background_command(command: &str) -> bool {
 // terminates a command (followed only by spaces/tabs before a newline, `;`, or the
 // end of the string). Excludes `&&` (logical AND) and `&>` / `>&` redirections, and
 // a quoted literal `&` followed by more text on the same line.
-fn has_background_ampersand(command: &str) -> bool {
+// `pub(crate)`: das Shell-Werkzeug braucht dieselbe Prüfung, um einen FLUX-Lauf zu erkennen,
+// den das Modell mit `&` in den Hintergrund schieben will — zwei verschiedene Ampersand-
+// Auslegungen im selben Programm wären ein Programmierfehler.
+pub(crate) fn has_background_ampersand(command: &str) -> bool {
     let bytes = command.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b != b'&' {

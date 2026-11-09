@@ -32,6 +32,18 @@ const RUN_PREFIX: &str = "run-";
 const DONE_MARKER: &str = "=== fertig ===";
 /// Ankündigung im Lauf-Log: `erwartete Dauer ~169s`.
 const ERWARTET_TEXT: &str = "erwartete Dauer ~";
+/// Kennzeichen aller Umschalter-Fassungen — `flux-umschalter.sh`, `flux-umschalter-ref.sh`,
+/// `flux-umschalter-flux2.sh`, `flux-umschalter-flux2-ref.sh`. Auch die Variable, in der das
+/// Modell den Pfad zwischenparkt (`S=~/.local/share/horsti/flux-umschalter.sh`), enthält ihn.
+const UMSCHALTER_KENNZEICHEN: &str = "flux-umschalter";
+
+/// Betrifft dieser Befehl den FLUX-Umschalter? Bewusst eine reine Namensprüfung: wer den
+/// Umschalter im Befehl stehen hat, hat die Bild-Erzeugung im Sinn. Ein solcher Befehl darf
+/// nicht abgetrennt werden — der Umschalter stoppt denselben Text-Server, über den Horst
+/// denkt (siehe die Zurückweisung in `shell_tools::execute_shell`).
+pub fn befehl_betrifft_flux_umschalter(command: &str) -> bool {
+    command.contains(UMSCHALTER_KENNZEICHEN)
+}
 
 /// Der jüngste erkennbare Umschalter-Lauf.
 #[derive(Debug, Clone)]

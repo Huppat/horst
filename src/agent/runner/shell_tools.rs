@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tracing::info;
 
 use super::Runner;
+use crate::flux_lauf;
 use crate::safety;
 use crate::shell::manager::ShellManager;
 
@@ -14,6 +15,15 @@ use crate::shell::manager::ShellManager;
 /// Task endlos blockiert (z.B. bei versehentlicher Dauerschleife).
 const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 60;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 1200;
+
+/// Untergrenze für einen Umschalter-Lauf. Der Lauf muss bis zu seiner eigenen Fertigmeldung
+/// durchkommen, sonst bricht das Werkzeug ihn ab und antwortet mit „Zeitlimit überschritten —
+/// … im Hintergrund starten" — genau der Weg zurück in den Fehler, den die Zurückweisung unten
+/// sperrt. Gemessen am 9.11.2026: ein Lauf 2048×2048 mit 20 Steps 130 s (15:20:46 → 15:22:50),
+/// davon 24 s Server-Neustart. Die eigene Stillstandsuhr des Skripts (300 s ohne neue Logzeile)
+/// begrenzt einen echten Hänger von selbst, diese Zahl muss also nur das längste legitime
+/// Bild durchlassen (drei Bilder 2048×2048 in einem Lauf: ~480 s).
+const FLUX_UMSCHALTER_MIN_TIMEOUT_SECS: u64 = 600;
 
 /// Zeichen-Obergrenzen für Shell-Ausgaben (~8k Tokens gesamt bei 4 Zeichen/Token).
 /// Anfang und Ende bleiben erhalten — Fehlermeldungen (Compiler, Tests) stehen fast
@@ -247,6 +257,14 @@ impl Runner {
             .as_u64()
             .map(|v| v.clamp(1, MAX_SHELL_TIMEOUT_SECS))
             .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS);
+        // Ein Umschalter-Lauf läuft immer blockierend bis zu seiner Fertigmeldung — seine
+        // Zeit darf nicht am Wert des Modells hängen (9.11.2026: für eine Kette dreier Läufe
+        // standen 60 s da). Siehe die Begründung bei FLUX_UMSCHALTER_MIN_TIMEOUT_SECS.
+        let timeout_secs = if flux_lauf::befehl_betrifft_flux_umschalter(&command) {
+            timeout_secs.max(FLUX_UMSCHALTER_MIN_TIMEOUT_SECS)
+        } else {
+            timeout_secs
+        };
 
         let uses_sudo = safety::command_uses_sudo(&command);
 
@@ -273,6 +291,28 @@ impl Runner {
                 Unterordner nacheinander durchsuchen (z.B. erst 'find /home -iname ...', \
                 danach 'find /opt -iname ...' usw.), damit das System zwischendurch \
                 immer wieder frei wird."
+                .to_string();
+        }
+
+        // Der FLUX-Umschalter wird nie abgetrennt. Er stoppt denselben Text-Server, über den
+        // Horst denkt: ein abgetrennter Lauf heißt, dass die nächste Modell-Anfrage an einen
+        // Server geht, der gerade absichtlich nicht antwortet. Live am 9.11.2026, 15:22:50 —
+        // drei Läufe in einem `nohup … &`, Horsts Anfrage traf den Server eine Sekunde, bevor
+        // der zweite Lauf ihn abschoss; der Server meldete die Anfrage als fertig mit null
+        // generierten Token, und der Task endete mit der Leere-Meldung, obwohl die Bilder
+        // längst durchgerechnet waren. Richtiger Ablauf: ein blockierender Aufruf pro Bild,
+        // dazwischen eine Denk-Runde — das Skript kehrt erst zurück, wenn der Text-Server
+        // wieder läuft und `=== fertig ===` im Log steht.
+        if flux_lauf::befehl_betrifft_flux_umschalter(&command)
+            && crate::shell::manager::has_background_ampersand(&command)
+        {
+            return "FEHLER: Ein FLUX-Lauf wird nicht in den Hintergrund gestellt. Der \
+                Umschalter hält den Text-Server an, während er rechnet — in dieser Zeit ist \
+                auch Horst nicht erreichbar, und die nächste Anfrage ginge an einen Server, \
+                der gerade absichtlich nicht antwortet. Jeder Lauf bleibt blockierend, bis \
+                das Skript den Server wieder hochgefahren und '=== fertig ===' gemeldet hat: \
+                ein Aufruf, eine Denk-Runde, der nächste Aufruf mit dem nächsten Prompt. Kein \
+                '&' und kein 'nohup' daran."
                 .to_string();
         }
 
