@@ -113,6 +113,12 @@ pub enum BackendMsg {
     /// `Token` — die Oberfläche schreibt es in die Denk-Leiste, nie in die Antwort-Blase.
     /// Nur live: der Text wird nirgends gespeichert (siehe `ModelResponse::reasoning`).
     ReasoningDelta { id: String, text: String },
+    /// Horst stellt eine Modell-Anfrage zurück, weil ein FLUX-Lauf den Text-Server für die
+    /// Bildrechnung herunterfährt (`agent::runner::flux_warten`). `message` sagt, was der
+    /// Umschalter gerade meldet und wie lange schon — die Oberfläche füllt damit ihre
+    /// Denk-Leiste, statt den Task für einen Moment ohne jede Erklärung stehen zu lassen.
+    /// Nur live, nirgends gespeichert.
+    ServerWait { id: String, message: String },
     /// Tool-Calls vom LLM (vor der Genehmigung) — für Live-Monitoring.
     LlmToolCall { id: String, tool: String, arguments: String },
     ToolRequest { id: String, command: String, reason: String },

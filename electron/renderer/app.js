@@ -672,6 +672,17 @@ window.horst.onMessage((msg) => {
             maybeShowRetryFeedback(msg.retry_streak || 0);
             break;
 
+        case 'server_wait': {
+            // Horst stellt seine eigene Modell-Anfrage zurück, weil ein FLUX-Lauf den
+            // Text-Server für die Bildrechnung herunterfährt. Der Task läuft weiter, es
+            // wird nur eher angefragt — sichtbar wird, WAS der Umschalter gerade tut, in
+            // der Denk-Leiste und in derselben Zeile, nicht als neue Blase nach jeder Meldung.
+            showTyping();
+            const wartend = document.getElementById('typing');
+            if (wartend) wartend.querySelector('.thinking-text').textContent = msg.message;
+            break;
+        }
+
         case 'tool_request':
             // Diese Runde ruft ein Werkzeug auf — sie wird sicher nicht mehr retried,
             // also darf der gepufferte Text (die Ankündigung vor dem Aufruf) jetzt

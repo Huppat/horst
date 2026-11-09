@@ -294,6 +294,25 @@ impl LlmClient {
             .unwrap_or(false)
     }
 
+    /// Antwortet der Modell-Server gerade auf `/health`?
+    ///
+    /// Nur für die FLUX-Warteschleife gebraucht (`agent::runner::flux_warten`): ein
+    /// FLUX-Lauf fährt genau diesen Server für die Bildrechnung herunter, und ob er noch
+    /// unten ist, entscheidet, ob gewartet wird. Kurze Frist — ein Server, der gerade
+    /// hochfährt, nimmt Verbindungen an, bevor er fertig ist, und eine Anfrage ohne Frist
+    /// würde dann hängen statt abbrechen.
+    pub async fn server_erreichenbar(&self) -> bool {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::api::health::check(&self.api_url, &self.network_policy),
+        )
+        .await
+        {
+            Ok(Ok(_)) => true,
+            _ => false,
+        }
+    }
+
     /// Eine vom Parser abgelehnte Modellantwort in eine eigene Debug-Datei schreiben
     /// (wird vom Runner am Reject-Punkt aufgerufen).
     pub fn dump_invalid_response(&self, response_debug: &str) {

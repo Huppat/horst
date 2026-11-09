@@ -6,6 +6,7 @@ mod conversation;
 mod dbus;
 mod dbus_service;
 mod einrichtung;
+mod flux_lauf;
 mod flux_umschalter;
 mod fs;
 mod gui;

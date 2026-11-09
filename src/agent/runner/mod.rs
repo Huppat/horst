@@ -6,6 +6,7 @@
 /// shell_tools) als weitere `impl Runner`-Blöcke.
 
 mod action_tracker;
+mod flux_warten;
 mod fs_tools;
 mod gui_tools;
 mod interaction_tools;
@@ -2315,6 +2316,10 @@ impl Runner {
             .find(|m| m.role == "user")
             .and_then(|m| m.content.as_deref())
             .and_then(|text| crate::api::vision::build_inline_image_content(&self.workspace, text));
+        // Ein FLUX-Lauf, der den Text-Server für die Bildrechnung herunterfährt, wird hier
+        // abgewartet — sonst geht diese Anfrage an einen Server, der gerade absichtlich
+        // nicht antwortet (siehe `flux_warten`).
+        self.warten_auf_flux_lauf().await;
         let result = self
             .client
             .chat_with_tools_and_image(messages, tools.to_vec(), None, Some(&on_token), Some(&on_reasoning), image_override.clone())
