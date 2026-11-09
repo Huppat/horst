@@ -49,19 +49,19 @@ MASCHINE_SERVER=""          # der Text-Server: /usr/bin/llama-server bzw. ~/.loc
 MASCHINE_PORT=8080          # bleibt 8080 (Horsts Sonde steht darauf)
 MASCHINE_MODELLORDNER=""    # der Ordner, in dem die FLUX-Ordner liegen
 MASCHINE_SD_CLI=""          # das sd-cli dieses Rechners — gebaut oder gefunden
-MASCHINE_FLUX_ORDNER=""     # der FLUX-Ordner dieser Fassung (flux-3-image-klein/ oder flux-2-klein-9b/)
+MASCHINE_FLUX_ORDNER=""     # der FLUX-Ordner dieser Fassung (flux-2-klein-9b/ oder flux-3-image-klein/)
 MASCHINE_FLUX_DIFFUSION=""  # die Diffusionsdatei, wie sie auf diesem Rechner liegt
 MASCHINE_FLUX_ENCODER=""    # der Textencoder, wie er auf diesem Rechner liegt
 MASCHINE_FLUX_MMPROJ=""     # das Vision-Stück zum Textencoder (leer: keins — FLUX.2 hat keines)
-MASCHINE_FLUX_VAE=""        # die VAE (FLUX.3 benutzt dieselbe VAE wie FLUX.2)
-MASCHINE_FLUX_SCHRITTE=16   # Standardschritte dieser Fassung: FLUX.3 destilliert 16, FLUX.2 12
-MASCHINE_FLUX_MASSVIELE=16  # Bildmaße nur als Vielfache davon: FLUX.3 16, FLUX.2 8
+MASCHINE_FLUX_VAE=""        # die VAE (beide Fassungen benutzen dieselbe VAE)
+MASCHINE_FLUX_SCHRITTE=12   # Standardschritte dieser Fassung: FLUX.2 12, FLUX.3 destilliert 16
+MASCHINE_FLUX_MASSVIELE=8   # Bildmaße nur als Vielfache davon: FLUX.2 8, FLUX.3 16
 MASCHINE_STARTBEFEHL=""     # der Befehl des Servers, der beim Einrichten auf dem Port bediente
 
 # Bild-Ausgabe ist immer dieser Ordner — nie der Modellordner.
 FLUX_DIR="$HOME/Bilder/KI/flux"
 
-# Die FLUX-Modelle liegen im Unterordner flux-3-image-klein/ (FLUX.2: flux-2-klein-9b/),
+# Die FLUX-Modelle liegen im Unterordner flux-2-klein-9b/ (FLUX.3: flux-3-image-klein/),
 # nicht flach im Modellordner: flach abgelegt würde die Einrichtungsroutine beim nächsten
 # Lauf ein Bildmodell als Sprachmodell anbieten (sie sammelt *.gguf nur in der obersten
 # Ordnerstufe). Innerhalb dieses Ordners liegt die Diffusion flach.
@@ -85,7 +85,7 @@ STATUS="$RUN_DIR/status.txt"
 # Die Optionsnamen sind dieselben wie bei sd-cli, es gibt keine eigenen Namen dafür.
 # Der Prompt ist das einzige freie Argument und kommt immer zuerst.
 ANZAHL=1
-STEPS=${MASCHINE_FLUX_SCHRITTE:-16}   # die Fassung dieser Maschine entscheidet
+STEPS=${MASCHINE_FLUX_SCHRITTE:-12}   # die Fassung dieser Maschine entscheidet
 WIDTH=1024
 HEIGHT=1024
 IMG_NAME=""
@@ -104,7 +104,7 @@ Benutzung:
 
   -b, --batch-count N   Anzahl Bilder in EINEM Lauf (Standard: 1)
       --steps N         Rechenschritte pro Bild (Standard: die Fassung dieser Maschine —
-                        16 bei FLUX.3 Image Klein, 12 bei FLUX.2 klein)
+                        12 bei FLUX.2 klein, 16 bei FLUX.3 Image Klein)
   -W, --width N         Bildbreite in Pixeln (Standard: 1024)
   -H, --height N        Bildhöhe in Pixeln (Standard: 1024)
   -o, --output NAME     Dateiname ohne Pfad, ohne .png (Standard: flux-<hhmmss>.png)
@@ -202,12 +202,12 @@ else
   BASISNAME+=("${IMG_NAME%.png}")
 fi
 
-# Bildmaße als Vielfache der Fassung: FLUX.3 Image Klein nimmt nur Vielfache von 16
-# (Rezept flux3-klein im stable-diffusion.cpp-Zweig), FLUX.2 klein nimmt Vielfache von 8.
+# Bildmaße als Vielfache der Fassung: FLUX.2 klein nimmt Vielfache von 8, FLUX.3 Image
+# Klein nimmt nur Vielfache von 16 (Rezept flux3-klein im stable-diffusion.cpp-Zweig).
 # Eine bestellte 1080 wird auf das nächste Vielfache gerückt — und es wird gesagt, dass
 # sie gerückt ist, statt stillschweigend ein anderes Bild zu liefern.
-VIEL=${MASCHINE_FLUX_MASSVIELE:-16}
-case "$VIEL" in ''|*[!0-9]*) VIEL=16 ;; esac
+VIEL=${MASCHINE_FLUX_MASSVIELE:-8}
+case "$VIEL" in ''|*[!0-9]*) VIEL=8 ;; esac
 for z in WIDTH HEIGHT; do
   GERUECKT=$(awk -v w="${!z}" -v v="$VIEL" 'BEGIN{r=int(w/v+0.5)*v; if(r<v)r=v; printf "%d", r}')
   if [ "$GERUECKT" != "${!z}" ]; then
@@ -280,8 +280,10 @@ SERVER_WARTEN_TAKT=2
 # Zum Vergleich, wie lange ein Lauf voraussichtlich braucht. Gemessen am 8. November 2026 mit
 # FLUX.3 Klein (Diffusion Q6_K + Qwen3VL-4B Q8_0) auf dieser Maschine (RTX 4070 SUPER, 12 GiB):
 #   1024x1024:  3 Bilder 16 Steps =  42 s      2048x2048:  3 Bilder 16 Steps = 204 s
-# Zum Vergleich dieselben drei Bilder mit der alten FLUX.2-Bestückung (12 Steps): 62 s bzw.
-# 260 s — FLUX.3 ist also schneller, obwohl es MEHR Schritte macht (16 statt 12).
+# Dieselben drei Bilder mit FLUX.2 klein (12 Steps, Standard seit 9.11.2026): 62 s bzw. 260 s —
+# FLUX.3 war also schneller, obwohl es MEHR Schritte machte (16 statt 12): 3,7-3,8 s je Step
+# gegen 6,2-6,3 s, weil FLUX.2 7,5 GB Diffusionsmodell über die Karte schiebt statt 4,6 GB.
+# Achtung: die Formel unten ist mit den FLUX.3-Zahlen gerechnet und sagt für FLUX.2 zu wenig.
 # Grundlast (Modelladen + Textencoder, hier ~7 s) läuft pro Stapel nur EIN Mal, darum skaliert
 # nur der Step-Anteil mit Bildanzahl und Pixelzahl - und der skaliert NICHT proportional:
 # vierfache Pixelzahl kostet das ~4,9-Fache, nicht das Vierfache: die Aufmerksamkeit im Modell

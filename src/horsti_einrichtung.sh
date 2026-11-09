@@ -823,12 +823,14 @@ antworten_eintrag() {   # $1 = Schlüssel, $2 = Wert
     mv "$behelff" "$datei"
 }
 
-# ── Bild-Erzeugung (FLUX.3) ──────────────────────────────────────────────────────
-# Standard ist FLUX.3 Image Klein (destilliert): Diffusionsmodell Q6_K, Textencoder
-# Qwen3-VL 4B in Q8_0 samt Vision-Stück (mmproj), dazu die VAE — FLUX.3 benutzt
-# dieselbe VAE wie FLUX.2 (docs/flux3.md im stable-diffusion.cpp-Zweig, Stand 8.11.2026).
-# FLUX.2 bleibt, wo es liegt: es wird weder gelöscht noch überschrieben, und eine
-# gefundene FLUX.2-Bestückung kann weiterbenutzt werden (Fassung flux2).
+# ── Bild-Erzeugung (FLUX.2) ──────────────────────────────────────────────────────
+# Standard ist FLUX.2 klein: Diffusionsmodell Q6_K, Textencoder Qwen-3-8B, dazu die VAE.
+# FLUX.3 Image Klein (destilliert, Qwen3-VL 4B in Q8_0 samt Vision-Stück) wird nur noch
+# genommen, wenn die Antwortdatei ausdrücklich `flux_fassung=flux3` sagt — von selbst
+# wird diese Fassung nicht mehr gewählt. Der Nutzer will FLUX.3 für Bilder nicht
+# (9.11.2026: zu bröselig, Gelbstich); was auf einem Rechner schon an FLUX.3 liegt,
+# bleibt liegen, es wird weder gelöscht noch überschrieben. Beide Fassungen benutzen
+# dieselbe VAE (docs/flux3.md im stable-diffusion.cpp-Zweig, Stand 8.11.2026).
 #
 # Für die Bild-Erzeugung gibt es kein Arch-Paket — in der Paketquelle liefern
 # stable-diffusion, diffusion und sd-cli jeweils 0 Treffer. Gebaut wird aber nur,
@@ -888,8 +890,8 @@ flux_modell_ordner() {   # nimmt FLUX_FASSUNG und den Grundordner
     local grund
     grund=$(flux_modelle_grund)
     case "$FLUX_FASSUNG" in
-        flux2) printf '%s/flux-2-klein-9b\n' "$grund" ;;
-        *)     printf '%s/flux-3-image-klein\n' "$grund" ;;
+        flux3) printf '%s/flux-3-image-klein\n' "$grund" ;;
+        *)     printf '%s/flux-2-klein-9b\n' "$grund" ;;
     esac
 }
 
@@ -920,16 +922,13 @@ flux_bau_pakete() {   # nimmt die globale KARTE
 # Die Größen sind gemessen (Huggingface-Abfrage am 8.11.2026), nicht geschätzt. Das
 # Suchmuster nimmt auch eine andere Güte desselben Modells, die schon auf dem Rechner
 # liegt — ein anderes Modell nimmt es nicht: FLUX.3 rechnet mit Qwen3-VL, FLUX.2 mit
-# dem Qwen-3-8B-Encoder. Die FLUX.2-Adressen bleiben stehen, weil die Fassung weiter
-# benutzt werden kann, wo sie schon liegt.
+# dem Qwen-3-8B-Encoder. FLUX.2 ist der Standard-Arm (unten, als *), die FLUX.3-Adressen
+# bleiben stehen, weil die Fassung ausdrücklich weiterbenutzt werden kann, wo sie schon
+# liegt — genommen wird sie nur bei `flux_fassung=flux3`.
 flux_rollen() {   # nimmt FLUX_FASSUNG
     local grund="https://huggingface.co"
     case "$FLUX_FASSUNG" in
-        flux2)
-            printf 'diffusion||flux-2-klein-9b-*.gguf|%s/unsloth/FLUX.2-klein-9B-GGUF/resolve/main/flux-2-klein-9b-Q6_K.gguf|7865162016\n' "$grund"
-            printf 'encoder|text_encoders|qwen_3_8b*.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors|8664848742\n' "$grund"
-            printf 'vae|vae|flux2-vae.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors|336211292\n' "$grund" ;;
-        *)
+        flux3)
             printf 'diffusion||flux3-image-klein-*.gguf|%s/leejet/flux-3-image-klein-GGUF/resolve/main/flux3-image-klein-Q6_K.gguf|4874083520\n' "$grund"
             printf 'encoder|text_encoders|Qwen3VL-4B-Instruct-*.gguf|%s/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q8_0.gguf|4280406144\n' "$grund"
             printf 'mmproj|text_encoders|mmproj-Qwen3VL-4B-*.gguf|%s/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-4B-Instruct-F16.gguf|836180256\n' "$grund"
@@ -937,18 +936,23 @@ flux_rollen() {   # nimmt FLUX_FASSUNG
             # bei black-forest-labs ist lizanzpflichtig (401 ohne Zugang) — Comfy-Org liefert
             # dieselbe Datei frei.
             printf 'vae|vae|flux2-vae.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors|336211292\n' "$grund" ;;
+        *)  # Standard: FLUX.2 klein
+            printf 'diffusion||flux-2-klein-9b-*.gguf|%s/unsloth/FLUX.2-klein-9B-GGUF/resolve/main/flux-2-klein-9b-Q6_K.gguf|7865162016\n' "$grund"
+            printf 'encoder|text_encoders|qwen_3_8b*.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors|8664848742\n' "$grund"
+            printf 'vae|vae|flux2-vae.safetensors|%s/Comfy-Org/flux2-klein-9B/resolve/main/split_files/vae/flux2-vae.safetensors|336211292\n' "$grund" ;;
     esac
 }
 
-# FLUX.3 Image Klein ist destilliert: 16 Schritte bei cfg 1,0, Bildmaße nur als
-# Vielfache von 16 (Rezept flux3-klein im stable-diffusion.cpp-Zweig). FLUX.2 klein
-# bleibt bei dem, was auf diesem Rechner geprüft ist: 12 Schritte, Vielfache von 8.
+# FLUX.2 klein bleibt bei dem, was auf diesem Rechner geprüft ist: 12 Schritte, Vielfache
+# von 8 — das ist der Standard, auch für einen Rechner, der nichts anderes bestellt.
+# FLUX.3 Image Klein ist destilliert: 16 Schritte bei cfg 1,0, Bildmaße nur als Vielfache
+# von 16 (Rezept flux3-klein im stable-diffusion.cpp-Zweig) — nur bei ausdrücklichem Wunsch.
 flux_fassung_setzen() {   # nimmt FLUX_FASSUNG, setzt FLUX_SCHRITTE FLUX_MASSVIELE
     local zusatz=""
     case "$FLUX_FASSUNG" in
-        flux2) FLUX_FASSUNG=flux2 FLUX_SCHRITTE=12 FLUX_MASSVIELE=8 ;;
-        *)     FLUX_FASSUNG=flux3 FLUX_SCHRITTE=16 FLUX_MASSVIELE=16
+        flux3) FLUX_FASSUNG=flux3 FLUX_SCHRITTE=16 FLUX_MASSVIELE=16
                zusatz=" samt Vision-Stück (mmproj)" ;;
+        *)     FLUX_FASSUNG=flux2 FLUX_SCHRITTE=12 FLUX_MASSVIELE=8 ;;
     esac
     printf 'FLUX-Fassung %s: Diffusion, Textencoder%s und VAE — %s Schritte, Bildmaße als Vielfache von %s.\n' \
         "$FLUX_FASSUNG" "$zusatz" "$FLUX_SCHRITTE" "$FLUX_MASSVIELE"
@@ -1312,19 +1316,9 @@ bild_einrichten() {
         return 1
     fi
     # Eine Fassung ist nur dann eine Fassung, wenn alle ihre Bauteile benannt sind.
-    # FLUX.2 kommt nur in Frage, wo seine Modelle wirklich liegen — sonst wird auf
-    # den Standard FLUX.3 umgestellt, dessen Bauteile geladen werden können.
-    if [ "$FLUX_FASSUNG" = flux2 ] &&
-       { [ -z "$FLUX_PFAD_diffusion" ] || [ -z "$FLUX_PFAD_encoder" ] || [ -z "$FLUX_PFAD_vae" ]; }; then
-        printf 'FLUX.2 liegt hier nicht vollständig — es wird auf FLUX.3 umgestellt.\n'
-        FLUX_FASSUNG=flux3
-        flux_fassung_setzen
-        flux_modelle_suchen "$(flux_modell_ordner)" || true
-        if ! flux_modelle_laden "$(flux_modell_ordner)"; then
-            BILD_ENTSCHEID=fehlgeschlagen
-            return 1
-        fi
-    fi
+    # Ein unvollständiges FLUX.2 wird nicht still auf FLUX.3 umgestellt: die bestellte
+    # Fassung bleibt die bestellte, und die Prüfung darunter sagt, was fehlt. Wer FLUX.3
+    # haben will, bestellt ihn in der Antwortdatei (flux_fassung=flux3).
     if [ -z "$FLUX_PFAD_diffusion" ] || [ -z "$FLUX_PFAD_encoder" ] || [ -z "$FLUX_PFAD_vae" ]; then
         printf 'Die FLUX-Bauteile sind nicht alle zusammengekommen — Diffusion, Textencoder und VAE müssen benannt sein.\n'
         BILD_ENTSCHEID=fehlgeschlagen

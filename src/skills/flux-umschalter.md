@@ -13,12 +13,18 @@ danach in jedem Fall wieder gestartet, auch wenn das Bild fehlgeschlagen ist.
 
 ## Welche Fassung hier rechnet
 
-`~/.local/share/horsti/flux_eingerichtet.json` sagt es — auf diesem Rechner **FLUX.3 Klein**:
-16 Schritte, Maße als Vielfache von 16, die VAE wird von der FLUX.2-Bestückung mitbenutzt.
+`~/.local/share/horsti/flux_eingerichtet.json` sagt es — auf diesem Rechner **FLUX.2 klein**
+(umgestellt am 9.11.2026): 12 Schritte, Maße als Vielfache von 8, kein eigenes Vision-Stück.
 Das Skript liest das aus seinem eigenen Maschinenblock, `--steps`, `-W` und `-H` müssen nicht
 erfunden werden; ein bestelltes Maß wird auf das Vielfache dieser Maschine gerückt und die
-Verschiebung gemeldet. Die Formel und die Zeit-Tabelle unten sind mit dieser Fassung gemessen;
-FLUX.2 klein rechnet fast doppelt so lang, siehe die Aufschlüsselung weiter unten.
+Verschiebung gemeldet.
+
+**FLUX.3 ist hier nicht mehr im Gebrauch** — der Nutzer will diese Fassung für Bilder nicht. Was
+an FLUX.3 auf der Festplatte liegt, bleibt liegen und wird nicht angefasst; genommen wird die
+Fassung nur, wenn die Antwortdatei der Einrichtung ausdrücklich `flux_fassung=flux3` sagt. FLUX.2
+rechnet fast doppelt so lang wie FLUX.3 und braucht deutlich mehr Speicher — bekannt und gewollt.
+Die Formel oben und die erste Zeit-Tabelle unten sind mit FLUX.3 gemessen und sagen für FLUX.2
+**zu wenig**; die FLUX.2-Zahlen stehen bei der Aufschlüsselung.
 
 ## Aufruf
 
@@ -31,9 +37,10 @@ Die 85 sind Server stoppen (26 s), Neustart bis zur Meldung des Modells und Puff
 zählen **ein** Mal pro Umschalt-Vorgang, gleich wie viele Prompte darin stecken. Der
 Step-Anteil zählt je Prompt, denn der Textencoder läuft pro Prompt neu. Die Pixelzahl geht
 **nicht** einfach linear ein: vierfache Pixelzahl kostet das ~4,9-Fache an Zeit. Standard
-(1 Bild, 16 Steps, 1024×1024) → 105, mit **120** gut bedient. Drei Bilder in 1024×1024 →
-**130** (gemessen 109). Drei Bilder in 2048×2048 → **309** (gemessen 270), mit **340** gut
-bedient. Drei Prompte zu je einem Bild in 1024×1024 → 3 × 20 + 85 = **145**. Der Standard
+(1 Bild, 12 Steps, 1024×1024) → 102, mit **120** gut bedient. Drei Bilder in 1024×1024 →
+**121** (gemessen 127 für den ganzen Lauf). Drei Bilder in 2048×2048 → **255**, was für FLUX.2
+**zu niedrig** ist: gemessen sind dort 260 s reine Bildrechnung, mit Umschalten also ~330 —
+lieber **340** rechnen. Drei Prompte zu je einem Bild in 1024×1024 → 3 × 20 + 85 = **145**. Der Standard
 von 60 Sekunden bricht den Lauf mitten im Bild ab. Das Skript selbst hat keine Frist mehr —
 es kommt zurück, wenn FLUX fertig gemeldet hat, und der Server wird erst freigegeben, wenn
 sd-cli wirklich weg ist und sein Modell wieder meldet.
@@ -64,7 +71,7 @@ Die Optionsnamen sind **dieselben wie bei `sd-cli`** — es gibt keine eigenen N
 | Option | Standard |
 |---|---|
 | `-b`, `--batch-count N` | 1 Bild |
-| `--steps N` | die Fassung dieser Maschine — hier 16 |
+| `--steps N` | die Fassung dieser Maschine — hier 12 |
 | `-W`, `--width` und `-H`, `--height` | 1024 und 1024 |
 | `-o`, `--output NAME` | `flux-<uhrzeit>`, ohne Pfad |
 | `-i`, `--init-img BILD` | keine Vorlage (dann nur Text-zu-Bild) |
@@ -131,7 +138,8 @@ ganzen Vorgang zu wiederholen — nachfragen, was mit dem einen anders gemeint w
 
 ## Gemessene Zeiten
 
-Gemessen am 8. November 2026 mit FLUX.3 Klein auf dieser Maschine (RTX 4070 SUPER, 12 GiB):
+Gemessen am 8. November 2026 mit FLUX.3 Klein auf dieser Maschine (RTX 4070 SUPER, 12 GiB) —
+diese Fassung wird hier nicht mehr benutzt, die Zahlen gelten nur zum Vergleich:
 
 | | |
 |---|---|
@@ -142,12 +150,16 @@ Gemessen am 8. November 2026 mit FLUX.3 Klein auf dieser Maschine (RTX 4070 SUPE
 | **ein Lauf mit 3 Bildern in 1024x1024** | **109 s** |
 | **ein Lauf mit 3 Bildern in 2048x2048** | **270 s** |
 
+Dasselbe mit **FLUX.2 klein (12 Steps, die Fassung dieses Rechners)**: 62 s bzw. 260 s reine
+Bildrechnung, 127 s für den ganzen Lauf mit drei Bildern in 1024×1024, ~150 s für ein einzelnes
+Bild in 2048×2048 mit 20 Steps. FLUX.2 braucht 6,2-6,3 s je Step gegen 3,7-3,8 s bei FLUX.3,
+weil es 7,5 GB Diffusionsmodell über die Karte schiebt statt 4,6 GB.
+
 Aufgeschlüsselt gemessen am 9. November 2026, sechs **getrennte** Läufe mit FLUX.2 klein
 (2048×2048, 20 Steps, je ein Bild): 1280 s insgesamt — 720 s Bildrechnung, 217 s für sechsmal
 umschalten, 343 s Denken zwischen den Läufen. Ein Umschalt-Vorgang mit sechs Prompt-Dateien
 rechnet dieselben 720 s Bildrechnung, aber einmal umschalten und Denken nur vor und nach dem
-ganzen Vorgang. FLUX.2 klein ist dabei fast doppelt so langsam wie FLUX.3 klein (6,2-6,3 s je
-Step gegenüber 3,7-3,8 s), weil es 7,5 GB Diffusionsmodell über die Karte schiebt statt 4,6 GB.
+ganzen Vorgang.
 
 Sag dem Nutzer vor dem Aufruf in einer Meldung, dass es ein paar Minuten dauert und du in der
 Zeit nicht antworten kannst — bei mehreren Prompten sag auch, wie viele Bilder es werden.
