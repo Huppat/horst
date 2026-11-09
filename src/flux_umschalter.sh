@@ -267,14 +267,20 @@ server_children() {
 free_vram_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null; }
 free_ram_mib() { free -m 2>/dev/null | awk 'NR==2{print $7}'; }
 
+# Wie lange ein Prozess auf SIGINT antworten darf, bevor SIGTERM kommt. Gemessen am 9.11.2026
+# in zwei Läufen (00:08 und 12:03): Strata hat beide Male auf SIGINT nicht reagiert und ist
+# erst durch SIGTERM aufgehört — die vollen 20 Sekunden waren untätig. 5 Sekunden bleiben für
+# den Fall, dass ein Prozess doch höflich geht.
+SIGINT_FRIST_SEKUNDEN=5
+
 # Ein Prozess wird immer auf dieselbe Art beendet: erst das höfliche Signal, dann
-# SIGTERM, zuletzt SIGKILL. llama-server und Strata fahren beide geordnet herunter,
-# wenn man ihnen Zeit gibt — und beide halten die Grafikkarte, bis sie weg sind.
+# SIGTERM, zuletzt SIGKILL. Beide halten die Grafikkarte, bis sie weg sind — wie lange
+# „Zeit geben" heißt, steht in SIGINT_FRIST_SEKUNDEN.
 beende_pid() {   # $1 = PID, $2 = Name für die Meldungen
   local pid=$1 name=$2 i
   log "$name PID $pid: SIGINT"
   kill -INT "$pid" 2>/dev/null
-  for i in $(seq 1 20); do
+  for i in $(seq 1 "$SIGINT_FRIST_SEKUNDEN"); do
     sleep 1
     if ! kill -0 "$pid" 2>/dev/null; then
       log "$name nach ${i}s beendet (SIGINT hat genügt)"
@@ -282,7 +288,7 @@ beende_pid() {   # $1 = PID, $2 = Name für die Meldungen
     fi
   done
 
-  log "nach 20s noch am Laufen -> SIGTERM"
+  log "nach ${SIGINT_FRIST_SEKUNDEN}s noch am Laufen -> SIGTERM"
   kill -TERM "$pid" 2>/dev/null
   for i in $(seq 1 15); do
     sleep 1
