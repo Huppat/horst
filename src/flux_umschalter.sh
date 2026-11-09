@@ -11,6 +11,18 @@
 #         --strength N      Wie stark die Vorlage verändert wird, 0.0 bis 1.0 (Standard 0.75)
 #   Details: ./flux-umschalter.sh --help
 #
+# Mehrere Prompts in EINEM Umschalt-Vorgang — der Text-Server hält dabei nur EIN Mal an
+# und kommt nur EIN Mal zurück, gleich ob ein Bild oder sechs gerechnet werden:
+#   ./flux-umschalter.sh --prompt-file suedsee-draufsicht.txt --prompt-file suedsee-seitlich.txt [--steps N] [-W N] [-H N]
+#     --prompt-file DATEI   eine Datei mit GENAU EINEM Prompt. Die Option darf wiederholt
+#                           werden; pro Datei gibt es EINEN sd-cli-Durchgang. Der Ausgabename
+#                           kommt aus dem Dateinamen: suedsee-draufsicht.txt -> suedsee-draufsicht.png
+#     Achtung: HIER ist die Option wiederholbar. sd-cli selbst nimmt mit seinem eigenen
+#     --prompt-file genau eine Datei und genau einen Prompt — die Dateien liest dieses Skript.
+#
+# Es wird nichts gelöscht und nichts überschrieben: ein Bild, das einmal erzeugt ist, bleibt
+# stehen. Ist ein Name schon vergeben, wird durchgezählt (basis-2.png) und das gesagt.
+#
 # Bewusst KEIN "set -e": Strata soll in jedem Fall wieder laufen, auch wenn FLUX
 # zwischendurch fehlschlägt. Ein kaputtes Bild ist verkraftbar, ein toter Server nicht.
 #
@@ -77,7 +89,10 @@ STEPS=${MASCHINE_FLUX_SCHRITTE:-16}   # die Fassung dieser Maschine entscheidet
 WIDTH=1024
 HEIGHT=1024
 IMG_NAME=""
+IMG_PATH=""           # wird pro Durchgang gesetzt (name_vergeben); leer, bis einer läuft
+IMG_NAME_GESETZT=0    # -o/--output wurde genannt (mit --prompt-file ist das nicht erlaubt)
 PROMPT=""
+PROMPT_DATEIEN=()     # --prompt-file, so oft genannt — pro Datei EIN Durchgang
 INIT_IMG=""
 STRENGTH=""
 VORLAGEN_MASS=""
@@ -99,7 +114,17 @@ Benutzung:
                         unverändert, 1.0 = völlig neu. Standard 0.75, passend ist oft
                         0.45 bis 0.75. Ohne --init-img wird --strength ignoriert.
 
+  --prompt-file DATEI   Datei mit GENAU EINEM Prompt. Darf wiederholt werden: eine Datei
+                        pro Bild-Idee. Pro Datei wird EIN sd-cli-Durchgang gerechnet, der
+                        Text-Server hält für alle Durchgänge zusammen nur EIN Mal an. Der
+                        Ausgabename kommt aus dem Dateinamen (suedsee-draufsicht.txt wird
+                        zu suedsee-draufsicht.png), deshalb ist --output mit --prompt-file
+                        nicht erlaubt. Ein freier Prompt und --prompt-file zusammen sind
+                        ebenfalls nicht erlaubt.
+
 Ausgabe immer nach ~/Bilder/KI/flux. Kein '%' im Prompt und kein '%' im Dateinamen.
+Es wird nichts gelöscht und nichts überschrieben: ist der Name schon da, wird durchgezählt
+(basis-2.png) und das gemeldet.
 EOF
 }
 
@@ -108,7 +133,7 @@ while [ $# -gt 0 ]; do
   # bash lehnt "shift 2" bei nur einem Restargument ab und verändert $# nicht, die
   # Schleife würde endlos am selben Optionsnamen drehen. Darum vorher abbrechen.
   case "$1" in
-    -b|--batch-count|--steps|-W|--width|-H|--height|-o|--output|-i|--init-img|--strength)
+    -b|--batch-count|--steps|-W|--width|-H|--height|-o|--output|-i|--init-img|--strength|--prompt-file)
       [ "$#" -ge 2 ] || { echo "Option $1 braucht einen Wert." >&2; usage >&2; exit 1; } ;;
   esac
   case "$1" in
@@ -116,9 +141,10 @@ while [ $# -gt 0 ]; do
     --steps)          STEPS="${2:-}";    shift 2 ;;
     -W|--width)       WIDTH="${2:-}";    shift 2 ;;
     -H|--height)      HEIGHT="${2:-}";   shift 2 ;;
-    -o|--output)      IMG_NAME="${2:-}"; shift 2 ;;
+    -o|--output)      IMG_NAME="${2:-}"; IMG_NAME_GESETZT=1; shift 2 ;;
     -i|--init-img)    INIT_IMG="${2:-}"; shift 2 ;;
     --strength)       STRENGTH="${2:-}"; shift 2 ;;
+    --prompt-file)    PROMPT_DATEIEN+=("${2:-}"); shift 2 ;;
     -h|--help)        usage; exit 0 ;;
     -*)               echo "unbekannte Option: $1" >&2; usage >&2; exit 1 ;;
     *)                if [ -z "$PROMPT" ]; then PROMPT="$1"; shift
@@ -126,13 +152,55 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -z "$PROMPT" ]; then usage >&2; exit 1; fi
-case "$PROMPT" in *%*) echo "Prompt darf kein '%' enthalten (sd-cli deutet %d als Nummer)." >&2; exit 1 ;; esac
+# --- Prompte ----------------------------------------------------------------------
+# Ein freier Prompt wie immer, oder mehrere Prompt-Dateien (--prompt-file wiederholt).
+# Beides zusammen geht nicht: dann steht nicht fest, was gerechnet werden soll.
+if [ "${#PROMPT_DATEIEN[@]}" -gt 0 ]; then
+  if [ -n "$PROMPT" ]; then
+    echo "Prompt und --prompt-file zusammen — entscheid dich für eines von beiden." >&2; exit 1
+  fi
+  if [ "$IMG_NAME_GESETZT" = 1 ]; then
+    echo "-o/--output ist mit --prompt-file nicht erlaubt: der Name kommt aus dem Dateinamen der Prompt-Datei." >&2; exit 1
+  fi
+elif [ -z "$PROMPT" ]; then
+  usage >&2; exit 1
+fi
+
 for z in ANZAHL STEPS WIDTH HEIGHT; do
   case "${!z}" in ''|*[!0-9]*) echo "$z ist keine Zahl: '${!z}'" >&2; exit 1 ;; esac
 done
 [ "$ANZAHL" -lt 1 ] && ANZAHL=1
 [ "$ANZAHL" -gt 6 ] && { echo "--batch-count über 6 wird nicht unterstützt." >&2; exit 1; }
+
+# Die Durchgänge, fertig gelesen, BEVOR der Text-Server gestoppt wird: eine fehlende oder
+# leere Prompt-Datei darf den Server nicht grundlos für eine halbe Minute abschalten.
+# PROMPT_TEXT ist, was sd-cli bekommt; BASISNAME ist der Ausgabename ohne Endung. Bei
+# Prompt-Dateien kommt der Name aus dem Dateinamen — suedsee-draufsicht.txt wird zu
+# suedsee-draufsicht.png.
+PROMPT_TEXT=()
+BASISNAME=()
+if [ "${#PROMPT_DATEIEN[@]}" -gt 0 ]; then
+  for datei in "${PROMPT_DATEIEN[@]}"; do
+    [ -f "$datei" ] || { echo "Prompt-Datei nicht gefunden: '$datei'" >&2; exit 1; }
+    text="$(cat "$datei" 2>/dev/null)"
+    [ -n "$text" ] || { echo "Prompt-Datei ist leer: '$datei'" >&2; exit 1; }
+    case "$text" in *%*) echo "Prompt darf kein '%' enthalten (sd-cli deutet %d als Nummer): '$datei'" >&2; exit 1 ;; esac
+    bn="$(basename "$datei")"; bn="${bn%.*}"
+    case "$bn" in ''|*%*) echo "aus dem Dateinamen lässt sich kein brauchbarer Name bilden: '$datei'" >&2; exit 1 ;; esac
+    for schon in "${BASISNAME[@]}"; do
+      [ "$schon" = "$bn" ] && { echo "zwei Prompt-Dateien mit demselben Namen: '$datei' — ihre Bilder würden auf dieselbe Datei zielen." >&2; exit 1; }
+    done
+    PROMPT_TEXT+=("$text")
+    BASISNAME+=("$bn")
+  done
+else
+  case "$PROMPT" in *%*) echo "Prompt darf kein '%' enthalten (sd-cli deutet %d als Nummer)." >&2; exit 1 ;; esac
+  [ -z "$IMG_NAME" ] && IMG_NAME="flux-$(date +%H%M%S).png"
+  case "$IMG_NAME" in *%*) echo "Dateiname darf kein '%' enthalten." >&2; exit 1 ;; esac
+  case "$IMG_NAME" in *.png) ;; *) IMG_NAME="$IMG_NAME.png" ;; esac
+  PROMPT_TEXT+=("$PROMPT")
+  BASISNAME+=("${IMG_NAME%.png}")
+fi
 
 # Bildmaße als Vielfache der Fassung: FLUX.3 Image Klein nimmt nur Vielfache von 16
 # (Rezept flux3-klein im stable-diffusion.cpp-Zweig), FLUX.2 klein nimmt Vielfache von 8.
@@ -190,10 +258,10 @@ else
   STRENGTH=""
 fi
 
-[ -z "$IMG_NAME" ] && IMG_NAME="flux-$(date +%H%M%S).png"
-case "$IMG_NAME" in *%*) echo "Dateiname darf kein '%' enthalten." >&2; exit 1 ;; esac
-case "$IMG_NAME" in *.png) ;; *) IMG_NAME="$IMG_NAME.png" ;; esac
-IMG_PATH="$FLUX_DIR/$IMG_NAME"
+# Der Ausgabename wird erst pro Durchgang gesetzt (name_vergeben weiter unten): bei mehreren
+# Prompt-Dateien bringt jeder Durchgang seinen eigenen Namen aus der Datei mit, und kein Name
+# darf ein vorhandenes Bild treffen. IMG_NAME und IMG_PATH sind darum während des Laufes
+# wechselnd — sie gehören immer zum Durchgang, der gerade rechnet.
 
 # KEINE Frist nach oben mehr (umgebaut am 7. November 2026). Fertig ist FLUX, wenn die
 # eigene Meldung im Log steht; abgestürzt ist es, wenn der Prozess weg ist. Die einzige
@@ -225,6 +293,9 @@ ERWARTET="$(awk -v a="$ANZAHL" -v s="$STEPS" -v f="$PIXFAKTOR" 'BEGIN{printf "%d
 
 FLUX_OK=0
 BERICHT=""
+NAMEN=()              # die tatsächlich vergebenen Ausgabnamen, einer pro Durchgang
+FLUXLOGS=()           # die FLUX-Protokolle, eines pro Durchgang
+FEHLER=""             # die Zeilen der Durchgänge, die nicht fertig wurden
 
 log() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG"; }
 
@@ -369,12 +440,68 @@ wait_for_gpu() {
   return 1
 }
 
+# sd-cli muss wirklich weg sein, bevor der nächste Durchgang startet oder der Text-Server
+# zurückkommt: zwei sd-cli gleichzeitig wären zwei Modelle an derselbe Karte, und das ist
+# genau der Fall, der den Rechner zulaufen lässt. Fertigmeldung heißt hier nicht beendet -
+# sd-cli schreibt nach seiner Meldung erst noch die Dateien.
+sd_cli_beenden() {
+  local i p
+  for i in $(seq 1 30); do
+    pgrep -x sd-cli >/dev/null 2>&1 || return 0
+    [ "$i" = 1 ] && log "sd-cli arbeitet noch — gewartet, bevor es weitergeht"
+    if [ "$i" = 15 ]; then
+      for p in $(pgrep -x sd-cli 2>/dev/null); do
+        log "sd-cli PID $p wird beendet"
+        kill -TERM "$p" 2>/dev/null
+      done
+    fi
+    sleep 2
+  done
+  for p in $(pgrep -x sd-cli 2>/dev/null); do
+    log "sd-cli PID $p wird gezwungen beendet"
+    kill -KILL "$p" 2>/dev/null
+  done
+  sleep 2
+  if pgrep -x sd-cli >/dev/null 2>&1; then log "WARNUNG: sd-cli ist immer noch da"; return 1; fi
+  return 0
+}
+
+# Ein Name pro Durchgang, und es wird nichts gelöscht: ist der Name schon vergeben, wird
+# durchgezählt (basis-2.png) statt das vorhandene Bild zu überschreiben. Geprüft werden
+# die Namen, die sd-cli wirklich schreibt — bei mehr als einem Bild sind das
+# basis_0.png … basis_<N-1>.png, weil sd-cli die Endung abnimmt und anhängt.
+name_vergeben() {
+  local basis=$1 anhang="" k=1 name belegt p probe
+  while :; do
+    name="$basis$anhang"
+    probe=("$name.png")
+    if [ "$ANZAHL" -gt 1 ]; then
+      local j
+      for j in $(seq 0 $((ANZAHL - 1))); do probe+=("${name}_$j.png"); done
+    fi
+    belegt=0
+    for p in "${probe[@]}"; do [ -e "$FLUX_DIR/$p" ] && belegt=1; done
+    if [ "$belegt" = 0 ]; then
+      IMG_NAME="$name.png"
+      IMG_PATH="$FLUX_DIR/$name.png"
+      return 0
+    fi
+    k=$((k + 1)); anhang="-$k"
+    if [ "$k" -gt 50 ]; then
+      log "kein freier Name für '$basis' in $FLUX_DIR gefunden"
+      return 1
+    fi
+    log "Name '$name' ist in $FLUX_DIR schon vergeben — nichts wird überschrieben, nichts gelöscht, es heißt jetzt '$basis$anhang'"
+  done
+}
+
 run_flux() {
   local fluxpid saved gemeldet groesse stillstand=0 verstrichen=0 letzte_groesse=-1 p
   mkdir -p "$FLUX_DIR"
-  # Alte Bilder mit demselben Basisnamen weg, sonst zählt die Fertigerkennung Dateien
-  # vom letzten Lauf mit: name.png, name_0.png, name_1.png ...
-  rm -f "${IMG_PATH%.png}"*.png
+  # Kein rm hier, und keins anderswo: ein Bild, das einmal erzeugt ist, bleibt stehen.
+  # Die Fertigerkennung braucht den Namens-Vergleich mit Altbeständen auch nicht mehr —
+  # sie kennt die genau erwarteten Dateinamen dieses Durchgangs (report_images), und
+  # name_vergeben hat vorher sichergestellt, dass keiner davon schon belegt ist.
   log "FLUX-Start: ${WIDTH}x${HEIGHT}, ${STEPS} Steps, ${ANZAHL} Bild(er), erwartete Dauer ~${ERWARTET}s, Basisname: $IMG_PATH"
   log "Fertig gilt erst mit der Meldung \"${ANZAHL}/${ANZAHL} images saved\" im FLUX-Log. Nach oben keine Frist, nur die Stillstandsuhr: ${STILLSTAND_SEKUNDEN}s ohne jede neue Logzeile."
 
@@ -476,24 +603,46 @@ run_flux() {
 # um zu sehen, dass wirklich verschiedene Bilder entstanden sind. Ein Bild ansehen soll
 # und muss niemand: der Nutzer sieht die Bilder selbst, früher als jeder Assistent.
 report_images() {
-  local d summe seen="" dup=0 n=0
-  BERICHT=""
+  local titel=${1:-"Bild(er)"} d summe seen="" dup=0 n=0 fehlt="" block=""
+  local -a probe=()
+  # Es wird nur gezählt, was DIESER Durchgang bestellt hat — kein Namens-Glob mehr. Der
+  # Glob hätte Bilder aus früheren Läufen mitgezählt (name.png, name_0.png, name_1.png …),
+  # und der rm, der das früher verhinderte, löscht jetzt nichts mehr. sd-cli nimmt die
+  # Endung ab und hängt sie wieder an: ein Bild -> basis.png, mehrere -> basis_0.png …
+  if [ "$ANZAHL" -le 1 ]; then
+    probe=("$IMG_PATH")
+  else
+    local j
+    for j in $(seq 0 $((ANZAHL - 1))); do probe+=("${IMG_PATH%.png}_$j.png"); done
+  fi
+
   while read -r d; do
+    if [ ! -f "$d" ]; then fehlt="$fehlt $d"; continue; fi
     n=$((n + 1))
     summe="$(md5sum "$d" 2>/dev/null | cut -d' ' -f1)"
     # Der Umbruch steht ABSICHTLICH außerhalb der Substitution: $( ) wirft das
     # abschließende \n von printf weg, und dann kleben alle Zeilen aneinander.
-    BERICHT="$BERICHT$(printf '         %s  (%s Bytes)  md5 %s' "$d" "$(stat -c %s "$d" 2>/dev/null)" "$summe")"$'\n'
+    block="$block$(printf '         %s  (%s Bytes)  md5 %s' "$d" "$(stat -c %s "$d" 2>/dev/null)" "$summe")"$'\n'
     case " $seen " in *" $summe "*) dup=$((dup + 1)) ;; esac
     seen="$seen $summe"
-  done < <(ls -1 "${IMG_PATH%.png}"*.png 2>/dev/null)
+  done < <(printf '%s\n' "${probe[@]}")
 
-  if [ -z "$BERICHT" ]; then
-    log "Bild(er): FEHLEN"
+  if [ "$n" = 0 ]; then
+    log "$titel: FEHLEN"
+    BERICHT="$BERICHT     $titel: FEHLEN — keine der bestellten Dateien gefunden:"$'\n'
+    for d in "${probe[@]}"; do BERICHT="$BERICHT         $d"$'\n'; done
     return 1
   fi
-  log "Bild(er):"
-  printf '%s' "$BERICHT" | tee -a "$LOG"
+
+  BERICHT="$BERICHT     $titel:"$'\n'
+  log "$titel:"
+  printf '%s' "$block" | tee -a "$LOG"
+  BERICHT="$BERICHT$block"
+
+  if [ -n "$fehlt" ]; then
+    log "WARNUNG: bestellt, aber nicht gefunden:$fehlt"
+    BERICHT="$BERICHT         WARNUNG: nicht gefunden:$fehlt"$'\n'
+  fi
   if [ "$dup" -gt 0 ]; then
     log "WARNUNG: $dup Bild(er) mit gleicher Checksumme - dasselbe Bild mehrfach"
     BERICHT="$BERICHT         WARNUNG: $dup Bild(er) mit gleicher Checksumme"$'\n'
@@ -501,6 +650,8 @@ report_images() {
     # Bei EINEM Bild ist "alle verschieden" eine leere Aussage - dann bleibt sie weg.
     log "alle $n Checksummen verschieden - es sind verschiedene Bilder"
   fi
+  [ "$n" -lt "$ANZAHL" ] && log "nur $n von $ANZAHL bestellten Bildern gefunden"
+  return 0
 }
 
 # Woran zu erkennen ist, dass der Text-Server wieder FERTIG ist — gefragt wird das geladene
@@ -613,26 +764,40 @@ server_start() {
 }
 
 write_status() {
+  # Die Prompte werden vor der Gruppe aufgelistet, weil in ihr nur Ausgaben landen.
+  # Umbrüche in einer Prompt-Datei würden die Liste sonst zerreißen.
+  local i t kurzt=""
+  for i in "${!PROMPT_TEXT[@]}"; do
+    t="${PROMPT_TEXT[$i]//$'\n'/ }"
+    kurzt="$kurzt$(printf '  %d) %s  <-  %s' "$((i + 1))" "${NAMEN[$i]:-${BASISNAME[$i]}.png}" "${t:0:160}")"$'\n'
+  done
   {
     echo "=== flux-umschalter, Lauf $STAMP ==="
-    echo "Prompt:   $PROMPT"
-    echo "Bestellt: ${ANZAHL} Bild(er), ${STEPS} Steps, ${BESTELLT_MASS}"
+    if [ "${#PROMPT_TEXT[@]}" -gt 1 ]; then
+      echo "Prompte:  ${#PROMPT_TEXT[@]} — alle in EINEM Umschalt-Vorgang"
+      printf '%s' "$kurzt"
+    else
+      echo "Prompt:   $PROMPT"
+      echo "Basisname: $IMG_PATH"
+    fi
+    echo "Bestellt: ${ANZAHL} Bild(er) je Prompt, ${STEPS} Steps, ${BESTELLT_MASS}"
     if [ -n "$INIT_IMG" ]; then echo "Vorlage:  $INIT_IMG (Stärke $STRENGTH)"; else echo "Vorlage:  keine"; fi
     if [ -n "$VORLAGEN_MASS" ]; then echo "Benutzt: ${WIDTH}x${HEIGHT}  (${VORLAGEN_MASS})"; fi
-    echo "Basisname: $IMG_PATH"
-    echo "Bild(er):"
-    if [ -n "$BERICHT" ]; then printf '%s' "$BERICHT"; else echo "         FEHLEN"; fi
+    if [ -n "$BERICHT" ]; then printf '%s' "$BERICHT"; else echo "Bild(er): FEHLEN"; fi
     if [ "$FLUX_OK" = 1 ]; then echo "FLUX:        fertig"; else echo "FLUX:        fehlgeschlagen"; fi
+    if [ -n "$FEHLER" ]; then echo "Fehlgeschlagene Durchgänge:"; printf '%s' "$FEHLER"; fi
     if server_pid >/dev/null 2>&1; then echo "Text-Server: läuft"; else echo "Text-Server: läuft NICHT"; fi
     echo "Logs:    $LOG"
-    echo "         $FLUXLOG"
+    for i in "${FLUXLOGS[@]}"; do echo "         $i"; done
     echo "         $STRATALOG"
     echo
   } >> "$STATUS"
 }
 
 # --- Hauptablauf ------------------------------------------------------------------
-if [ -z "$PROMPT" ]; then
+# Die Prompte sind weiter oben schon gelesen und geprüft (auch die aus Dateien) — bevor
+# hier der Text-Server zum ersten Mal angehalten wird.
+if [ "${#PROMPT_TEXT[@]}" = 0 ]; then
   usage >&2
   exit 1
 fi
@@ -658,21 +823,74 @@ if [ -n "$FLUX_MMPROJ_DATEI" ] && [ ! -f "$FLUX_MMPROJ_DATEI" ]; then
 fi
 
 mkdir -p "$RUN_DIR"
+mkdir -p "$FLUX_DIR"
 log "=== Umschalter startet ==="
 log "Engine:  $MASCHINE_ENGINE   Modellordner: $MASCHINE_MODELLORDNER   FLUX-Ordner: $MASCHINE_FLUX_ORDNER"
 log "Bauteile: Diffusion $FLUX_DIFFUSION · Textencoder $FLUX_ENCODER_DATEI · VAE $FLUX_VAE"
 [ -n "$FLUX_MMPROJ_DATEI" ] && log "Vision-Stück: $FLUX_MMPROJ_DATEI"
 log "vorher:  VRAM frei $(free_vram_mib) MiB,  RAM verfügbar $(free_ram_mib) MiB"
+if [ "${#PROMPT_TEXT[@]}" -gt 1 ]; then
+  GESAMT=$(awk -v e="$ERWARTET" -v n="${#PROMPT_TEXT[@]}" 'BEGIN{printf "%d", n * e}')
+  log "Prompte:  ${#PROMPT_TEXT[@]} Stück — dafür hält der Text-Server nur EIN Mal an und kommt EIN Mal zurück"
+  log "vorgesehen: ${#PROMPT_TEXT[@]} × ~${ERWARTET}s Bildrechnung = ~${GESAMT}s, je ${ANZAHL} Bild(er) bei ${STEPS} Steps und ${WIDTH}x${HEIGHT}"
+fi
 
 server_stop
 cleanup_children
 wait_for_gpu
 log "danach:  VRAM frei $(free_vram_mib) MiB,  RAM verfügbar $(free_ram_mib) MiB"
 
-run_flux
-report_images
+# --- Bildrechnung -----------------------------------------------------------------
+# Pro Prompt ein eigener sd-cli-Durchgang, aber EIN Umschalt-Vorgang: der Text-Server bleibt
+# während aller Durchgänge unten. Sechs Prompte kosten damit sechsmal Bildrechnung und einmal
+# Umschalten — nicht sechsmal beides. Scheitert ein Durchgang, werden die übrigen trotzdem
+# gerechnet und am Ende zusammen gemeldet; der Text-Server kommt in jedem Fall zurück.
+for i in "${!PROMPT_TEXT[@]}"; do
+  if [ "$i" -gt 0 ]; then
+    sd_cli_beenden
+    cleanup_children
+    wait_for_gpu
+  fi
+  PROMPT="${PROMPT_TEXT[$i]}"
+  if ! name_vergeben "${BASISNAME[$i]}"; then
+    FLUX_OK=0
+    FEHLER="$FEHLER$(printf '         Durchgang %d/%d (%s): kein freier Name in %s gefunden.' "$((i + 1))" "${#PROMPT_TEXT[@]}" "${BASISNAME[$i]}" "$FLUX_DIR")"$'\n'
+    continue
+  fi
+  NAMEN+=("$IMG_NAME")
+  if [ "${#PROMPT_TEXT[@]}" -gt 1 ]; then
+    # Ein Log pro Durchgang: die Fertigerkennung liest die letzte "N/N images saved"-Zeile,
+    # und die wäre im gemeinsamen Log die des vorherigen Durchgangs.
+    FLUXLOG="$RUN_DIR/flux-$STAMP-$((i + 1)).log"
+  fi
+  FLUXLOGS+=("$FLUXLOG")
+  T="${PROMPT//$'\n'/ }"
+  [ "${#PROMPT_TEXT[@]}" -gt 1 ] && log "--- Durchgang $((i + 1))/${#PROMPT_TEXT[@]}: ${T:0:200}"
+  FLUX_OK=0
+  run_flux
+  if [ "${#PROMPT_TEXT[@]}" -gt 1 ]; then
+    report_images "Bild(er) zu Durchgang $((i + 1))/${#PROMPT_TEXT[@]}  $IMG_NAME" || FLUX_OK=0
+  else
+    report_images || FLUX_OK=0
+  fi
+  if [ "$FLUX_OK" != 1 ]; then
+    FEHLER="$FEHLER$(printf '         Durchgang %d/%d (%s) ist fehlgeschlagen.' "$((i + 1))" "${#PROMPT_TEXT[@]}" "$IMG_NAME")"$'\n'
+    if [ "$i" -lt $(( ${#PROMPT_TEXT[@]} - 1 )) ]; then
+      log "Durchgang $((i + 1)) fehlgeschlagen — die übrigen werden trotzdem gerechnet."
+    fi
+  fi
+done
+# Fertig gilt nur, wenn jeder Durchgang fertig wurde — einer, der fehlt, ist ein Fehler.
+FLUX_OK=1
+if [ -n "$FEHLER" ]; then
+  FLUX_OK=0
+  log "Fehlgeschlagene Durchgänge:"
+  printf '%s' "$FEHLER" | tee -a "$LOG"
+fi
 
-# Der Text-Server kommt immer zurück, gleich ob FLUX erfolgreich war
+# Der Text-Server kommt immer zurück, gleich ob FLUX erfolgreich war — aber erst wenn
+# sd-cli wirklich weg ist, sonst stehen sich beide an derselben Karte im Weg.
+sd_cli_beenden
 server_start
 
 write_status

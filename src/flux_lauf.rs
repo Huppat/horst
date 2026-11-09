@@ -45,6 +45,36 @@ pub fn befehl_betrifft_flux_umschalter(command: &str) -> bool {
     command.contains(UMSCHALTER_KENNZEICHEN)
 }
 
+/// Wie viele sd-cli-Durchgänge ein Umschalter-Befehl auslöst. `--prompt-file` darf wiederholt
+/// werden und jeder Aufruf ist ein eigener Durchgang (eine Datei, ein Prompt, ein sd-cli);
+/// ohne diese Option rechnet der Umschalter genau einen.
+pub fn durchgaenge_im_befehl(command: &str) -> u64 {
+    let genannt = command
+        .split_whitespace()
+        .filter(|t| *t == "--prompt-file")
+        .count() as u64;
+    genannt.max(1)
+}
+
+/// Wie viele Bilder ein Durchgang bestellt: `-b` / `--batch-count`, Standard 1 (der Umschalter
+/// nimmt Zahlen über 6 ab, aber für die Zeitplanung zählt hier nur das Bestellte).
+pub fn bilder_im_befehl(command: &str) -> u64 {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    for (i, t) in tokens.iter().copied().enumerate() {
+        let wert: Option<&str> = if t == "-b" || t == "--batch-count" {
+            tokens.get(i + 1).copied()
+        } else {
+            t.strip_prefix("--batch-count=").or_else(|| t.strip_prefix("-b="))
+        };
+        if let Some(v) = wert {
+            if let Ok(n) = v.trim_matches(|c| c == '"' || c == '\'').parse::<u64>() {
+                return n.max(1);
+            }
+        }
+    }
+    1
+}
+
 /// Der jüngste erkennbare Umschalter-Lauf.
 #[derive(Debug, Clone)]
 pub struct Lauf {

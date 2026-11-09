@@ -16,14 +16,42 @@ use crate::shell::manager::ShellManager;
 const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 60;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 1200;
 
-/// Untergrenze für einen Umschalter-Lauf. Der Lauf muss bis zu seiner eigenen Fertigmeldung
-/// durchkommen, sonst bricht das Werkzeug ihn ab und antwortet mit „Zeitlimit überschritten —
-/// … im Hintergrund starten" — genau der Weg zurück in den Fehler, den die Zurückweisung unten
-/// sperrt. Gemessen am 9.11.2026: ein Lauf 2048×2048 mit 20 Steps 130 s (15:20:46 → 15:22:50),
-/// davon 24 s Server-Neustart. Die eigene Stillstandsuhr des Skripts (300 s ohne neue Logzeile)
-/// begrenzt einen echten Hänger von selbst, diese Zahl muss also nur das längste legitime
-/// Bild durchlassen (drei Bilder 2048×2048 in einem Lauf: ~480 s).
+/// Untergrenze für einen Umschalter-Lauf mit EINEM Bild. Der Lauf muss bis zu seiner eigenen
+/// Fertigmeldung durchkommen, sonst bricht das Werkzeug ihn ab und antwortet mit „Zeitlimit
+/// überschritten — … im Hintergrund starten" — genau der Weg zurück in den Fehler, den die
+/// Zurückweisung unten sperrt. Gemessen am 9.11.2026: ein Lauf 2048×2048 mit 20 Steps 130 s
+/// (15:20:46 → 15:22:50), davon 24 s Server-Neustart. Die eigene Stillstandsuhr des Skripts
+/// (300 s ohne neue Logzeile) begrenzt einen echten Hänger von selbst, diese Zahl muss also
+/// nur das längste legitime Bild durchlassen.
 const FLUX_UMSCHALTER_MIN_TIMEOUT_SECS: u64 = 600;
+
+/// Grundlast eines Umschalter-Laufs: Text-Server stoppen, GPU frei bekommen, Text-Server zurück.
+/// Gemessen am 9.11.2026 über sechs Läufe: 34-38 s für das Stoppen, ~40 s bis das Modell wieder
+/// gemeldet wird. Die Zahl sitzt darüber, weil der Umschalter inzwischen mehrere Durchgänge
+/// hintereinander rechnet und jeder Übergang dazwischen dasselbe Aufräumen kostet.
+const FLUX_UMSCHALTER_GRUND_SEKUNDEN: u64 = 150;
+
+/// Ansatz pro bestelltem Bild. Gemessen am 9.11.2026 auf dieser Maschine (RTX 4070 SUPER,
+/// 12 GiB, 2048×2048, 20 Steps): FLUX.2 klein 150-152 s je Bild (6,2-6,3 s/Step), FLUX.3 klein
+/// 88-92 s je Bild (3,7-3,8 s/Step); der Textencoder läuft je Durchgang einmal (14 s bzw. 5 s).
+/// Der Ansatz liegt über dem teuersten gemessenen Bild — ein Lauf soll durchkommen, bevor das
+/// Werkzeug ihn abbricht. Zu knapp ist hier die kleinere Gefahr: das Skript meldet sich selbst,
+/// wenn es nicht weiterkommt.
+const FLUX_UMSCHALTER_PRO_BILD_SEKUNDEN: u64 = 200;
+
+/// Die Zeit, die ein Umschalter-Befehl wirklich braucht: so viele Durchgänge, wie
+/// `--prompt-file` nennt, je so viele Bilder, wie `-b` bestellt. Ohne diese Rechnung hinge
+/// ein Sechs-Prompt-Lauf (sechs sd-cli-Durchgänge, ein Umschalt-Vorgang) an einer Grenze,
+/// die für ein einziges Bild gedacht war.
+fn flux_umschalter_untergrenze(command: &str) -> u64 {
+    let durchgaenge = flux_lauf::durchgaenge_im_befehl(command);
+    let bilder = flux_lauf::bilder_im_befehl(command);
+    let bilder_gesamt = durchgaenge.saturating_mul(bilder);
+    FLUX_UMSCHALTER_MIN_TIMEOUT_SECS.max(
+        FLUX_UMSCHALTER_GRUND_SEKUNDEN
+            .saturating_add(FLUX_UMSCHALTER_PRO_BILD_SEKUNDEN.saturating_mul(bilder_gesamt)),
+    )
+}
 
 /// Zeichen-Obergrenzen für Shell-Ausgaben (~8k Tokens gesamt bei 4 Zeichen/Token).
 /// Anfang und Ende bleiben erhalten — Fehlermeldungen (Compiler, Tests) stehen fast
@@ -259,9 +287,12 @@ impl Runner {
             .unwrap_or(DEFAULT_SHELL_TIMEOUT_SECS);
         // Ein Umschalter-Lauf läuft immer blockierend bis zu seiner Fertigmeldung — seine
         // Zeit darf nicht am Wert des Modells hängen (9.11.2026: für eine Kette dreier Läufe
-        // standen 60 s da). Siehe die Begründung bei FLUX_UMSCHALTER_MIN_TIMEOUT_SECS.
+        // standen 60 s da). Die Untergrenze richtet sich nach dem, was der Befehl bestellt:
+        // Durchgänge × Bilder je Durchgang. Sie liegt bewusst über MAX_SHELL_TIMEOUT_SECS
+        // hinaus — die Obergrenze gehört den Befehlen, die das Modell selbst verlängert; ein
+        // Umschalter-Lauf, der sechs Bilder rechnet, braucht sechs Bilder Zeit.
         let timeout_secs = if flux_lauf::befehl_betrifft_flux_umschalter(&command) {
-            timeout_secs.max(FLUX_UMSCHALTER_MIN_TIMEOUT_SECS)
+            timeout_secs.max(flux_umschalter_untergrenze(&command))
         } else {
             timeout_secs
         };
