@@ -1,9 +1,14 @@
-// Doppelklick-Installer für Arch/CachyOS.
+// Doppelklick-Installer für Arch/CachyOS und für Debian/Ubuntu.
 //
-// Das fertige Programm trägt das komplette pacman-Paket am Dateiende, gefolgt von einem
+// Das fertige Programm trägt das komplette Paket am Dateiende, gefolgt von einem
 // 64-Byte-Footer (siehe Footer-Struct). Dadurch gibt es für den Nutzer nur EINE Datei:
-// doppelklicken, "Installieren" drücken, fertig. Zusammengesetzt wird das in
-// build-installer-arch.sh — dieses Programm allein enthält noch kein Paket.
+// doppelklicken, "Installieren" drücken, fertig. Welches Paket dran hängt, entscheiden
+// die Bau-Skripte — build-installer-arch.sh das pacman-Paket, build-installer.sh das
+// Debian-.deb. Dieses Programm allein enthält noch kein Paket.
+//
+// Das angehängte Paket selbst sagt, welcher Verteiler es will: ein .deb beginnt mit
+// "!<arch>", ein pacman-Paket mit der Zstd-Kennung. Danach wird gerufen, was auf diesem
+// Rechner das Paket einspielt — apt/dpkg oder pacman.
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -27,6 +32,7 @@
 #include <QPixmap>
 #include <QProcess>
 #include <QProgressBar>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -68,6 +74,7 @@ struct Payload {
     QString version;
     qint64 offset = 0;
     quint64 size = 0;
+    bool istDeb = false;   // das angehängte Paket ist ein Debian-.deb, sonst ein pacman-Paket
 };
 
 // Liest den Footer am Ende der eigenen Programmdatei und bestimmt daraus, wo das
@@ -111,6 +118,24 @@ Payload readPayloadInfo(const QString &exePath)
     result.version = QString::fromUtf8(footer.version, strnlen(footer.version, sizeof(footer.version)));
     result.offset = total - kFooterSize - payloadSize;
     result.size = footer.payload_size;
+
+    // Am Anfang des Pakets steht seine eigene Art: ein .deb ist ein ar-Archiv und beginnt
+    // mit "!<arch>", ein pacman-Paket ist komprimiert und beginnt mit der Zstd-Kennung
+    // (28 B5 2F FD) oder — alte Fassung — mit der gzip-Kennung (1F 8B). Danach wird
+    // entschieden, welches Werkzeug gerufen wird; der Name der Datei sagt nichts, der ist
+    // auf beiden Verteilern gleich.
+    self.seek(result.offset);
+    char kennung[8] = {};
+    if (self.read(kennung, 8) == 8) {
+        const bool zstd = (static_cast<unsigned char>(kennung[0]) == 0x28
+                           && static_cast<unsigned char>(kennung[1]) == 0xB5
+                           && static_cast<unsigned char>(kennung[2]) == 0x2F
+                           && static_cast<unsigned char>(kennung[3]) == 0xFD);
+        const bool gzip = (static_cast<unsigned char>(kennung[0]) == 0x1F
+                           && static_cast<unsigned char>(kennung[1]) == 0x8B);
+        result.istDeb = !zstd && !gzip && std::memcmp(kennung, "!<arch>", 7) == 0;
+    }
+
     result.valid = true;
     return result;
 }
@@ -150,30 +175,58 @@ QString laufAusgeben(const QString &programm, const QStringList &argumente, int 
     return QString::fromUtf8(prozess.readAllStandardOutput()).trimmed();
 }
 
-// Pacman gibt es nur auf Arch; woanders bleibt die Antwort leer und zählt nicht.
-bool paketDa(const QString &name)
+// Das Werkzeug, das auf diesem Rechner Pakete einspielt. Beides zugleich ist selten:
+// auf Arch fehlt apt (was dort als "apt" läuft, ist eine Alias-Abkürzung für pacman und
+// kein Programm), auf Debian fehlt pacman. Ist beides da, gilt pacman — der ältere Weg,
+// und auf einem Rechner mit pacman wird kein Debian-Paket erwartet.
+bool pacmanDa()
 {
-    return !laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), name}).isEmpty();
+    return !QStandardPaths::findExecutable(QStringLiteral("pacman")).isEmpty();
 }
 
-// Was an Horst auf diesem Rechner schon gesetzt ist. Nur pacman weiß das sicher: ein
-// installiertes Paket ist der einzige Grund, warum /opt/Horst überhaupt existiert, und
-// pacman kennt dabei auch die Fassung.
+bool aptDa()
+{
+    return !QStandardPaths::findExecutable(QStringLiteral("apt")).isEmpty()
+           && !QStandardPaths::findExecutable(QStringLiteral("dpkg-query")).isEmpty();
+}
+
+// Ein Paket, das der Verteiler dieses Rechners kennt. Wo keiner von beiden antwortet,
+// bleibt die Antwort leer und zählt nicht.
+bool paketDa(const QString &name)
+{
+    if (pacmanDa())
+        return !laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), name}).isEmpty();
+    return !laufAusgeben(QStringLiteral("dpkg-query"),
+                         {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), name}).isEmpty();
+}
+
+// Was an Horst auf diesem Rechner schon gesetzt ist. Nur das Paketverwaltungsprogramm
+// weiß das sicher: ein installiertes Paket ist der einzige Grund, warum /opt/Horst
+// überhaupt existiert, und es kennt dabei auch die Fassung.
 struct HorstPaket {
     bool installiert = false;
-    QString fassung;              // "0.1.258-1" aus pacman -Q, leer ohne Paket
+    QString fassung;              // "0.1.258-1" aus pacman, "0.1.258" aus dpkg — leer ohne Paket
     bool gleicheFassung = false;  // die Installationsdatei bringt dieselbe Zahl
 };
 
 HorstPaket horstNachschau(const QString &bringteFassung)
 {
     HorstPaket p;
-    // pacman -Q horsti antwortet "horsti 0.1.258-1"; ohne Paket kommt Fehler nach unten.
-    const QString ausgabe = laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), QStringLiteral("horsti")});
-    if (ausgabe.isEmpty())
-        return p;
+    // pacman -Q horsti antwortet "horsti 0.1.258-1"; dpkg-query nennt nur die Zahl.
+    // Ohne Paket antwortet keines von beiden leer — dann ist nichts installiert.
+    if (pacmanDa()) {
+        const QString ausgabe = laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), QStringLiteral("horsti")});
+        if (ausgabe.isEmpty())
+            return p;
+        p.fassung = ausgabe.section(QLatin1Char(' '), 1).trimmed();
+    } else {
+        p.fassung = laufAusgeben(QStringLiteral("dpkg-query"),
+                                 {QStringLiteral("-W"), QStringLiteral("-f=${Version}"),
+                                  QStringLiteral("horsti")}).trimmed();
+        if (p.fassung.isEmpty())
+            return p;
+    }
     p.installiert = true;
-    p.fassung = ausgabe.section(QLatin1Char(' '), 1).trimmed();
     // Die Paketfassung hängt eine Bauzahl an ("…-1"), die Installationsdatei nennt nur die
     // Zahl — verglichen wird der vordere Teil, sonst wäre "gleich" nie zu erreichen.
     p.gleicheFassung = !bringteFassung.isEmpty()
@@ -1181,8 +1234,11 @@ QString extractPackage(const QString &exePath, const Payload &payload, QString *
     }
     self.seek(payload.offset);
 
-    const QString target =
-        QStringLiteral("/var/tmp/horst-%1-installer.pkg.tar.zst").arg(payload.version);
+    // Die Arbeitsdatei braucht die Endung, die ihr Verteiler erwartet: apt nimmt ein
+    // .deb nur, wenn der Name auch auf .deb endet, pacman ist die Endung gleichgültig.
+    const QString target = payload.istDeb
+        ? QStringLiteral("/var/tmp/horst-%1-installer.deb").arg(payload.version)
+        : QStringLiteral("/var/tmp/horst-%1-installer.pkg.tar.zst").arg(payload.version);
     QFile out(target);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         *error = QStringLiteral("Es konnte keine Arbeitsdatei in /var/tmp angelegt werden. "
@@ -1245,7 +1301,7 @@ public:
 protected:
     void closeEvent(QCloseEvent *event) override
     {
-        // Während pacman läuft darf das Fenster nicht weg — ein halb installiertes
+        // Während das Paket eingespielt wird, darf das Fenster nicht weg — ein halb installiertes
         // System wäre für den Anfänger nicht mehr zu reparieren. Dasselbe gilt für die
         // Einrichtung: ihr Fortschritt steht in diesem Fenster, und ihr Ende wird hier
         // abgewartet. Dasselbe gilt für die Suche: sie hält gerade die Funde dieses
@@ -1263,7 +1319,7 @@ private slots:
     {
         // Erst die Antworten, dann die Arbeit: die Routine im Terminal liest die Datei,
         // und ohne sie wüsste sie nicht, was sie einrichten soll. Lässt sich die Datei
-        // nicht schreiben, bleibt pacman aus — es wird nichts installiert, was niemand
+        // nicht schreiben, bleibt das Einspielen aus — es wird nichts installiert, was niemand
         // eingerichtet haben will.
         stacked_->setCurrentIndex(0);
         const QString antwortPfad = antwortenSchreiben(antwortenSammeln());
@@ -1303,13 +1359,15 @@ private slots:
 
         installButton_->setEnabled(false);
         cancelButton_->setEnabled(false);
-        // Die Wegwahl ist entschieden — während pacman läuft, darf sie sich nicht mehr ändern.
+        // Die Wegwahl ist entschieden — während das Paket läuft, darf sie sich nicht mehr ändern.
         if (wegKasten_) {
             updateRadio_->setEnabled(false);
             neuRadio_->setEnabled(false);
         }
         progress_->setVisible(true);
-        progress_->setRange(0, 0); // unbestimmt, bis pacman den ersten Schritt meldet
+        progress_->setRange(0, 0); // unbestimmt, bis das Paket seinen ersten Schritt meldet
+        aptGesamt_ = 0;
+        aptErledigt_ = 0;
         status_->setVisible(true);
         status_->setText(QStringLiteral("Warte auf die Passwortabfrage …"));
 
@@ -1317,6 +1375,37 @@ private slots:
         process_->setProcessChannelMode(QProcess::MergedChannels);
         connect(process_, &QProcess::readyReadStandardOutput, this, &InstallerWindow::readOutput);
         connect(process_, &QProcess::finished, this, &InstallerWindow::installFinished);
+
+        if (payload_.istDeb) {
+            // apt auf einem Debian-.deb daneben löst die Abhängigkeiten aus den Quellen
+            // auf, genau wie pacman -U. Ohne Terminal unter pkexec darf nichts nachfragen:
+            // DEBIAN_FRONTEND=noninteractive, gesetzt über env, weil pkexec die Umgebung
+            // des Aufrufers nicht mitnimmt.
+            //
+            // --allow-downgrades: beim Erneuern kann die Paketzahl niedriger sein als die
+            // schon installierte — ohne diese Angabe bricht apt ab und der Nutzer sieht ein
+            // Installationsfenster, das nichts installiert.
+            //
+            // Dpkg::Options::=--force-overwrite: dasselbe wie unten pacman --overwrite. Hat
+            // der Nutzer Horst vorher an dpkg vorbei installiert (z.B. von Hand nach einem
+            // pacman-Paket), liegen die Dateien herrenlos im System und dpkg bricht mit
+            // "trying to overwrite" ab. Begrenzt wird dadurch nichts — dpkg überschreibt nur
+            // die Dateien, die sein eigenes Paket betreffen.
+            process_->start(QStringLiteral("pkexec"),
+                            {QStringLiteral("env"),
+                             QStringLiteral("DEBIAN_FRONTEND=noninteractive"),
+                             QStringLiteral("apt"), QStringLiteral("install"),
+                             QStringLiteral("-y"), QStringLiteral("--allow-downgrades"),
+                             // Ohne --reinstall sagt apt bei derselben Zahl nur "already the
+                             // newest version" und lässt die Dateien liegen — pacman -U
+                             // spielt dagegen auch dieselbe Fassung noch einmal ein. Genau
+                             // das erwartet der Erneuern-Weg.
+                             QStringLiteral("--reinstall"),
+                             QStringLiteral("-o"),
+                             QStringLiteral("Dpkg::Options::=--force-overwrite"),
+                             packagePath_});
+            return;
+        }
 
         // pacman löst die Abhängigkeiten selbst aus den Repos auf. --noconfirm ist nötig,
         // weil unter pkexec kein Terminal für Rückfragen zur Verfügung steht.
@@ -1372,6 +1461,25 @@ private slots:
                 progress_->setValue(current);
                 status_->setText(QStringLiteral("Installiere %1 …").arg(match.captured(4)));
             }
+        }
+
+        // apt und dpkg melden nicht in "(3/14)"-Zeilen. Vorweg kommt die Zahl der Pakete
+        // („1 newly installed"), danach spielt dpkg eins nach dem anderen ein und sagt je
+        // Paket „Setting up horsti (0.1.262) …". Aus beidem wird derselbe Balken wie oben.
+        static const QRegularExpression aptAnzahl(QStringLiteral("(\\d+) newly installed"));
+        static const QRegularExpression aptSchritt(QStringLiteral("Setting up (\\S+)"));
+        const auto anzahl = aptAnzahl.match(chunk);
+        if (anzahl.hasMatch())
+            aptGesamt_ = anzahl.captured(1).toInt();
+        auto schritte = aptSchritt.globalMatch(chunk);
+        while (schritte.hasNext()) {
+            const auto schritt = schritte.next();
+            ++aptErledigt_;
+            if (aptGesamt_ > 0) {
+                progress_->setRange(0, aptGesamt_);
+                progress_->setValue(aptErledigt_);
+            }
+            status_->setText(QStringLiteral("Installiere %1 …").arg(schritt.captured(1)));
         }
 
         fortschrittLesen(chunk);
@@ -1560,13 +1668,13 @@ private slots:
         showFailure(text, log_);
     }
 
-    // Der Knopf links ist während pacman nur „zu", während der Einrichtung ist er der
+    // Der Knopf links ist während des Pakets nur „zu", während der Einrichtung ist er der
     // Ausweg: dieses Fenster kann das Ende der Routine nicht sehen (die läuft in einem
     // eigenen Terminal), also darf es den Nutzer nicht dauerhaft festhalten.
     void knopfAbbrechen()
     {
         if (process_ && process_->state() != QProcess::NotRunning)
-            return; // pacman läuft — hier wird nichts abgebrochen
+            return; // das Paket läuft — hier wird nichts abgebrochen
         if (einrichtungLaeuft_) {
             einrichtungAufhoerenZuWarten();
             message_->setText(QStringLiteral(
@@ -2330,6 +2438,8 @@ private:
 
     QString exePath_;
     QString packagePath_;
+    int aptGesamt_ = 0;      // „N newly installed" von apt, 0 ohne diese Zeile
+    int aptErledigt_ = 0;    // „Setting up …"-Zeilen, die schon gesehen wurden
     QString log_;
     QString startMeldung_;   // was horst --einrichtung über seinen Misserfolg selbst sagt
     Payload payload_;
