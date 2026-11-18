@@ -127,7 +127,12 @@ async fn main() -> Result<()> {
         api_key: std::env::var("HORST_API_KEY").ok(),
         model: std::env::var("HORST_MODEL")
             .ok()
-            .or_else(|| if !horst_cfg.local_model.is_empty() { Some(horst_cfg.local_model.clone()) } else { None }),
+            .filter(|s| !s.is_empty())
+            .or_else(|| if !horst_cfg.local_model.is_empty() { Some(horst_cfg.local_model.clone()) } else { None })
+            // Was die Einrichtungsschale gewählt hat, steht ganz hinten: eine von Hand
+            // gespeicherte Modellentscheidung gewinnt immer gegen die Merkerdatei — genau
+            // wie bei der Server-Adresse eine gespeicherte Adresse gewinnt.
+            .or_else(crate::config::read_modell_hint),
         ..AppConfig::default()
     };
     info!("Server-Adresse: {}", base_config.api_base);

@@ -170,6 +170,22 @@ pub fn read_server_hint() -> Option<String> {
     (!base.is_empty()).then_some(base)
 }
 
+/// Pfad der Merkerdatei für das Modell — dieselbe Art Datei wie `.server_hint`, eine
+/// Zeile reiner Text. Die Einrichtungsschale schreibt sie nach der Modellfrage
+/// (`modell_merken` in src/horsti_einrichtung.sh). Bewusst wieder nicht `config.json`.
+pub fn modell_hint_path() -> std::path::PathBuf {
+    data_dir().join(".modell_hint")
+}
+
+/// Das gemerkte Modell, wenn eine Merkerdatei da und nicht leer ist. Der Wert ist der
+/// volle Pfad, den die Engine als Modell bekommt — llama-server nennt dieses Modell in
+/// `/v1/models`, deshalb ist es auch der Name, den Horst für Anfragen nimmt.
+pub fn read_modell_hint() -> Option<String> {
+    let roh = std::fs::read_to_string(modell_hint_path()).ok()?;
+    let name = roh.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Schreibtisch-Verzeichnis des Nutzers (lokalisiert via xdg-user-dir, mit Fallbacks).
 fn desktop_dir() -> Option<std::path::PathBuf> {
     if let Ok(out) = std::process::Command::new("xdg-user-dir").arg("DESKTOP").output() {

@@ -1,6 +1,6 @@
 [package]
 name = "horst"
-version = "0.1.262"
+version = "0.1.266"
 edition = "2021"
 
 [dependencies]
@@ -14,8 +14,6 @@ futures-util = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 base64 = "0.22"
-walkdir = "2"
-globset = "0.4"
 urlencoding = "2"
 libc = "0.2"
 rand = "0.8"

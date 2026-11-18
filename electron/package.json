@@ -1,9 +1,10 @@
 {
   "name": "horst",
-  "version": "0.1.262",
+  "version": "0.1.266",
   "desktopName": "horsti.desktop",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
+  "packageManager": "traversal",
   "author": "Horst <horst-ai@mail.de>",
   "homepage": "https://github.com/horsti-assistant/horsti",
   "scripts": {

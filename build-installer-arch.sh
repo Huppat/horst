@@ -67,7 +67,7 @@ if [ -z "$PKG_FILE" ]; then
 fi
 
 echo "==> Baue Installer-Programm (Qt6)..."
-cmake -S installer -B installer/build -DCMAKE_BUILD_TYPE=Release >/dev/null
+cmake -S installer -B installer/build -DCMAKE_BUILD_TYPE=Release -DHORST_ARCH_INSTALLER=ON >/dev/null
 cmake --build installer/build --parallel >/dev/null
 STUB="installer/build/horst-installer-stub"
 

@@ -1,19 +1,23 @@
-// Doppelklick-Installer für Arch/CachyOS und für Debian/Ubuntu.
+// Doppelklick-Installer für Ubuntu/Debian.
 //
 // Das fertige Programm trägt das komplette Paket am Dateiende, gefolgt von einem
 // 64-Byte-Footer (siehe Footer-Struct). Dadurch gibt es für den Nutzer nur EINE Datei:
-// doppelklicken, "Installieren" drücken, fertig. Welches Paket dran hängt, entscheiden
-// die Bau-Skripte — build-installer-arch.sh das pacman-Paket, build-installer.sh das
-// Debian-.deb. Dieses Programm allein enthält noch kein Paket.
+// doppelklicken, "Installieren" drücken, fertig. Gebaut wird sie von ./build-installer.sh.
+// Dieses Programm allein enthält noch kein Paket.
 //
-// Das angehängte Paket selbst sagt, welcher Verteiler es will: ein .deb beginnt mit
-// "!<arch>", ein pacman-Paket mit der Zstd-Kennung. Danach wird gerufen, was auf diesem
-// Rechner das Paket einspielt — apt/dpkg oder pacman.
+// Das angehängte Paket ist ein Debian-.deb und beginnt mit "!<arch>". Andere Paketformen
+// werden abgelehnt, nicht geraten — für Arch/CachyOS gibt es ./build-installer-arch.sh mit
+// der eingefrorenen Quelle horst-installer-arch.cpp.
+//
+// Root-Rechte: eine Passwortabfrage für den ganzen Installer (sudo -v), danach läuft alles
+// über den Zeitstempel (sudo -n).
 
 #include <QApplication>
 #include <QButtonGroup>
+#include <QByteArray>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -24,12 +28,15 @@
 #include <QGroupBox>
 #include <QHash>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPair>
 #include <QPixmap>
+#include <QPalette>
 #include <QProcess>
 #include <QProgressBar>
 #include <QStandardPaths>
@@ -74,7 +81,6 @@ struct Payload {
     QString version;
     qint64 offset = 0;
     quint64 size = 0;
-    bool istDeb = false;   // das angehängte Paket ist ein Debian-.deb, sonst ein pacman-Paket
 };
 
 // Liest den Footer am Ende der eigenen Programmdatei und bestimmt daraus, wo das
@@ -119,21 +125,16 @@ Payload readPayloadInfo(const QString &exePath)
     result.offset = total - kFooterSize - payloadSize;
     result.size = footer.payload_size;
 
-    // Am Anfang des Pakets steht seine eigene Art: ein .deb ist ein ar-Archiv und beginnt
-    // mit "!<arch>", ein pacman-Paket ist komprimiert und beginnt mit der Zstd-Kennung
-    // (28 B5 2F FD) oder — alte Fassung — mit der gzip-Kennung (1F 8B). Danach wird
-    // entschieden, welches Werkzeug gerufen wird; der Name der Datei sagt nichts, der ist
-    // auf beiden Verteilern gleich.
+    // Das angehängte Paket muss ein Debian-.deb sein: ein .deb ist ein ar-Archiv und beginnt
+    // mit "!<arch>". Der Name der Datei sagt darüber nichts, also wird hier nicht geraten —
+    // was nicht mit "!<arch>" beginnt, wird abgelehnt statt als fremde Paketform behandelt.
     self.seek(result.offset);
     char kennung[8] = {};
-    if (self.read(kennung, 8) == 8) {
-        const bool zstd = (static_cast<unsigned char>(kennung[0]) == 0x28
-                           && static_cast<unsigned char>(kennung[1]) == 0xB5
-                           && static_cast<unsigned char>(kennung[2]) == 0x2F
-                           && static_cast<unsigned char>(kennung[3]) == 0xFD);
-        const bool gzip = (static_cast<unsigned char>(kennung[0]) == 0x1F
-                           && static_cast<unsigned char>(kennung[1]) == 0x8B);
-        result.istDeb = !zstd && !gzip && std::memcmp(kennung, "!<arch>", 7) == 0;
+    if (self.read(kennung, 8) != 8 || std::memcmp(kennung, "!<arch>", 7) != 0) {
+        result.error = QStringLiteral(
+            "Das angehängte Paket ist kein Ubuntu-Paket. Für Arch/CachyOS gibt es einen "
+            "eigenen Installer — bitte die Datei von ./build-installer-arch.sh benutzen.");
+        return result;
     }
 
     result.valid = true;
@@ -175,60 +176,64 @@ QString laufAusgeben(const QString &programm, const QStringList &argumente, int 
     return QString::fromUtf8(prozess.readAllStandardOutput()).trimmed();
 }
 
-// Das Werkzeug, das auf diesem Rechner Pakete einspielt. Beides zugleich ist selten:
-// auf Arch fehlt apt (was dort als "apt" läuft, ist eine Alias-Abkürzung für pacman und
-// kein Programm), auf Debian fehlt pacman. Ist beides da, gilt pacman — der ältere Weg,
-// und auf einem Rechner mit pacman wird kein Debian-Paket erwartet.
-bool pacmanDa()
+// Farbe für die erklärenden Texte in diesem Fenster. "palette(mid)" war der Fehler dahinter:
+// auf einem dunklen Thema ist mid kaum heller als der Hintergrund, und genau deshalb waren die
+// Erläuterungen unter den Auswahlkästen praktisch nicht zu lesen (gemeldet von einem Nutzer,
+// der erst nachträglich sah, dass dort überhaupt Text steht). Gemischt wird stattdessen der
+// eigentliche Textton mit dem Hintergrund — 70 zu 30. Auf dunklem Grund entsteht so ein heller
+// Ton (Kontrastverhältnis gut 7 zu 1), auf hellem Grund ein dunkler; in beiden Fällen bleibt
+// der Text deutlich secondary zur Überschrift und ist trotzdem lesbar.
+QString hinweisTextFarbe(const QWidget *widget)
 {
-    return !QStandardPaths::findExecutable(QStringLiteral("pacman")).isEmpty();
+    const QPalette palette = widget->palette();
+    const QColor grund = palette.color(QPalette::Window);
+    const QColor text  = palette.color(QPalette::WindowText);
+    const int mischung = (text.red() * 70 + grund.red() * 30) / 100;
+    const int mismatch = (text.green() * 70 + grund.green() * 30) / 100;
+    const int miscblau = (text.blue() * 70 + grund.blue() * 30) / 100;
+    return QStringLiteral("color: rgb(%1, %2, %3);").arg(mischung).arg(mismatch).arg(miscblau);
 }
 
-bool aptDa()
-{
-    return !QStandardPaths::findExecutable(QStringLiteral("apt")).isEmpty()
-           && !QStandardPaths::findExecutable(QStringLiteral("dpkg-query")).isEmpty();
-}
-
-// Ein Paket, das der Verteiler dieses Rechners kennt. Wo keiner von beiden antwortet,
-// bleibt die Antwort leer und zählt nicht.
+// Ein Paket, das dpkg auf diesem Rechner kennt. dpkg-query antwortet leer, wenn das Paket
+// nicht installiert ist — dann zählt die Antwort nicht.
 bool paketDa(const QString &name)
 {
-    if (pacmanDa())
-        return !laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), name}).isEmpty();
     return !laufAusgeben(QStringLiteral("dpkg-query"),
                          {QStringLiteral("-W"), QStringLiteral("-f=${Version}"), name}).isEmpty();
 }
 
-// Was an Horst auf diesem Rechner schon gesetzt ist. Nur das Paketverwaltungsprogramm
-// weiß das sicher: ein installiertes Paket ist der einzige Grund, warum /opt/Horst
-// überhaupt existiert, und es kennt dabei auch die Fassung.
+// Dasselbe für mehrere mögliche Paketnamen. Ubuntu kennt llama.cpp erst ab 25.10 und dort in
+// Stücken ("llama.cpp", "llama.cpp-tools"), auf 24.04 gibt es keines davon. Einer reicht.
+bool paketDaEinesVon(const QStringList &namen)
+{
+    for (const QString &name : namen)
+        if (paketDa(name))
+            return true;
+    return false;
+}
+
+// Was an Horst auf diesem Rechner schon gesetzt ist. Nur dpkg weiß das sicher: ein
+// installiertes Paket ist der einzige Grund, warum /opt/Horst überhaupt existiert, und es
+// kennt dabei auch die Fassung.
 struct HorstPaket {
     bool installiert = false;
-    QString fassung;              // "0.1.258-1" aus pacman, "0.1.258" aus dpkg — leer ohne Paket
+    QString fassung;              // "0.1.258" aus dpkg — leer ohne Paket
     bool gleicheFassung = false;  // die Installationsdatei bringt dieselbe Zahl
 };
 
 HorstPaket horstNachschau(const QString &bringteFassung)
 {
     HorstPaket p;
-    // pacman -Q horsti antwortet "horsti 0.1.258-1"; dpkg-query nennt nur die Zahl.
-    // Ohne Paket antwortet keines von beiden leer — dann ist nichts installiert.
-    if (pacmanDa()) {
-        const QString ausgabe = laufAusgeben(QStringLiteral("pacman"), {QStringLiteral("-Q"), QStringLiteral("horsti")});
-        if (ausgabe.isEmpty())
-            return p;
-        p.fassung = ausgabe.section(QLatin1Char(' '), 1).trimmed();
-    } else {
-        p.fassung = laufAusgeben(QStringLiteral("dpkg-query"),
-                                 {QStringLiteral("-W"), QStringLiteral("-f=${Version}"),
-                                  QStringLiteral("horsti")}).trimmed();
-        if (p.fassung.isEmpty())
-            return p;
-    }
+    // dpkg-query nennt die Zahl allein. Ohne Paket antwortet es leer — dann ist nichts
+    // installiert.
+    p.fassung = laufAusgeben(QStringLiteral("dpkg-query"),
+                             {QStringLiteral("-W"), QStringLiteral("-f=${Version}"),
+                              QStringLiteral("horsti")}).trimmed();
+    if (p.fassung.isEmpty())
+        return p;
     p.installiert = true;
-    // Die Paketfassung hängt eine Bauzahl an ("…-1"), die Installationsdatei nennt nur die
-    // Zahl — verglichen wird der vordere Teil, sonst wäre "gleich" nie zu erreichen.
+    // dpkg hängt der Fassung manchmal eine Bauzahl an ("…-1"), die Installationsdatei nennt
+    // nur die Zahl — verglichen wird der vordere Teil, sonst wäre "gleich" nie zu erreichen.
     p.gleicheFassung = !bringteFassung.isEmpty()
                        && p.fassung.section(QLatin1Char('-'), 0, 0) == bringteFassung;
     return p;
@@ -289,7 +294,8 @@ void dienstNachschau(Nachschau *n)
 
     n->llamaDa = QFileInfo::exists(QStringLiteral("/usr/bin/llama-server"))
                  || da(QStringLiteral("/bin/ki-server.sh"))
-                 || paketDa(QStringLiteral("llama-cpp"));
+                 || da(QStringLiteral("/.local/share/horsti/llama/bin/llama-server"))
+                 || paketDaEinesVon({QStringLiteral("llama.cpp"), QStringLiteral("llama.cpp-tools")});
     n->strataDa = da(QStringLiteral("/.local/share/strata/terminal/current"))
                   || da(QStringLiteral("/.local/bin/strata"));
     n->ollamaDa = QFileInfo::exists(QStringLiteral("/usr/bin/ollama"))
@@ -770,9 +776,18 @@ QVector<EngineFund> enginesuchen(QString *nichtZugeordnet, HomeVorrat *vorrat)
             if (QFileInfo::exists(ort))
                 fund.pfade << ort;
         }
-        if (fund.schlüssel == QLatin1String("llama") && paketDa(QStringLiteral("llama-cpp"))) {
-            fund.installiert = true;
-            fund.fundArt = QStringLiteral("Paket llama-cpp");
+        if (fund.schlüssel == QLatin1String("llama")) {
+            // Die Paketnamen sind über die Ubuntu-Fassungen hinweg verschieden; gefunden wird
+            // das, was es auf diesem Rechner wirklich gibt.
+            static const QStringList engineNamen = {QStringLiteral("llama.cpp"),
+                                                    QStringLiteral("llama.cpp-tools")};
+            for (const QString &name : engineNamen) {
+                if (!paketDa(name))
+                    continue;
+                fund.installiert = true;
+                fund.fundArt = QStringLiteral("Paket %1").arg(name);
+                break;
+            }
         }
         if (!fund.pfade.isEmpty()) {
             fund.installiert = true;
@@ -978,7 +993,79 @@ struct FluxFund {
     qint64 fehlendByte = 0;
     bool flux2Da = false;            // eine FLUX.2-Bestückung liegt komplett — nutzbar
     bool flux3Da = false;            // eine FLUX.3-Bestückung liegt komplett
+    QString diffusionsPfad;          // die Funddatei selbst: sie sagt, wo die Modelle liegen
 };
+
+// Der Grundordner, der der Einrichtungsroutine genannt wird: die Ebene über dem Ordner, in
+// dem die Funddatei liegt. Die Routine hängt den FLUX-Ordner (flux-3-image-klein |
+// flux-2-klein-9b) selbst daran — liegt die Datei schon in so einem FLUX-Ordner, wird eine
+// Ebene zurückgegangen, sonst würden die Modelle doppelt untergeschoben.
+QString fluxGrundAusDatei(const QString &datei)
+{
+    QString ordner = QDir::cleanPath(QFileInfo(datei).absolutePath());
+    if (QFileInfo(ordner).fileName().startsWith(QLatin1String("flux-")))
+        ordner = QDir::cleanPath(QFileInfo(ordner).absolutePath());
+    return ordner;
+}
+
+// Welche Bauteile in diesen Suchorten schon liegen und was für den Standard FLUX.3 noch zu
+// holen wäre. Steht als eigene Funktion da, weil dasselbe Muster im Fenster noch einmal auf
+// einen Ordner angewendet wird, den der Nutzer von Hand gewählt hat (siehe bildOrdnerPruefen).
+void fluxBauteileIn(FluxFund *f, const QStringList &suchorte)
+{
+    struct Rolle {
+        const char *anzeige;
+        const char *muster;
+    };
+    static const Rolle rollen[] = {
+        {"FLUX.3-Diffusion", "flux3-image-klein-*.gguf"},
+        {"FLUX.3-Textencoder", "Qwen3VL-4B-Instruct-*.gguf"},
+        {"FLUX.3-Vision-Stück", "mmproj-Qwen3VL-4B-*.gguf"},
+        {"FLUX.2-Diffusion", "flux-2-klein-9b-*.gguf"},
+        {"FLUX.2-Textencoder", "qwen_3_8b*.safetensors"},
+        {"VAE", "flux2-vae.safetensors"},
+    };
+    bool da[sizeof(rollen) / sizeof(rollen)] = {};
+    for (int i = 0; i < int(sizeof(rollen) / sizeof(rollen)); ++i) {
+        for (const QString &ort : suchorte) {
+            const QStringList treffer = dateienMitMuster(ort, QString::fromLatin1(rollen[i].muster), 2);
+            if (treffer.isEmpty())
+                continue;
+            da[i] = true;
+            const qint64 byte = QFileInfo(treffer.first()).size();
+            f->modelle << QStringLiteral("   %1: %2 (%3)").arg(QString::fromLatin1(rollen[i].anzeige),
+                                                               QFileInfo(treffer.first()).fileName(),
+                                                               groessenAngabe(byte));
+            // Die Diffusionsdatei merkt sich die Funktion, weil daraus der Ordner genommen
+            // wird, der der Einrichtungsroutine genannt wird (i = 0 für FLUX.3, i = 3 für FLUX.2).
+            if ((i == 0 || i == 3) && f->diffusionsPfad.isEmpty())
+                f->diffusionsPfad = treffer.first();
+            break;
+        }
+    }
+    f->flux2Da = da[3] && da[4] && da[5];
+    f->flux3Da = da[0] && da[1] && da[2] && da[5];
+
+    // Was für den Standard FLUX.3 noch fehlt, mit gemessenen Größen (Huggingface,
+    // 8.11.2026). Die VAE ist bei FLUX.2 schon da, wenn sie dort liegt.
+    struct Standard {
+        int rolle;
+        const char *name;
+        qint64 byte;
+    };
+    static const Standard standardDateien[] = {
+        {0, "flux3-image-klein-Q6_K.gguf", 4874083520LL},
+        {1, "Qwen3VL-4B-Instruct-Q8_0.gguf", 4280406144LL},
+        {2, "mmproj-Qwen3VL-4B-Instruct-F16.gguf", 836180256LL},
+        {5, "flux2-vae.safetensors", 336211292LL},
+    };
+    for (const Standard &s : standardDateien) {
+        if (da[s.rolle])
+            continue;
+        f->fehlend << QStringLiteral("%1 (%2)").arg(QString::fromLatin1(s.name), groessenAngabe(s.byte));
+        f->fehlendByte += s.byte;
+    }
+}
 
 // engineFunde sind die Funde der Engine-Suche: ihr Modellordner wird mit durchsucht,
 // denn die Bild-Modelle liegen bei Hans genau dort, wo die Engine ihre Modelle hat.
@@ -1054,54 +1141,13 @@ FluxFund fluxsuchen(HomeVorrat *vorrat, const QVector<EngineFund> &engineFunde)
 
     // Stufe 4: welche Bauteile schon liegen. Ein Fund anderer Güte (andere
     // Quantisierung desselben Modells) zählt als vorhanden.
-    struct Rolle {
-        const char *anzeige;
-        const char *muster;
-    };
-    static const Rolle rollen[] = {
-        {"FLUX.3-Diffusion", "flux3-image-klein-*.gguf"},
-        {"FLUX.3-Textencoder", "Qwen3VL-4B-Instruct-*.gguf"},
-        {"FLUX.3-Vision-Stück", "mmproj-Qwen3VL-4B-*.gguf"},
-        {"FLUX.2-Diffusion", "flux-2-klein-9b-*.gguf"},
-        {"FLUX.2-Textencoder", "qwen_3_8b*.safetensors"},
-        {"VAE", "flux2-vae.safetensors"},
-    };
-    bool da[sizeof(rollen) / sizeof(rollen)] = {};
-    const QStringList suchorte = f.fluxOrdner.isEmpty() ? f.modellOrdner : f.fluxOrdner;
-    for (int i = 0; i < int(sizeof(rollen) / sizeof(rollen)); ++i) {
-        for (const QString &ort : suchorte) {
-            const QStringList treffer = dateienMitMuster(ort, QString::fromLatin1(rollen[i].muster), 2);
-            if (treffer.isEmpty())
-                continue;
-            da[i] = true;
-            const qint64 byte = QFileInfo(treffer.first()).size();
-            f.modelle << QStringLiteral("   %1: %2 (%3)").arg(QString::fromLatin1(rollen[i].anzeige),
-                                                              QFileInfo(treffer.first()).fileName(),
-                                                              groessenAngabe(byte));
-            break;
-        }
-    }
-    f.flux2Da = da[3] && da[4] && da[5];
-    f.flux3Da = da[0] && da[1] && da[2] && da[5];
-
-    // Was für den Standard FLUX.3 noch fehlt, mit gemessenen Größen (Huggingface,
-    // 8.11.2026). Die VAE ist bei FLUX.2 schon da, wenn sie dort liegt.
-    struct Standard {
-        int rolle;
-        const char *name;
-        qint64 byte;
-    };
-    static const Standard standardDateien[] = {
-        {0, "flux3-image-klein-Q6_K.gguf", 4874083520LL},
-        {1, "Qwen3VL-4B-Instruct-Q8_0.gguf", 4280406144LL},
-        {2, "mmproj-Qwen3VL-4B-Instruct-F16.gguf", 836180256LL},
-        {5, "flux2-vae.safetensors", 336211292LL},
-    };
-    for (const Standard &s : standardDateien) {
-        if (da[s.rolle])
-            continue;
-        f.fehlend << QStringLiteral("%1 (%2)").arg(QString::fromLatin1(s.name), groessenAngabe(s.byte));
-        f.fehlendByte += s.byte;
+    fluxBauteileIn(&f, f.fluxOrdner.isEmpty() ? f.modellOrdner : f.fluxOrdner);
+    // Aus der Funddatei selbst wird der Grundordner genommen, falls die Suche oben
+    // keinen nennen konnte: die Modelle liegen oft eine Ebene über dem FLUX-Ordner.
+    if (f.grundOrdner.isEmpty() && !f.diffusionsPfad.isEmpty()) {
+        const QString vater = fluxGrundAusDatei(f.diffusionsPfad);
+        if (QFileInfo(vater).isDir())
+            f.grundOrdner = vater;
     }
     return f;
 }
@@ -1234,11 +1280,8 @@ QString extractPackage(const QString &exePath, const Payload &payload, QString *
     }
     self.seek(payload.offset);
 
-    // Die Arbeitsdatei braucht die Endung, die ihr Verteiler erwartet: apt nimmt ein
-    // .deb nur, wenn der Name auch auf .deb endet, pacman ist die Endung gleichgültig.
-    const QString target = payload.istDeb
-        ? QStringLiteral("/var/tmp/horst-%1-installer.deb").arg(payload.version)
-        : QStringLiteral("/var/tmp/horst-%1-installer.pkg.tar.zst").arg(payload.version);
+    // apt nimmt ein .deb nur, wenn der Name auch auf .deb endet — die Endung ist Pflicht.
+    const QString target = QStringLiteral("/var/tmp/horst-%1-installer.deb").arg(payload.version);
     QFile out(target);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         *error = QStringLiteral("Es konnte keine Arbeitsdatei in /var/tmp angelegt werden. "
@@ -1278,9 +1321,14 @@ public:
     {
         exePath_ = QFileInfo(QStringLiteral("/proc/self/exe")).canonicalFilePath();
         payload_ = readPayloadInfo(exePath_);
-        // Die Routine läuft in einem echten Terminalfenster, ihr Fortschritt kommt deshalb
-        // nicht in diesen Prozess, sondern in eine Datei, die hier nachgelesen wird.
+        // Die Einrichtung läuft als Kindprozess dieses Fensters: ihr Fortschritt und ihre
+        // Fragen stehen in einer Datei, die hier jede Sekunde nachgelesen wird, und ihre
+        // Antworten nimmt sie aus der Antwortdatei. Die Herzdatei sagt der Routine bei
+        // jedem Nachlesen, dass dieses Fenster noch hinschaut — ohne sie fragt sie im
+        // Terminalfenster, in dem sie ihre Ausgabe schreibt.
         fortschrittsDatei_ = QDir::homePath() + QStringLiteral("/.local/share/horsti/einrichtung-fortschritt.txt");
+        frageAntwortDatei_ = QDir::homePath() + QStringLiteral("/.local/share/horsti/einrichtung-frage-antwort.txt");
+        fensterHerzDatei_ = QDir::homePath() + QStringLiteral("/.local/share/horsti/einrichtung-fenster.txt");
 
         // Ist Horst hier schon installiert? Das wird vor dem ersten Klick gebraucht: ohne
         // diese Antwort gibt es keinen Grund, überhaupt nach einem Update-Weg zu fragen.
@@ -1346,6 +1394,43 @@ private slots:
         paketEinspielen();
     }
 
+    // Root-Rechte für den ganzen Installer, so wie sudo sie vorsieht: erst nachsehen, ob der
+    // Zeitstempel dieses Terminals noch gilt — die Vorab-Stufe fragt das Passwort schon, bevor
+    // es dieses Fenster gibt. Sonst wird hier danach gefragt. Das Passwort geht über die
+    // Leitung an sudo -S und wird nicht behalten; danach reicht der Zeitstempel für alles.
+    bool sudoZeitstempelHolen()
+    {
+        if (sudoGeholt_)
+            return true;
+
+        QProcess pruefung;
+        pruefung.start(QStringLiteral("sudo"), {QStringLiteral("-n"), QStringLiteral("-v")});
+        pruefung.waitForFinished(8000);
+        if (pruefung.exitStatus() == QProcess::NormalExit && pruefung.exitCode() == 0) {
+            sudoGeholt_ = true;
+            return true;
+        }
+
+        bool angenommen = false;
+        const QString passwort = QInputDialog::getText(
+            this, QStringLiteral("Passwort für die Installation"),
+            QStringLiteral("Horst wird über die Paketverwaltung installiert. Dafür wird dein "
+                           "Passwort gebraucht:"),
+            QLineEdit::Password, QString(), &angenommen);
+        if (!angenommen || passwort.isEmpty())
+            return false;
+
+        QProcess freischalten;
+        freischalten.start(QStringLiteral("sudo"), {QStringLiteral("-S"), QStringLiteral("-v")});
+        freischalten.write(passwort.toUtf8() + '\n');
+        freischalten.waitForBytesWritten(5000);
+        freischalten.closeWriteChannel();
+        freischalten.waitForFinished(15000);
+        sudoGeholt_ = freischalten.exitStatus() == QProcess::NormalExit
+                      && freischalten.exitCode() == 0;
+        return sudoGeholt_;
+    }
+
     // Beide Wege laufen über dasselbe Einspielen des Pakets. Getrennt ist nur, was danach
     // kommt: die Einrichtung im Terminal, oder das Erneuern der ausgelieferten Dateien.
     void paketEinspielen()
@@ -1354,6 +1439,14 @@ private slots:
         packagePath_ = extractPackage(exePath_, payload_, &error);
         if (packagePath_.isEmpty()) {
             showFailure(error, QString());
+            return;
+        }
+
+        if (!sudoZeitstempelHolen()) {
+            showFailure(QStringLiteral("Ohne Passwort wird Horst nicht installiert — die "
+                                       "Installation ist nicht angefangen."),
+                        QString());
+            allowRetry();
             return;
         }
 
@@ -1369,60 +1462,40 @@ private slots:
         aptGesamt_ = 0;
         aptErledigt_ = 0;
         status_->setVisible(true);
-        status_->setText(QStringLiteral("Warte auf die Passwortabfrage …"));
+        status_->setText(QStringLiteral("Horst wird über die Paketverwaltung installiert …"));
 
         process_ = new QProcess(this);
         process_->setProcessChannelMode(QProcess::MergedChannels);
         connect(process_, &QProcess::readyReadStandardOutput, this, &InstallerWindow::readOutput);
         connect(process_, &QProcess::finished, this, &InstallerWindow::installFinished);
 
-        if (payload_.istDeb) {
-            // apt auf einem Debian-.deb daneben löst die Abhängigkeiten aus den Quellen
-            // auf, genau wie pacman -U. Ohne Terminal unter pkexec darf nichts nachfragen:
-            // DEBIAN_FRONTEND=noninteractive, gesetzt über env, weil pkexec die Umgebung
-            // des Aufrufers nicht mitnimmt.
-            //
-            // --allow-downgrades: beim Erneuern kann die Paketzahl niedriger sein als die
-            // schon installierte — ohne diese Angabe bricht apt ab und der Nutzer sieht ein
-            // Installationsfenster, das nichts installiert.
-            //
-            // Dpkg::Options::=--force-overwrite: dasselbe wie unten pacman --overwrite. Hat
-            // der Nutzer Horst vorher an dpkg vorbei installiert (z.B. von Hand nach einem
-            // pacman-Paket), liegen die Dateien herrenlos im System und dpkg bricht mit
-            // "trying to overwrite" ab. Begrenzt wird dadurch nichts — dpkg überschreibt nur
-            // die Dateien, die sein eigenes Paket betreffen.
-            process_->start(QStringLiteral("pkexec"),
-                            {QStringLiteral("env"),
-                             QStringLiteral("DEBIAN_FRONTEND=noninteractive"),
-                             QStringLiteral("apt"), QStringLiteral("install"),
-                             QStringLiteral("-y"), QStringLiteral("--allow-downgrades"),
-                             // Ohne --reinstall sagt apt bei derselben Zahl nur "already the
-                             // newest version" und lässt die Dateien liegen — pacman -U
-                             // spielt dagegen auch dieselbe Fassung noch einmal ein. Genau
-                             // das erwartet der Erneuern-Weg.
-                             QStringLiteral("--reinstall"),
-                             QStringLiteral("-o"),
-                             QStringLiteral("Dpkg::Options::=--force-overwrite"),
-                             packagePath_});
-            return;
-        }
-
-        // pacman löst die Abhängigkeiten selbst aus den Repos auf. --noconfirm ist nötig,
-        // weil unter pkexec kein Terminal für Rückfragen zur Verfügung steht.
+        // apt-get spielt das .deb ein und löst dabei die Abhängigkeiten aus den Quellen auf.
+        // DEBIAN_FRONTEND=noninteractive, weil das Fenster keine Rückfragen von dpkg
+        // beantworten kann: ohne diese Angabe hängt dpkg in einer Frage, die niemand sieht.
+        // (sudo kürzt die Umgebung ohnehin zusammen, darum steht die Variable hinter env.)
         //
-        // --overwrite: Hat der Nutzer Horst vorher schon einmal an pacman vorbei
-        // installiert (z.B. aus einem .deb), liegen dessen Dateien herrenlos im System und
-        // pacman bricht mit "existiert im Dateisystem" ab. Die Muster sind bewusst eng auf
-        // Horsts eigene Pfade begrenzt — fremde Pakete bleiben unangetastet.
-        process_->start(QStringLiteral("pkexec"),
-                        {QStringLiteral("pacman"), QStringLiteral("-U"),
-                         QStringLiteral("--noconfirm"),
-                         QStringLiteral("--overwrite"), QStringLiteral("/opt/Horst/*"),
-                         QStringLiteral("--overwrite"), QStringLiteral("/usr/bin/horsti"),
-                         QStringLiteral("--overwrite"),
-                         QStringLiteral("/usr/share/applications/horsti.desktop"),
-                         QStringLiteral("--overwrite"),
-                         QStringLiteral("/usr/share/icons/hicolor/*/apps/horsti.png"),
+        // --allow-downgrades: beim Erneuern kann die Paketzahl niedriger sein als die schon
+        // installierte — ohne diese Angabe bricht apt ab und der Nutzer sieht ein
+        // Installationsfenster, das nichts installiert.
+        //
+        // --reinstall: ohne diese Angabe sagt apt bei derselben Zahl nur "already the newest
+        // version" und lässt die Dateien liegen. Genau das erwartet der Erneuern-Weg.
+        //
+        // Dpkg::Options::=--force-overwrite: Hat der Nutzer Horst vorher an dpkg vorbei
+        // installiert (z.B. von Hand), liegen die Dateien herrenlos im System und dpkg bricht
+        // mit "trying to overwrite" ab. Begrenzt wird dadurch nichts — dpkg überschreibt nur
+        // die Dateien, die sein eigenes Paket betreffen.
+        //
+        // sudo -n: das Passwort ist schon geholt (sudo -v), diese Zeile fragt nicht noch
+        // einmal. -n statt -S, weil das Passwort nie durch eine Leitung oder ein Fenster geht.
+        process_->start(QStringLiteral("sudo"),
+                        {QStringLiteral("-n"), QStringLiteral("env"),
+                         QStringLiteral("DEBIAN_FRONTEND=noninteractive"),
+                         QStringLiteral("apt-get"), QStringLiteral("install"),
+                         QStringLiteral("-y"), QStringLiteral("--allow-downgrades"),
+                         QStringLiteral("--reinstall"),
+                         QStringLiteral("-o"),
+                         QStringLiteral("Dpkg::Options::=--force-overwrite"),
                          packagePath_});
     }
 
@@ -1448,24 +1521,9 @@ private slots:
             details_->append(chunk.trimmed());
         }
 
-        // pacman meldet Schritte als "(3/14) installing gtk3" — daraus Balken und Text.
-        static const QRegularExpression step(
-            QStringLiteral("\\((\\d+)/(\\d+)\\)\\s+(\\S+)\\s+(\\S+)"));
-        auto matches = step.globalMatch(chunk);
-        while (matches.hasNext()) {
-            const auto match = matches.next();
-            const int current = match.captured(1).toInt();
-            const int total = match.captured(2).toInt();
-            if (total > 0) {
-                progress_->setRange(0, total);
-                progress_->setValue(current);
-                status_->setText(QStringLiteral("Installiere %1 …").arg(match.captured(4)));
-            }
-        }
-
-        // apt und dpkg melden nicht in "(3/14)"-Zeilen. Vorweg kommt die Zahl der Pakete
+        // apt-get und dpkg melden ihren Fortschritt so: vorweg die Zahl der Pakete
         // („1 newly installed"), danach spielt dpkg eins nach dem anderen ein und sagt je
-        // Paket „Setting up horsti (0.1.262) …". Aus beidem wird derselbe Balken wie oben.
+        // Paket „Setting up horsti (0.1.262) …". Aus beidem wird der Balken.
         static const QRegularExpression aptAnzahl(QStringLiteral("(\\d+) newly installed"));
         static const QRegularExpression aptSchritt(QStringLiteral("Setting up (\\S+)"));
         const auto anzahl = aptAnzahl.match(chunk);
@@ -1520,18 +1578,24 @@ private slots:
             return;
         }
 
-        // 126/127 = polkit hat die Ausführung abgelehnt, praktisch immer ein Klick auf
-        // "Abbrechen" im Passwortdialog.
-        if (exitCode == 126 || exitCode == 127) {
-            showFailure(QStringLiteral("Die Installation wurde abgebrochen, weil die "
-                                       "Passwortabfrage nicht bestätigt wurde."),
-                        QString());
+        // sudo hat nicht durchgedurft: kein Zeitstempel mehr, kein Terminal zum Fragen, oder
+        // das Passwort war falsch. Gesehen werden die Sätze, die sudo selbst sagt — nicht ein
+        // bloßes „sudo" im Text von apt: apt empfiehlt gern „sudo apt-get …", und das ist kein
+        // Passwortproblem. Dann wird beim nächsten Versuch neu gefragt.
+        if (log_.contains(QStringLiteral("a password is required"))
+            || log_.contains(QStringLiteral("terminal is required"))
+            || log_.contains(QStringLiteral("incorrect password attempts"))
+            || log_.contains(QStringLiteral("no tty present"))) {
+            sudoGeholt_ = false;
+            showFailure(QStringLiteral(
+                            "Für die Installation braucht dieses Programm dein Passwort. "
+                            "Bitte erneut versuchen — die Abfrage kommt dann im Fenster."),
+                        log_);
             allowRetry();
             return;
         }
 
-        if (log_.contains(QStringLiteral("exists in filesystem"))
-            || log_.contains(QStringLiteral("existiert im Dateisystem"))) {
+        if (log_.contains(QStringLiteral("trying to overwrite"))) {
             showFailure(QStringLiteral(
                             "Auf diesem System liegen noch Reste einer früheren "
                             "Horst-Installation, die nicht über die Paketverwaltung "
@@ -1542,12 +1606,14 @@ private slots:
             return;
         }
 
-        if (log_.contains(QStringLiteral("target not found"))) {
+        if (log_.contains(QStringLiteral("unmet dependencies"))
+            || log_.contains(QStringLiteral("not installable"))
+            || log_.contains(QStringLiteral("Unable to locate package"))) {
             showFailure(QStringLiteral(
-                            "Es fehlen benötigte Programme, die auf diesem System nicht "
-                            "gefunden wurden. Das passiert, wenn die Paketliste veraltet "
-                            "ist. Bitte einmal das System aktualisieren und den Installer "
-                            "danach erneut starten."),
+                            "Ein benötigtes Programm wird auf diesem System nicht gefunden. "
+                            "Das passiert, wenn die Paketliste veraltet ist. Bitte einmal "
+                            "aktualisieren (sudo apt update) und den Installer danach erneut "
+                            "starten."),
                         log_);
             allowRetry();
             return;
@@ -1619,6 +1685,8 @@ private slots:
         fortschrittsPosition_ = 0;
         startMeldung_.clear();
         QFile::remove(fortschrittsDatei_);
+        QFile::remove(frageAntwortDatei_);
+        frageId_ = 0;
 
         routine_ = new QProcess(this);
         routine_->setProcessChannelMode(QProcess::MergedChannels);
@@ -1636,6 +1704,16 @@ private slots:
     // Terminal, nicht in dieses Fenster. Gelesen wird ab der letzten bekannten Stelle.
     void fortschrittNachlesen()
     {
+        // Die Herzdatei sagt der Routine bei jedem Nachlesen: dieses Fenster schaut gerade
+        // hin. Solange sie frisch ist, bleibt eine Frage dieser Oberfläche überlassen;
+        // hört dieses Fenster auf zu lesen, veraltet sie und die Routine fragt im Terminal.
+        einrichtungsOrdnerAnlegen();
+        QFile herz(fensterHerzDatei_);
+        if (herz.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            herz.write(QByteArray::number(QDateTime::currentSecsSinceEpoch()));
+            herz.close();
+        }
+
         QFile datei(fortschrittsDatei_);
         if (!datei.exists() || !datei.open(QIODevice::ReadOnly))
             return;
@@ -1646,7 +1724,126 @@ private slots:
         if (!neuerText.isEmpty())
             details_->append(neuerText.trimmed());
         fortschrittLesen(neuerText);
+        frageLesen(neuerText);
     }
+
+    // Die Fragebehandlung ist gewöhnlicher Code, keine Signalannahme: sie wird von den
+    // Knöpfen und dem Freifeld angesprochen. Der Frageblock muss vor ihr stehen, weil ihre
+    // Signaturen ihn nennen.
+private:
+    // Ein Frageblock, so wie die Routine ihn schreibt (siehe horsti_einrichtung.sh):
+    //     Frage: <id> / Frage-Text: <die Frage> / Frage-Option: <wert> | <Knopf> …
+    //     Frage-Freitext: ja, wenn eine freie Eingabe erlaubt ist.
+    // Ein Block wird von der Routine mit EINEM printf geschrieben, kommt also ganz in
+    // einem Nachlesen an — eine halbe Frage steht hier nie.
+    struct FrageBlock
+    {
+        int id = 0;
+        QString text;
+        QVector<QPair<QString, QString>> optionen;   // Antwortwert, Knopftext
+        bool freitext = false;
+    };
+
+    // Der Ordner, in dem die Routine und dieses Fenster ihre Dateien austauschen. Er kann
+    // noch fehlen, wenn die Routine noch nichts geschrieben hat — vor dem eigenen Schreiben
+    // wird er angelegt.
+    static void einrichtungsOrdnerAnlegen()
+    {
+        QDir ordner(QDir::homePath() + QStringLiteral("/.local/share/horsti"));
+        if (!ordner.exists())
+            ordner.mkpath(QStringLiteral("."));
+    }
+
+    void frageLesen(const QString &neuerText)
+    {
+        FrageBlock blok;
+        const QStringList zeilen = neuerText.split(QLatin1Char('\n'));
+        for (const QString &zeile : zeilen) {
+            if (zeile.startsWith(QStringLiteral("Frage: "))) {
+                frageAnzeigen(blok);
+                blok = FrageBlock();
+                blok.id = zeile.mid(7).trimmed().toInt();
+            } else if (zeile.startsWith(QStringLiteral("Frage-Text: "))) {
+                blok.text = zeile.mid(12);
+            } else if (zeile.startsWith(QStringLiteral("Frage-Option: "))) {
+                const QString rest = zeile.mid(14);
+                const int trenner = rest.indexOf(QStringLiteral(" | "));
+                if (trenner < 0)
+                    blok.optionen.append(qMakePair(rest.trimmed(), rest.trimmed()));
+                else
+                    blok.optionen.append(qMakePair(rest.left(trenner).trimmed(),
+                                                   rest.mid(trenner + 3).trimmed()));
+            } else if (zeile.startsWith(QStringLiteral("Frage-Freitext"))) {
+                blok.freitext = true;
+            }
+        }
+        frageAnzeigen(blok);
+    }
+
+    // Ein Frageblock, der beantwortet werden soll. Beantwortet wird nur die neueste
+    // Frage — eine ältere, die schon beantwortet wurde, erscheint hier kein zweites Mal.
+    void frageAnzeigen(const FrageBlock &blok)
+    {
+        if (blok.id <= frageId_ || blok.text.isEmpty())
+            return;
+        frageId_ = blok.id;
+        frageText_->setText(blok.text);
+        while (QLayoutItem *alt = frageOptionLayout_->takeAt(0)) {
+            if (alt->widget())
+                alt->widget()->deleteLater();
+            delete alt;
+        }
+        for (const auto &option : blok.optionen) {
+            const QString wert = option.first;
+            const QString beschriftung = option.second.isEmpty() ? wert : option.second;
+            auto *knopf = new QPushButton(beschriftung);
+            const int id = blok.id;
+            connect(knopf, &QPushButton::clicked, this, [this, id, wert] { frageSenden(id, wert); });
+            frageOptionLayout_->addWidget(knopf);
+        }
+        frageFreifeld_->setVisible(blok.freitext);
+        frageFreifeld_->clear();
+        frageKasten_->setVisible(true);
+        status_->setVisible(true);
+        status_->setText(QStringLiteral("Die Einrichtung fragt — die Antwort geht an dieses Fenster."));
+    }
+
+    // Die Antwort in die Antwortdatei der Routine: zwei Zeilen „frage=" und „antwort=".
+    // Die Routine nimmt sie, solange ihre Herzdatei frisch ist; danach fragt sie im
+    // Terminal, damit nichts hängt.
+    void frageSenden(int id, const QString &wert)
+    {
+        if (wert.isEmpty())
+            return;
+        einrichtungsOrdnerAnlegen();
+        // Erst die Behelfsdatei, dann umbenannt: die Routine sieht die Antwortdatei nur
+        // ganz oder gar nicht, nie eine halbe Zeile.
+        const QString behelff = frageAntwortDatei_ + QStringLiteral(".behelf");
+        QFile datei(behelff);
+        if (!datei.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            status_->setText(QStringLiteral("Die Antwort konnte nicht geschrieben werden — "
+                                            "bitte im Terminalfenster antworten."));
+            return;
+        }
+        QTextStream strom(&datei);
+        strom << "frage=" << id << '\n' << "antwort=" << wert << '\n';
+        strom.flush();
+        datei.close();
+        QFile::remove(frageAntwortDatei_);
+        if (!datei.rename(frageAntwortDatei_)) {
+            status_->setText(QStringLiteral("Die Antwort konnte nicht fertiggestellt werden — "
+                                            "bitte im Terminalfenster antworten."));
+            return;
+        }
+        frageKasten_->setVisible(false);
+        details_->append(QStringLiteral("Antwort gesendet: %1").arg(wert));
+        status_->setText(QStringLiteral("Antwort gesendet — die Einrichtung arbeitet weiter."));
+    }
+
+    // Die freie Eingabe einer Frage, die eine Antwort als Text erlaubt (Ordner, Modellname).
+    void frageFreitextSenden() { frageSenden(frageId_, frageFreifeld_->text().trimmed()); }
+
+private slots:
 
     // Der Startprozess ist durch, die Routine läuft weiter im Terminal. Ein anderer
     // Ausgang als 0 heißt: auf diesem System ist kein Terminalprogramm zu finden.
@@ -1693,6 +1890,9 @@ private slots:
             fortschrittsTimer_->stop();
         progress_->setVisible(false);
         status_->setVisible(false);
+        // Kein Lebenszeichen mehr: die Routine merkt an der Herzdatei, dass hier niemand
+        // mehr antwortet, und fragt ihrerseits im Terminal.
+        frageKasten_->setVisible(false);
     }
 
     // Die Routine hat ihr Ende gemeldet.
@@ -1908,6 +2108,66 @@ private slots:
         modellStatusAktualisieren();
     }
 
+    // Zu der Klickbox „Bildmodelle liegen schon vor — ich zeige den Ordner" der Dialog.
+    // Ein Abbruch lässt den bisherigen Ordner stehen: eintippen kann man ihn auch.
+    void bildOrdnerDialog()
+    {
+        const QString anfang = bildOrdnerWaehl_.isEmpty() ? QDir::homePath() : bildOrdnerWaehl_;
+        const QString gezeigt = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("Ordner mit den Bildmodellen zeigen"), anfang);
+        if (gezeigt.isEmpty())
+            return;
+        bildOrdnerPruefen(gezeigt);
+    }
+
+    // Was in einem gezeigten Ordner liegt: der Ordner selbst (bis zwei Ebenen tief, das
+    // erfasst seinen FLUX-Ordner), seine FLUX-Unterordner und die FLUX-Ordner eine Ebene
+    // höher — dort liegen die Modelle fast immer. Der Vater selbst wird nicht durchgangen:
+    // er kann eine ganze Festplatte sein. Aus der Funddatei wird der Ordner genommen, der
+    // der Einrichtungsroutine genannt wird; sie hängt den FLUX-Ordner selbst daran an.
+    void bildOrdnerPruefen(const QString &ordner)
+    {
+        // Von Hand eingetippt kann relativ sein oder ".." enthalten. Aufgelöst wird hier,
+        // nicht bei der Einrichtungsroutine: die läuft in einem anderen Arbeitsordner und
+        // würde einen relativen Pfad an einem anderen Ort suchen.
+        bildOrdnerWaehl_ = ordner.trimmed().isEmpty()
+                               ? QString() : QDir::cleanPath(QDir(ordner).absolutePath());
+        if (bildOrdnerFeld_->text() != bildOrdnerWaehl_)
+            bildOrdnerFeld_->setText(bildOrdnerWaehl_);
+        bildOrdnerFund_ = FluxFund();
+        bildOrdnerGrund_.clear();
+        if (bildOrdnerWaehl_.isEmpty() || !QFileInfo(bildOrdnerWaehl_).isDir())
+            return;
+        QStringList orte;
+        const auto aufnahme = [&orte](const QString &o) {
+            if (!o.isEmpty() && QFileInfo(o).isDir() && !orte.contains(o))
+                orte << o;
+        };
+        aufnahme(bildOrdnerWaehl_);
+        for (const QString &u : fluxOrdnerIm(bildOrdnerWaehl_))
+            aufnahme(u);
+        const QString vater = QFileInfo(bildOrdnerWaehl_).absolutePath();
+        for (const QString &u : fluxOrdnerIm(vater))
+            aufnahme(u);
+        fluxBauteileIn(&bildOrdnerFund_, orte);
+        // Liegt eine Diffusion in einem FLUX-Ordner, wird dessen Vater genannt — sonst der
+        // gezeigte Ordner selbst. Beides hängt die Routine an, wohin sie soll.
+        bildOrdnerGrund_ = bildOrdnerFund_.diffusionsPfad.isEmpty()
+                               ? bildOrdnerWaehl_ : fluxGrundAusDatei(bildOrdnerFund_.diffusionsPfad);
+    }
+
+    // Ordnerfeld und Hinweis gehören zur Klickbox „Bild-Erzeugung": ohne sie wird nichts
+    // eingeladen, dann ist das Zeigen eines Modellordners sinnlos.
+    void bildOrdnerSichtbarkeit()
+    {
+        const bool bild = bildCheck_->isChecked();
+        const bool gezeigt = bildOrdnerBox_->isChecked();
+        bildOrdnerBox_->setEnabled(bild);
+        bildOrdnerKnopf_->setEnabled(bild && gezeigt);
+        bildOrdnerFeld_->setVisible(bild && gezeigt);
+        bildOrdnerHinweis_->setVisible(bild && gezeigt);
+    }
+
 private:
     // Die Klickbox-Seite: Fund der Nachschau, Engine, Modellordner, Bild-Erzeugung.
     QWidget *einrichtungsSeite()
@@ -1947,7 +2207,7 @@ private:
         engineStatusAnzeige_ = new QLabel;
         engineStatusAnzeige_->setWordWrap(true);
         engineStatusAnzeige_->setVisible(false);
-        engineStatusAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        engineStatusAnzeige_->setStyleSheet(hinweisTextFarbe(this));
         engineLayout->addWidget(engineStatusAnzeige_);
         connect(llamaRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
         connect(strataRadio_, &QRadioButton::toggled, this, &InstallerWindow::auswahlGeaendert);
@@ -1968,7 +2228,7 @@ private:
         // nicht erst nach der Ordnerwahl.
         ordnerAnzeige_ = new QLabel;
         ordnerAnzeige_->setWordWrap(true);
-        ordnerAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        ordnerAnzeige_->setStyleSheet(hinweisTextFarbe(this));
         ordnerLayout->addWidget(ordnerAnzeige_);
         connect(ordnerEigenRadio_, &QRadioButton::toggled, this, &InstallerWindow::ordnerModusGewaehlt);
         layout->addWidget(ordnerKasten);
@@ -1987,10 +2247,57 @@ private:
             "Modellordner. Für die Bild-Erzeugung hält der Umschalter den Text-Server an und "
             "startet ihn danach wieder."));
         erklaerung->setWordWrap(true);
-        erklaerung->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        erklaerung->setStyleSheet(hinweisTextFarbe(this));
         bildLayout->addWidget(erklaerung);
         bildCheck_ = new QCheckBox(QStringLiteral("Bild-Erzeugung mit einrichten"));
         bildLayout->addWidget(bildCheck_);
+
+        // Bildmodelle können auf jeder Festplatte in jedem Ordner liegen, oft eine Ebene
+        // über dem Ordner, den eine Engine oder eine frühere Einrichtung nennt. Die Suche
+        // kennt nur, was in einer Datei nachzulesen ist — wo nichts steht, zeigt der Nutzer
+        // den Ordner selbst.
+        auto *bildOrdnerZeile = new QHBoxLayout;
+        bildOrdnerBox_ = new QCheckBox(QStringLiteral("Bildmodelle liegen schon vor — ich zeige den Ordner"));
+        bildOrdnerKnopf_ = new QPushButton(QStringLiteral("Ordner wählen…"));
+        bildOrdnerZeile->addWidget(bildOrdnerBox_);
+        bildOrdnerZeile->addWidget(bildOrdnerKnopf_);
+        bildOrdnerZeile->addStretch();
+        bildLayout->addLayout(bildOrdnerZeile);
+        bildOrdnerFeld_ = new QLineEdit;
+        bildOrdnerFeld_->setPlaceholderText(QStringLiteral("Ordner mit den Bildmodellen — auch von Hand eintippbar"));
+        bildLayout->addWidget(bildOrdnerFeld_);
+        auto *bildOrdnerHinweis = new QLabel(QStringLiteral(
+            "Geprüft wird, was in diesem Ordner, in seinen FLUX-Ordnern darunter und in einem "
+            "FLUX-Ordner eine Ebene höher liegt. Der Ordner bleibt, wie er ist: Es wird nur "
+            "ergänzt, was fehlt."));
+        bildOrdnerHinweis->setWordWrap(true);
+        bildOrdnerHinweis->setStyleSheet(hinweisTextFarbe(this));
+        bildLayout->addWidget(bildOrdnerHinweis);
+        bildOrdnerBox_->setEnabled(false);
+        bildOrdnerKnopf_->setEnabled(false);
+        bildOrdnerFeld_->setVisible(false);
+        bildOrdnerHinweis->setVisible(false);
+        bildOrdnerHinweis_ = bildOrdnerHinweis;
+        connect(bildOrdnerBox_, &QCheckBox::toggled, this, [this](bool an) {
+            // Wer die Klickbox setzt, will einen Ordner zeigen: der Dialog kommt ohne extra Klick.
+            if (an)
+                bildOrdnerDialog();
+            bildOrdnerSichtbarkeit();
+            fluxStatusAktualisieren();
+            auswahlGeaendert();
+        });
+        connect(bildOrdnerKnopf_, &QPushButton::clicked, this, [this]() {
+            bildOrdnerDialog();
+            fluxStatusAktualisieren();
+            auswahlGeaendert();
+        });
+        // Von Hand eingetippt oder korrigiert — dieselbe Prüfung wie im Dialog.
+        connect(bildOrdnerFeld_, &QLineEdit::editingFinished, this, [this]() {
+            bildOrdnerPruefen(bildOrdnerFeld_->text().trimmed());
+            fluxStatusAktualisieren();
+            auswahlGeaendert();
+        });
+
         auto *fluxZeile = new QHBoxLayout;
         flux3Radio_ = new QRadioButton(QStringLiteral("FLUX.3 Klein (10,3 GB — Standard)"));
         flux2Radio_ = new QRadioButton(QStringLiteral("FLUX.2 Klein 9B (liegt schon hier)"));
@@ -2003,11 +2310,11 @@ private:
             "seine Modelle auf diesem Rechner schon vollständig liegen — dann bleibt alles "
             "liegen, wie es ist, und es wird nichts geladen."));
         fassungText->setWordWrap(true);
-        fassungText->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        fassungText->setStyleSheet(hinweisTextFarbe(this));
         bildLayout->addWidget(fassungText);
         fluxStatusAnzeige_ = new QLabel;
         fluxStatusAnzeige_->setWordWrap(true);
-        fluxStatusAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        fluxStatusAnzeige_->setStyleSheet(hinweisTextFarbe(this));
         bildLayout->addWidget(fluxStatusAnzeige_);
         fluxStatusAnzeige_->setVisible(false);
         flux3Radio_->setEnabled(false);
@@ -2022,6 +2329,8 @@ private:
             } else if (!flux3Radio_->isChecked() && !flux2Radio_->isChecked()) {
                 flux3Radio_->setChecked(true);       // Standard, wenn nichts gewählt ist
             }
+            // Der Modellordner gehört zur Bild-Erzeugung: ohne sie wird nichts eingeladen.
+            bildOrdnerSichtbarkeit();
             fluxStatusAktualisieren();
             auswahlGeaendert();
         });
@@ -2191,28 +2500,54 @@ private:
             fluxStatusAnzeige_->setVisible(false);   // vor dem Suchen steht hier nichts Echtes
             return;
         }
+        // Ein gezeigter Ordner zählt mehr als die Suche: die Suche findet nur, was in einer
+        // Datei nachzulesen ist, und was der Nutzer zeigt, weiß er. Nach sd-cli wird trotzdem
+        // die Suche gefragt — das hängt nicht am Modellordner.
+        const bool gezeigt = bildOrdnerBox_->isChecked() && !bildOrdnerWaehl_.isEmpty();
+        const FluxFund &fund = gezeigt ? bildOrdnerFund_ : fluxFund_;
         QStringList zeilen;
         if (fluxFund_.cliGefunden)
             zeilen << QStringLiteral("sd-cli ist schon da (%1): %2").arg(fluxFund_.cliFundArt, fluxFund_.cliPfad);
         else
             zeilen << QStringLiteral("Auf diesem Rechner wurde kein sd-cli gefunden — "
                                      "stable-diffusion.cpp wird geholt und hier gebaut.");
-        if (!fluxFund_.modellOrdner.isEmpty())
+        if (gezeigt) {
+            zeilen << QStringLiteral("Gezeigter Modellordner: %1").arg(bildOrdnerWaehl_);
+            if (!bildOrdnerGrund_.isEmpty() && bildOrdnerGrund_ != bildOrdnerWaehl_)
+                zeilen << QStringLiteral("Die Modelldateien liegen eine Ebene höher: %1").arg(bildOrdnerGrund_);
+            if (fund.modelle.isEmpty())
+                zeilen << QStringLiteral("In diesem Ordner und eine Ebene darüber wurde noch kein FLUX-Bauteil "
+                                        "gefunden — was fehlt, wird dort hingeschrieben.");
+            // Die Modelle sollen dorthin, und dieses Konto lädt sie herunter: ohne Schreibrecht
+            // fällt das erst mitten in der Einrichtung auf.
+            if (!QFileInfo(bildOrdnerWaehl_).isWritable())
+                zeilen << QStringLiteral("Achtung: %1 kann von diesem Konto nicht beschrieben werden — die "
+                                        "Modelle sollen dort hin, der Ordner braucht also Schreibrecht.")
+                              .arg(bildOrdnerWaehl_);
+        } else if (!fluxFund_.modellOrdner.isEmpty())
             zeilen << QStringLiteral("Bildmodelle liegen in: %1")
                           .arg(fluxFund_.modellOrdner.join(QStringLiteral(", ")));
         else
             zeilen << QStringLiteral("Es wurde kein Ordner mit Bildmodellen gefunden.");
-        for (const QString &zeile : fluxFund_.modelle)
+        for (const QString &zeile : fund.modelle)
             zeilen << zeile;
-        if (fluxFund_.flux3Da)
+        if (fund.flux3Da)
             zeilen << QStringLiteral("FLUX.3 liegt schon vollständig hier — es wird nichts geladen.");
-        else if (!fluxFund_.fehlend.isEmpty())
-            zeilen << QStringLiteral("Für FLUX.3 zu holen, zusammen %1:").arg(groessenAngabe(fluxFund_.fehlendByte))
-                   << QStringLiteral("   ") + fluxFund_.fehlend.join(QStringLiteral("\n   "));
-        if (fluxFund_.flux2Da)
+        else if (!fund.fehlend.isEmpty())
+            zeilen << QStringLiteral("Für FLUX.3 zu holen, zusammen %1:").arg(groessenAngabe(fund.fehlendByte))
+                   << QStringLiteral("   ") + fund.fehlend.join(QStringLiteral("\n   "));
+        if (fund.flux2Da)
             zeilen << QStringLiteral("FLUX.2 liegt vollständig hier — kann weiterbenutzt werden.");
         fluxStatusAnzeige_->setText(zeilen.join(QLatin1Char('\n')));
         fluxStatusAnzeige_->setVisible(true);
+
+        // FLUX.2 wird angeboten, sobald irgendwo eine vollständige Bestückung liegt — auch in
+        // einem gezeigten Ordner. Fällt sie weg, darf die Fassungswahl nicht ins Leere laufen.
+        const bool flux2Da = fluxFund_.flux2Da || fund.flux2Da;
+        flux2Radio_->setVisible(flux2Da);
+        flux2Radio_->setEnabled(bildCheck_->isChecked() && flux2Da);
+        if (!flux2Da && flux2Radio_->isChecked())
+            flux3Radio_->setChecked(true);
     }
 
     Antworten antwortenSammeln() const
@@ -2243,6 +2578,11 @@ private:
         antworten.bildOrdner = fluxFund_.grundOrdner;
         if (antworten.bildOrdner.isEmpty() && !fluxFund_.modellOrdner.isEmpty())
             antworten.bildOrdner = fluxFund_.modellOrdner.first();
+        // Ein gezeigter Ordner geht vor: der Nutzer weiß, wo seine Modelle liegen, und die
+        // Suche hat es nicht aus einer Datei lesen können. Genannt wird der Ordner, der die
+        // Modelle enthält — eine Ebene höher, wenn die Funddatei in einem FLUX-Ordner lag.
+        if (bildOrdnerBox_->isChecked() && !bildOrdnerWaehl_.isEmpty())
+            antworten.bildOrdner = bildOrdnerGrund_.isEmpty() ? bildOrdnerWaehl_ : bildOrdnerGrund_;
         return antworten;
     }
 
@@ -2273,7 +2613,7 @@ private:
         title->setFont(titleFont);
         titles->addWidget(title);
         auto *subtitle = new QLabel(QStringLiteral("Dein Linux-Assistent"));
-        subtitle->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        subtitle->setStyleSheet(hinweisTextFarbe(this));
         titles->addWidget(subtitle);
         headerLayout->addLayout(titles);
         headerLayout->addStretch();
@@ -2322,7 +2662,7 @@ private:
 
         horstStatusAnzeige_ = new QLabel;
         horstStatusAnzeige_->setWordWrap(true);
-        horstStatusAnzeige_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        horstStatusAnzeige_->setStyleSheet(hinweisTextFarbe(this));
         horstStatusAnzeige_->setText(horstPaket_.gleicheFassung
             ? QStringLiteral("Diese Datei bringt dieselbe Fassung (%1). Aktualisieren geht "
                              "trotzdem: die Dateien, die Horst ausliefert, werden dabei auf "
@@ -2351,8 +2691,31 @@ private:
 
         status_ = new QLabel;
         status_->setVisible(false);
-        status_->setStyleSheet(QStringLiteral("color: palette(mid);"));
+        status_->setStyleSheet(hinweisTextFarbe(this));
         body->addWidget(status_);
+
+        // Die Frage der Einrichtungsroutine. Sie steht in ihrer Fortschrittsdatei, die
+        // dieses Fenster jede Sekunde liest, und wird hier beantwortet: der Nutzer schaut
+        // auf dieses Fenster, während die Routine in ihrem Terminalfenster arbeitet.
+        frageKasten_ = new QFrame;
+        frageKasten_->setFrameShape(QFrame::StyledPanel);
+        auto *frageLayout = new QVBoxLayout(frageKasten_);
+        frageLayout->setContentsMargins(12, 10, 12, 10);
+        frageLayout->setSpacing(8);
+        frageText_ = new QLabel;
+        frageText_->setWordWrap(true);
+        frageText_->setTextFormat(Qt::PlainText);
+        frageLayout->addWidget(frageText_);
+        frageOptionLayout_ = new QVBoxLayout;
+        frageOptionLayout_->setSpacing(6);
+        frageLayout->addLayout(frageOptionLayout_);
+        frageFreifeld_ = new QLineEdit;
+        frageFreifeld_->setVisible(false);
+        frageFreifeld_->setPlaceholderText(QStringLiteral("antworten und mit Enter senden"));
+        connect(frageFreifeld_, &QLineEdit::returnPressed, this, &InstallerWindow::frageFreitextSenden);
+        frageLayout->addWidget(frageFreifeld_);
+        frageKasten_->setVisible(false);
+        body->addWidget(frageKasten_);
 
         detailsToggle_ = new QCheckBox(QStringLiteral("Technische Details anzeigen"));
         detailsToggle_->setVisible(false);
@@ -2440,6 +2803,7 @@ private:
     QString packagePath_;
     int aptGesamt_ = 0;      // „N newly installed" von apt, 0 ohne diese Zeile
     int aptErledigt_ = 0;    // „Setting up …"-Zeilen, die schon gesehen wurden
+    bool sudoGeholt_ = false; // sudo -v läuft genau einmal in diesem Installer
     QString log_;
     QString startMeldung_;   // was horst --einrichtung über seinen Misserfolg selbst sagt
     Payload payload_;
@@ -2450,6 +2814,17 @@ private:
     QString fortschrittsDatei_;
     qint64 fortschrittsPosition_ = 0;
     bool einrichtungLaeuft_ = false;
+
+    // Der Fragekanal der Einrichtung (Protokoll siehe horsti_einrichtung.sh): Fragen stehen
+    // in der Fortschrittsdatei, Antworten schreibt dieses Fenster in die Antwortdatei, und
+    // die Herzdatei ist bei jedem Nachlesen das Lebenszeichen, das die Routine prüft.
+    QString frageAntwortDatei_;
+    QString fensterHerzDatei_;
+    int frageId_ = 0;
+    QFrame *frageKasten_ = nullptr;
+    QLabel *frageText_ = nullptr;
+    QVBoxLayout *frageOptionLayout_ = nullptr;
+    QLineEdit *frageFreifeld_ = nullptr;
 
     // Der Update-Weg: was an Horst schon gesetzt ist, welcher Weg gewählt wurde, und was die
     // Auslieferung über die erneuerten Dateien gemeldet hat.
@@ -2487,6 +2862,13 @@ private:
     QRadioButton *flux3Radio_ = nullptr;
     QRadioButton *flux2Radio_ = nullptr;
     FluxFund fluxFund_;                  // was die Bildersuche auf diesem Rechner gefunden hat
+    QCheckBox *bildOrdnerBox_ = nullptr;     // „Bildmodelle liegen schon vor — ich zeige den Ordner"
+    QPushButton *bildOrdnerKnopf_ = nullptr; // der Ordnerdialog dazu
+    QLineEdit *bildOrdnerFeld_ = nullptr;    // der gezeigte Ordner, auch von Hand einzutippen
+    QLabel *bildOrdnerHinweis_ = nullptr;    // was mit dem gezeigten Ordner geschieht
+    QString bildOrdnerWaehl_;                // der gezeigte Ordner, gesäubert
+    QString bildOrdnerGrund_;                // der Ordner, der der Einrichtungsroutine genannt wird
+    FluxFund bildOrdnerFund_;                // was in dem gezeigten Ordner liegt
     bool bildGesucht_ = false;           // die Suche ist erst beim Klick auf „Installieren" da
     bool sucheLaeuft_ = false;           // die Suche ist mitten drin — Knöpfe sind außer Kraft
     qint64 suchDauer_ = 0;               // wie lang die Suche auf diesem Rechner gedauert hat
