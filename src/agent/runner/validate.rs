@@ -152,6 +152,15 @@ pub fn validate_tool_call(name: &str, args: &Value) -> Result<Validated, String>
                     .to_string(),
             );
         }
+        // Der Zähler ist Pflicht: fehlt er, steht der Plan still auf Schritt 1 und ein
+        // nachgezogener Fortschritt ist in derselben Runde wieder verloren.
+        if args.get("aktueller_schritt").and_then(Value::as_u64).is_none() {
+            return Err(
+                "FEHLER: 'setze_plan' braucht die ganze Zahl 'aktueller_schritt' (Nummer des \
+                nächsten offenen Schritts; Anzahl + 1, wenn alles erledigt ist)."
+                    .to_string(),
+            );
+        }
     }
 
     Ok(Validated {

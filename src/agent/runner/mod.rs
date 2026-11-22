@@ -254,6 +254,10 @@ pub struct Runner {
     einsprueche: EinspruchMap,
     /// Aktueller Arbeitsplan (per setze_plan gesetzt), task-gebunden.
     current_plan: Option<plan::TaskPlan>,
+    /// Schritt-Nummern, deren Fertigstellung das Modell schon ausgesprochen und deren
+    /// Nachziehen wir schon verlangt haben — je Task einmal, damit derselbe Schritt nicht
+    /// jede Runde erneut angemahnt wird. Leert sich, wenn der Plan neu gesetzt wird.
+    plan_nachzug_erfolgt: Vec<usize>,
     /// Hinweis bei wiederholtem Werkzeug-Fehlschlag — wird EINMALIG an die nächste
     /// Anfrage angehängt (wie plan_reminder), nie als gefälschte user-Nachricht.
     pending_tool_failure_note: Option<String>,
@@ -896,6 +900,7 @@ impl Runner {
             // Fortsetzung soll dort weitermachen, wo der vorige Task stand,
             // statt wieder bei Schritt 1 zu beginnen.
             current_plan: plan::TaskPlan::restore(restored_plan_steps, restored_plan_current),
+            plan_nachzug_erfolgt: Vec::new(),
             pending_tool_failure_note: None,
             // Zusätzlich zum manuell aktivierten Plan-Modus-Button: bei jeder
             // erkannten Aufgabenstellung soll Horst konsequent (nicht nur
@@ -1982,6 +1987,10 @@ impl Runner {
             // mit klarer Ansage zurückgestellt — das Modell wiederholt sie bei Bedarf
             // in der nächsten Runde mit frischem Zwischenstand.
             let mut executed_in_round = false;
+            // Der Antworttext dieser Runde wird unten für den Plan-Nachzug gebraucht;
+            // response.content muss daher vor der Tool-Schleife gegriffen werden.
+            let antwort_text = response.content.clone().unwrap_or_default();
+            let mut plan_in_dieser_runde = false;
             for tool_call in response.tool_calls {
                 // LlmToolCall an alle IPC-Clients broadcasten (Live-Monitoring).
                 let _ = self.tx.send(BackendMsg::LlmToolCall {
@@ -2086,6 +2095,9 @@ impl Runner {
                     Err(msg) => msg.clone(),
                 };
                 executed_in_round = true;
+                if tool_call.function.name == "setze_plan" {
+                    plan_in_dieser_runde = true;
+                }
                 // Erkennt einen Fehlschlag am Präfix — bewusst auch "ERROR:" (englisch)
                 // zusätzlich zum üblichen "FEHLER:" akzeptiert, falls eine Fehlermeldung
                 // (z.B. aus einer externen Bibliothek/einem Tool-Ergebnis) auf Englisch
@@ -2226,6 +2238,38 @@ impl Runner {
                     };
                     self.finish_task(message.clone(), &conv_text, true).await?;
                     return Ok(());
+                }
+            }
+
+            // ── Plan-Nachzug: das Modell hat einen Schritt als fertig erklärt, ihn aber
+            // nicht abgehakt. Rein mechanischer Abgleich mit dem gespeicherten Plan
+            // („Schritt <N>" oder der Schritt-Text selbst), kein Raten am Wortlaut.
+            // Live beobachtet 2026-11-22: neunstündiger Task, in dem jede Fertigstellung
+            // ausgesprochen, der Plan aber nie nachgezogen wurde — current blieb auf 1
+            // stehen und plan_unfinished oben schickte jede fertige Antwort zurück ins
+            // Weitermachen. Eingriff wie die anderen Nudges: erst die eigene Antwort als
+            // assistant-Turn, dann ein echter user-Turn (System-Anhänge werden nach
+            // history.rs-Doku nachweislich ignoriert). Je Schritt genau einmal.
+            if !plan_in_dieser_runde {
+                if let Some(plan) = &self.current_plan {
+                    if let Some(n) = plan.fertig_genannter_schritt(&antwort_text) {
+                        if !self.plan_nachzug_erfolgt.contains(&n) {
+                            self.plan_nachzug_erfolgt.push(n);
+                            let gesamt = plan.steps().len();
+                            let erwarteter = if n >= gesamt { gesamt + 1 } else { n + 1 };
+                            self.history
+                                .commit_user_nudge(format!(
+                                    "Du hast Schritt {n} als fertig genannt, aber den Plan nicht                                      nachgezogen. Rufe JETZT setze_plan auf: dieselben Schritte als                                      Liste im Feld 'schritte' und aktueller_schritt={erwarteter}.                                      Ist alles erledigt, ist aktueller_schritt={gesamt_plus_1}.                                      Erst danach weiterarbeiten.",
+                                    gesamt_plus_1 = gesamt + 1
+                                ));
+                            let _ = self.tx.send(BackendMsg::RoundStart {
+                                id: self.task_id.clone(),
+                                reason: "plan_nachzug".to_string(),
+                                retry_streak,
+                            });
+                            continue;
+                        }
+                    }
                 }
             }
         }

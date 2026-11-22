@@ -424,10 +424,11 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                         },
                         "aktueller_schritt": {
                             "type": "integer",
-                            "description": "Nummer des Schritts, der JETZT dran ist (1-basiert). Standard: 1."
+                            "description": "Nummer des Schritts, der JETZT dran ist (1-basiert). \
+                                Ist alles erledigt: Anzahl der Schritte + 1."
                         }
                     },
-                    "required": ["schritte"]
+                    "required": ["schritte", "aktueller_schritt"]
                 }),
             },
         },

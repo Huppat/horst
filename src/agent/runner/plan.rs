@@ -70,10 +70,48 @@ impl TaskPlan {
             "Aktueller Arbeitsplan:\n{}\nArbeite den mit → markierten Schritt ab. ! Wichtig: \
             Danach setze_plan erneut aufrufen — mit aktueller_schritt={} und denselben \
             Schritten als Liste im Feld 'schritte'. Ohne 'schritte' wird der Aufruf abgelehnt. \
-            Nicht vom Plan abweichen, außer der Nutzer ändert die Aufgabe.",
+            Ist ALLES erledigt, ist aktueller_schritt={} (Anzahl + 1) — nur dann gilt der Plan \
+            als abgeschlossen. Nicht vom Plan abweichen, außer der Nutzer ändert die Aufgabe.",
             self.render(),
-            self.current + 1
+            self.current + 1,
+            self.steps.len() + 1
         )
+    }
+
+    /// Liefert die Nummer des Schritts, den der Antworttext als erledigt **nannt** — rein
+    /// mechanisch, kein Verstehen: entweder taucht `Schritt <N>` mit einer gültigen Nummer
+    /// auf, oder der gespeicherte Schritt-Text selbst. Schritte vor `current` sind schon
+    /// abgehakt und zählen nicht noch einmal.
+    ///
+    /// Grund: live beobachtet am 2026-11-22 (Minigolf-Task, neun Stunden für eine halbe
+    /// Stunde Arbeit) — das Modell sagte bei jedem fertigen Schritt, dass der Schritt
+    /// fertig ist, hat den Plan aber nie nachgezogen. `current` blieb auf 1 stehen, und
+    /// `plan_unfinished` (mod.rs) treibt deshalb jede fertige Antwort zurück ins
+    /// Weitermachen.
+    pub fn fertig_genannter_schritt(&self, text: &str) -> Option<usize> {
+        let klein = text.to_lowercase();
+
+        if let Some(pos) = klein.find("schritt") {
+            let rest = klein[pos + "schritt".len()..].trim_start();
+            let ziffern: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(n) = ziffern.parse::<usize>() {
+                if (self.current..=self.steps.len()).contains(&n) {
+                    return Some(n);
+                }
+            }
+        }
+
+        for (i, step) in self.steps.iter().enumerate() {
+            let n = i + 1;
+            if n < self.current {
+                continue;
+            }
+            let wort = step.to_lowercase();
+            if wort.chars().count() >= 12 && klein.contains(&wort) {
+                return Some(n);
+            }
+        }
+        None
     }
 }
 
@@ -99,7 +137,16 @@ impl Runner {
                 .to_string();
         }
 
+        // Ohne ausdrücklichen Zähler würde der Plan still auf Schritt 1 zurückspringen —
+        // genau der Fall, in dem ein nachgezogener Plan wieder verloren geht.
+        if args.get("aktueller_schritt").is_none() {
+            return "FEHLER: 'setze_plan' braucht das Feld 'aktueller_schritt' (Nummer des                 nächsten offenen Schritts; Anzahl + 1, wenn alles erledigt ist)."
+                .to_string();
+        }
         let current = args["aktueller_schritt"].as_u64().unwrap_or(1).max(1) as usize;
+
+        // Ein neu gesetzter Plan ist ein neuer Stand — die bisherigen Mahnungen gelten nicht mehr.
+        self.plan_nachzug_erfolgt.clear();
 
         // Zähler hinter dem letzten Schritt → Plan ist abgearbeitet.
         if current > steps.len() {
