@@ -184,8 +184,14 @@ cat <workspace>/horst_llm_recent.jsonl   # eine JSON-Zeile pro Runde, älteste z
 
 Jede Zeile enthält den kompletten Request (Messages, Tools, Parameter) und die Antwort (Text,
 Tool-Calls, Usage, `dialect_warning`, Laufzeit) — roh, ungekürzt. Die Datei rotiert selbst bei
-~150 KB (älteste Zeilen fallen raus), da die komplette Gesprächshistorie bei jeder Runde neu
-mitgeschickt wird und so schon eine einzelne Zeile mehrere hundert KB groß sein kann. Genau
+~500 KB (älteste Zeilen fallen raus), da die komplette Gesprächshistorie bei jeder Runde neu
+mitgeschickt wird: eine Zeile kostet so viel wie der Kontext dieses Tasks (gemessen ~66 KB bei
+einem langen Task), es passen also nur wenige Runden hinein — von einem mehrstündigen Task bleiben
+ein paar Minuten Protokoll übrig. Für den **zeitlichen Ablauf** eines langen Tasks ist deshalb
+`horst_llm_delta.jsonl` im selben Ordner zuständig: pro Runde nur die neu dazugekommenen
+Nachrichten (`modus: "delta"`), nach einer Kontext-Verdichtung wieder vollet Request
+(`modus: "voll"`). Die Datei wächst linear und fasst mit ~5 MB Deckel auch einen
+mehrstündigen Task vollständig. Genau
 deshalb ist diese Datei auch der Ersatz für einen "Snapshot laufender Tasks bei Neuverbindung"
 — statt der Server müsste einen solchen Zustand extra vorhalten und pushen, liest du hier
 einfach nach, was zuletzt passiert ist.

@@ -34,8 +34,44 @@ const MAX_DUMP_CHARS: usize = 2000;
 // Älteste Zeilen fallen raus, sobald die Datei über MAX_RECENT_LOG_BYTES wächst.
 // 300 KB statt 150 KB: die Runden mit `setze_plan` sind die ersten eines Tasks — bei 150 KB
 // waren genau die weg, bevor man nachsehen wollte, ob der Plan wirklich fortgeschrieben wurde.
+// Jetzt 500 KB: eine Runde kostet hier so viel, wie der Kontext groß ist (bei einem
+// neunstündigen Task waren das ~66 KB pro Runde) — bei 300 KB passen also nur vier Runden
+// ins Protokoll, und von einem langen Task bleiben vier Runden = zwei Minuten übrig.
+// Für den ZEITLICHEN ABLAUF ist deshalb das Delta-Protokoll darunter zuständig; diese Datei
+// bleibt der Volldump für die Frage "was ist genau ans Modell gegangen" (Provider-Dialekt).
 const RECENT_LOG: &str = "horst_llm_recent.jsonl";
-const MAX_RECENT_LOG_BYTES: usize = 300_000;
+const MAX_RECENT_LOG_BYTES: usize = 500_000;
+
+// Delta-Protokoll: pro Runde nur die Nachrichten, die seit der letzten Runde dazugekommen
+// sind, plus die Antwort. Der Volldump oben wiederholt bei jeder Runde die komplette
+// Historie — seine Größe wächst damit quadratisch mit der Rundenzahl, und ein langer Task
+// kostet schnell 25 MB, ohne dass man mehr Ablauf davon hat. Mit Deltas wächst die Datei
+// linear: 5 MB Deckel reichen für einen mehrtägigen Task komplett.
+// Erste Runde (und jede Runde nach einer Kontext-Verdichtung oder geänderten Tools) wird
+// als Volldump geschrieben, damit die Datei für sich allein lesbar bleibt.
+const DELTA_LOG: &str = "horst_llm_delta.jsonl";
+const MAX_DELTA_LOG_BYTES: usize = 5_000_000;
+
+/// Kennzeichnet die Aufrufart: Systemtext der ersten Nachricht plus Werkzeugzahl. Reicht,
+/// um die wiederkehrenden Nebenaufrufe eines Tasks von der Hauptrunde zu trennen.
+fn aufrufart(messages: &[Value], werkzeuge: usize) -> String {
+    let system = messages
+        .first()
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("(kein Text)")
+        .chars()
+        .take(120)
+        .collect::<String>();
+    format!("{werkzeuge}|{system}")
+}
+
+/// Setzt die alte Historie die neue wörtlich fort? Nach einer Kontext-Verdichtung ist sie
+/// es nicht mehr — dann wird die Runde als Volldump geschrieben, damit das Delta-Protokoll
+/// ab dieser Stelle wieder für sich allein lesbar ist.
+fn fortsetzung(alte: &[Value], neue: &[Value]) -> bool {
+    neue.len() > alte.len() && neue[..alte.len()] == *alte
+}
 
 /// Felder, in denen der Request DENKTEXT mit sich führt (seit dem Zwei-Runden-Echo in
 /// `ModelHistory::keep_recent_reasoning`). Werden aus jeder Debug-Datei entfernt.
@@ -43,15 +79,30 @@ const MAX_RECENT_LOG_BYTES: usize = 300_000;
 /// bleiben dagegen erhalten — die sind gerade für Dialekt-Probleme interessant.
 const REASONING_TEXT_FIELDS: [&str; 2] = ["reasoning_content", "reasoning_details"];
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RequestDebugLogger {
     workspace: PathBuf,
+    /// Die `messages` und `tools` der zuletzt protokollierten Runde **pro Aufrufart** —
+    /// Basis für das Delta-Protokoll. Pro Aufrufart, weil die Runden eines Tasks sich
+    /// abwechseln: die Hauptrunde führt den ganzen Verlauf mit, der Faktenfilter und die
+    /// Abschluss-Prüfung schicken zwei Nachrichten ohne Tools. Über eine gemeinsame Basis
+    /// wäre jede Ablösung keine Fortsetzung und jede Zeile ein Volldump.
+    /// Nach einem Neustart ist eine Art unbekannt: ihre erste Runde wird als Volldump
+    /// geschrieben.
+    vorher: std::sync::Mutex<std::collections::HashMap<String, Vergleichsbasis>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Vergleichsbasis {
+    messages: Vec<Value>,
+    tools: Vec<Value>,
 }
 
 impl RequestDebugLogger {
     pub fn new(workspace: impl AsRef<Path>) -> Self {
         Self {
             workspace: workspace.as_ref().to_path_buf(),
+            vorher: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -157,25 +208,121 @@ impl RequestDebugLogger {
     /// Jede Runde (Erfolg oder Fehler) als eine JSON-Zeile an das rollierende
     /// Protokoll anhängen. `response` ist bereits das fertige Ergebnis-Objekt
     /// (Modellantwort ODER Fehlerbeschreibung) — roh, ohne Kürzung.
+    ///
+    /// Geschrieben werden zwei Dateien: der Volldump (`horst_llm_recent.jsonl`, komplette
+    /// Anfrage — für Provider-Dialekt und „was ging genau raus") und das Delta-Protokoll
+    /// (`horst_llm_delta.jsonl`, nur die neu dazugekommenen Nachrichten — für den Ablauf
+    /// eines langen Tasks über Stunden).
     pub fn log_round(&self, request: &Value, response: &Value) {
         if !ENABLED {
             return;
         }
-        let line = serde_json::json!({
-            "timestamp_unix_ms": unix_timestamp_ms(),
-            "request": strip_reasoning_text(request),
+        let zeit = unix_timestamp_ms();
+        let request_ohne_denktext = strip_reasoning_text(request);
+        let Ok(voll) = serde_json::to_string(&serde_json::json!({
+            "timestamp_unix_ms": zeit,
+            "request": request_ohne_denktext,
             "response": response,
-        });
-        let Ok(serialized) = serde_json::to_string(&line) else {
+        })) else {
             eprintln!("[Horst DEBUG] recent-log line could not be serialized");
             return;
         };
-        if let Err(error) = self.append_and_trim_recent_log(&serialized) {
+        if let Err(error) = self.append_and_trim(
+            RECENT_LOG,
+            &voll,
+            MAX_RECENT_LOG_BYTES,
+        ) {
             eprintln!(
                 "[Horst DEBUG] could not update {}: {}",
                 self.debug_path(RECENT_LOG).display(),
                 error
             );
+        }
+
+        let delta = self.delta_zelle(&request_ohne_denktext, response, zeit);
+        if let Err(error) = self.append_and_trim(
+            DELTA_LOG,
+            &delta,
+            MAX_DELTA_LOG_BYTES,
+        ) {
+            eprintln!(
+                "[Horst DEBUG] could not update {}: {}",
+                self.debug_path(DELTA_LOG).display(),
+                error
+            );
+        }
+    }
+
+    /// Eine Zeile für das Delta-Protokoll: `modus: "delta"` mit nur den Nachrichten, die
+    /// seit der letzten Runde dazugekommen sind — oder `modus: "voll"` mit der ganzen
+    /// Anfrage, wenn die Historie sich nicht mehr fortsetzt (Kontext-Verdichtung, andere
+    /// Tools, erster Aufruf nach einem Neustart).
+    fn delta_zelle(&self, request: &Value, response: &Value, zeit: u128) -> String {
+        let messages = request
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let tools = request
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let basis = Vergleichsbasis {
+            messages: messages.clone(),
+            tools: tools.clone(),
+        };
+
+        // Wer ruft hier? Die erste Nachricht (der Systemtext) plus die Werkzeugzahl trennen
+        // Hauptrunde, Faktenfilter und Abschluss-Prüfung sauber voneinander.
+        let art = aufrufart(&messages, tools.len());
+        let vorher = self
+            .vorher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&art)
+            .cloned();
+        let neu = match vorher {
+            // Fortsetzung nur, wenn die alte Historie ein wörtlicher Anfang der neuen ist.
+            Some(alte) if alte.tools == tools && fortsetzung(&alte.messages, &messages) => {
+                let zelle = serde_json::json!({
+                    "timestamp_unix_ms": zeit,
+                    "modus": "delta",
+                    "neue_nachrichten": &messages[alte.messages.len()..],
+                    "nachrichten_im_kontext": messages.len(),
+                    "response": response,
+                });
+                self.vorher
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(art, basis);
+                serde_json::to_string(&zelle).unwrap_or_default()
+            }
+            _ => {
+                let zelle = serde_json::json!({
+                    "timestamp_unix_ms": zeit,
+                    "modus": "voll",
+                    "request": request,
+                    "response": response,
+                });
+                self.vorher
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(art, basis);
+                serde_json::to_string(&zelle).unwrap_or_default()
+            }
+        };
+        if neu.is_empty() {
+            // Serialisierung fehlgeschlagen — Volldump als Ausweg, damit nichts fehlt.
+            serde_json::to_string(&serde_json::json!({
+                "timestamp_unix_ms": zeit,
+                "modus": "voll",
+                "request": request,
+                "response": response,
+            }))
+            .unwrap_or_else(|_| String::from("{\"modus\":\"voll\",\"fehler\":\"Serialisierung fehlgeschlagen\"}"))
+        } else {
+            neu
         }
     }
 
@@ -190,17 +337,25 @@ impl RequestDebugLogger {
         self.debug_dir().join(filename)
     }
 
-    fn append_and_trim_recent_log(&self, new_line: &str) -> std::io::Result<()> {
-        let path = self.debug_path(RECENT_LOG);
+    /// Zeile anhängen und die ältesten Zeilen verwerfen, bis die Datei wieder unter den
+    /// Deckel passt.
+    fn append_and_trim(
+        &self,
+        dateiname: &str,
+        new_line: &str,
+        max_bytes: usize,
+    ) -> std::io::Result<()> {
+        let path = self.debug_path(dateiname);
         let existing = fs::read_to_string(&path).unwrap_or_default();
 
         let mut lines: Vec<&str> = existing.lines().collect();
+        lines.retain(|line| !line.trim().is_empty());
         lines.push(new_line);
 
         // Älteste Zeilen verwerfen, bis die Gesamtgröße wieder unter den Deckel passt.
         let mut total: usize = lines.iter().map(|l| l.len() + 1).sum();
         let mut start = 0;
-        while total > MAX_RECENT_LOG_BYTES && start < lines.len() - 1 {
+        while total > max_bytes && start < lines.len() - 1 {
             total -= lines[start].len() + 1;
             start += 1;
         }
