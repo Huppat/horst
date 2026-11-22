@@ -83,7 +83,7 @@ const REASONING_TEXT_FIELDS: [&str; 2] = ["reasoning_content", "reasoning_detail
 pub struct RequestDebugLogger {
     workspace: PathBuf,
     /// Die `messages` und `tools` der zuletzt protokollierten Runde **pro Aufrufart** —
-    /// Basis für das Delta-Protokoll. Pro Aufrufart, weil die Runden eines Tasks sich
+    /// Basis für das Delta-Protokoll, in der **rohen** Fassung (mit Denktext-Feldern). Pro Aufrufart, weil die Runden eines Tasks sich
     /// abwechseln: die Hauptrunde führt den ganzen Verlauf mit, der Faktenfilter und die
     /// Abschluss-Prüfung schicken zwei Nachrichten ohne Tools. Über eine gemeinsame Basis
     /// wäre jede Ablösung keine Fortsetzung und jede Zeile ein Volldump.
@@ -239,7 +239,7 @@ impl RequestDebugLogger {
             );
         }
 
-        let delta = self.delta_zelle(&request_ohne_denktext, response, zeit);
+        let delta = self.delta_zelle(request, &request_ohne_denktext, response, zeit);
         if let Err(error) = self.append_and_trim(
             DELTA_LOG,
             &delta,
@@ -257,21 +257,43 @@ impl RequestDebugLogger {
     /// seit der letzten Runde dazugekommen sind — oder `modus: "voll"` mit der ganzen
     /// Anfrage, wenn die Historie sich nicht mehr fortsetzt (Kontext-Verdichtung, andere
     /// Tools, erster Aufruf nach einem Neustart).
-    fn delta_zelle(&self, request: &Value, response: &Value, zeit: u128) -> String {
-        let messages = request
+    ///
+    /// Verglichen wird der **rohe** Request, geschrieben wird der ohne Denktext. Über den
+    /// gekürzten würde jede Runde zum Volldump: `strip_reasoning_text` hinterlässt
+    /// `reasoning_chars` an der Nachricht, der Verlauf trägt den Denktext aber nur eine
+    /// Runde lang — in der nächsten fehlt das Feld an derselben Nachricht wieder, die
+    /// Historie ist dann keine wörtliche Fortsetzung mehr. Gemessen am Pagoden-Lauf
+    /// (2026-11-23): 127 von 129 Runden als Volldump, 4,4 MB für 40 Minuten.
+    fn delta_zelle(
+        &self,
+        request_roh: &Value,
+        request_ohne: &Value,
+        response: &Value,
+        zeit: u128,
+    ) -> String {
+        let basis = Vergleichsbasis {
+            messages: request_roh
+                .get("messages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            tools: request_roh
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        // Geschrieben wird immer die gekürzte Fassung — Denktext landet nirgends auf der Platte.
+        let messages = request_ohne
             .get("messages")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let tools = request
+        let tools = request_ohne
             .get("tools")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let basis = Vergleichsbasis {
-            messages: messages.clone(),
-            tools: tools.clone(),
-        };
 
         // Wer ruft hier? Die erste Nachricht (der Systemtext) plus die Werkzeugzahl trennen
         // Hauptrunde, Faktenfilter und Abschluss-Prüfung sauber voneinander.
@@ -284,7 +306,7 @@ impl RequestDebugLogger {
             .cloned();
         let neu = match vorher {
             // Fortsetzung nur, wenn die alte Historie ein wörtlicher Anfang der neuen ist.
-            Some(alte) if alte.tools == tools && fortsetzung(&alte.messages, &messages) => {
+            Some(alte) if alte.tools == basis.tools && fortsetzung(&alte.messages, &basis.messages) => {
                 let zelle = serde_json::json!({
                     "timestamp_unix_ms": zeit,
                     "modus": "delta",
@@ -302,7 +324,7 @@ impl RequestDebugLogger {
                 let zelle = serde_json::json!({
                     "timestamp_unix_ms": zeit,
                     "modus": "voll",
-                    "request": request,
+                    "request": request_ohne,
                     "response": response,
                 });
                 self.vorher
@@ -317,7 +339,7 @@ impl RequestDebugLogger {
             serde_json::to_string(&serde_json::json!({
                 "timestamp_unix_ms": zeit,
                 "modus": "voll",
-                "request": request,
+                "request": request_ohne,
                 "response": response,
             }))
             .unwrap_or_else(|_| String::from("{\"modus\":\"voll\",\"fehler\":\"Serialisierung fehlgeschlagen\"}"))
