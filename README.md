@@ -111,6 +111,8 @@ Horst ist zwar grundsätzlich kostenlos, aber nicht Open Source. Wenn du die Wei
 
 [**Spenden via PayPal**](https://paypal.me/huppat)
 
+Mehr Infos zur Unterstützung: [Spendenseite](https://huppat.github.io/horst/spenden/)
+
 ## Lizenz
 
 Horst ist freie Software.
