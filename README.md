@@ -14,10 +14,17 @@ Horst ist dein persönlicher Linux-Assistent — kostenlos, einfach, auf Deutsch
 - **Sicherheit** — Firewall, SSH, Berechtigungen, Updates sichern
 - **Dateien durchsuchen** — Nach Namen und Inhalt suchen, große Projekte durchforsten
 - **Pläne erstellen** — Komplexe Aufgaben in Schritte zerlegen und abarbeiten
+- **Mitten in der Aufgabe einwenden** — Laufende Aufgaben nachsteuern, ohne sie abzubrechen oder neu zu starten
+
+## Neu in 0.1.269
+
+**Einspruch mitten in der Aufgabe:** Läuft schon eine Aufgabe, kannst du trotzdem weiterschreiben. Dein Satz bricht den laufenden Schritt nicht ab — Horst nimmt ihn ab dem nächsten Schritt auf. So steuerst du lange Aufgaben nach, ohne sie neu starten zu müssen. Der Button dafür heißt **Einspruch**.
+
+**Neue Aufgabe während der Bearbeitung:** Du kannst eine neue Aufgabe oder zusätzliche Informationen eingeben, während Horst noch arbeitet. Beides wird eingeordnet, nichts geht verloren.
 
 ## Installation
 
-**[📥 Horst-Installer 0.1.238 herunterladen (ZIP)](https://github.com/Huppat/horst/releases/download/Agent/Horst-Installer-0.1.238.zip)**
+**[📥 Horst-Installer 0.1.269 herunterladen (tar.gz)](https://github.com/Huppat/horst/releases/download/Agent/Horst-Installer-0.1.269.tar.gz)** · [ausführbare Datei](https://github.com/Huppat/horst/releases/download/Agent/Horst-Installer-0.1.269)
 
 **Voraussetzungen:** Mindestens ein lokaler KI-Server (entweder llama.cpp oder LM Studio) oder ein Open-Router Account (wird bald erweitert).
 
@@ -27,10 +34,10 @@ Entpacke den Installer und führe ihn aus:
 
 ```bash
 # Installer ausführbar machen
-chmod +x Horst-Installer-0.1.238
+chmod +x Horst-Installer-0.1.269
 
 # Horst installieren
-./Horst-Installer-0.1.238
+./Horst-Installer-0.1.269
 ```
 
 ## Startoptionen
