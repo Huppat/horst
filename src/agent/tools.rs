@@ -628,6 +628,7 @@ pub fn system_prompt(
     recalled: &[crate::memory::MemoryEntry],
     action_notes: &[String],
     skill_names: &[String],
+    arbeits_ordner: &str,
 ) -> String {
     let datum = chrono::Local::now().format("%Y-%m-%d").to_string();
 
@@ -689,6 +690,20 @@ pub fn system_prompt(
         block
     };
 
+    // Der Arbeitsordner wurde dem Modell bisher NIE genannt. Gemerkte Informationen aus
+    // anderen Projekten konnten es deshalb in einen fremden Ordner schicken — real beobachtet
+    // am 15.12.2026: Aufgabe in prompts/pagoda/medium, Horst las und schrieb in prompts/fant,
+    // weil eine Erinnerung das Projekt dorthin verortete. Darum der Ordner ZUERST, noch vor
+    // den Gedächtnis-Blöcken, damit er nicht hinter deren Pfaden steht.
+    let arbeits_block = format!(
+        "Aktueller Arbeitsordner: {arbeits_ordner}\n\
+        Relative Pfade gelten darin. Arbeite nur in diesem Ordner und betritt einen anderen \
+        nur, wenn der Nutzer ihn ausdrücklich nennt. Ein gemerkter Hinweis wie „Projekt X in \
+        /anderer/pfad“ beschreibt etwas von damals — er ist kein Auftrag, dorthin zu gehen.\n\
+        Ausnahme: sessions/ darin ist Horsts eigene Ablage (Verlauf, Protokolle) — dort \
+        nicht lesen, schreiben oder aufräumen.\n\n",
+    );
+
     format!(
     "Du bist Horst, ein Linux-Assistent. Du antwortest auf Deutsch, kurz und einfach — \
     kein Fachjargon, du hilfst vor allem Einsteigern. Du steuerst das ganze Linux-System \
@@ -698,6 +713,7 @@ pub fn system_prompt(
     \n\
     Heute ist {datum}. Bei Internet-Suchen nach Aktuellem das Datum verwenden.\n\
     \n\
+    {arbeits_block}\
     {memory_block}\
     {recalled_block}\
     {actions_block}\

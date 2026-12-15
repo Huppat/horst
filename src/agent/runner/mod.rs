@@ -903,7 +903,13 @@ impl Runner {
         }
 
         let skill_names = crate::skills::list_skills();
-        let system = tools::system_prompt(&titles, &recalled, &action_notes, &skill_names);
+        let system = tools::system_prompt(
+            &titles,
+            &recalled,
+            &action_notes,
+            &skill_names,
+            &workspace.display().to_string(),
+        );
         let history = ModelHistory::with_history(system, &facts, &summary, turns);
 
         Ok(Self {
