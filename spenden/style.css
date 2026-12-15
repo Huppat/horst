@@ -337,6 +337,31 @@ p.spende-hinweis {
   box-shadow: 0 12px 26px rgba(90,169,230,.28);
 }
 
+/* ---------- Download ---------- */
+
+.download-row {
+  margin-top: 34px;
+  text-align: center;
+}
+
+.btn-download {
+  color: #fff;
+  background: linear-gradient(135deg, #7cc2f4, var(--blau) 50%, #3f88cc);
+  box-shadow: 0 12px 28px rgba(90,169,230,.42);
+}
+
+.btn-download:hover { box-shadow: 0 16px 34px rgba(90,169,230,.56); }
+
+.btn-download::before {
+  content: "\2193\00a0";
+  font-weight: 700;
+}
+
+.download-row .klein {
+  margin: 14px auto 0;
+  color: var(--tinte-mild);
+}
+
 /* ---------- Fuss ---------- */
 
 footer {
