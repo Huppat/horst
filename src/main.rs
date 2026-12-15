@@ -148,18 +148,30 @@ async fn main() -> Result<()> {
 
     let live_config: Arc<Mutex<HorstConfig>> = Arc::new(Mutex::new(horst_cfg));
 
-    // Ohne explizites HORST_WORKSPACE gilt der Ordner, aus dem Horsti gestartet wurde,
-    // als Zuhause für die ganze Sitzung (Verlauf, Shell-Arbeitsverzeichnis, relative
-    // Dateipfade, Debug-Dumps) — jeder Startordner bekommt so seinen eigenen Verlauf,
-    // statt dass alles in $HOME landet.
-    let workspace = std::env::var("HORST_WORKSPACE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
+    // Das Zuhause für die ganze Sitzung (Verlauf, Fakten, Shell-Arbeitsverzeichnis,
+    // relative Dateipfade, Debug-Dumps): erst ein gesagtes --workspace, dann
+    // HORST_WORKSPACE (Electron setzt es für jedes Fenster auf dessen Projektordner),
+    // zuletzt der Startordner — so bekommt jeder Start seinen eigenen Verlauf, statt
+    // dass alles in $HOME landet.
+    let workspace = workspace_aus_argumenten()
+        .or_else(|| {
+            std::env::var("HORST_WORKSPACE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| {
             std::env::current_dir()
                 .ok()
                 .or_else(dirs_home)
                 .unwrap_or_else(|| PathBuf::from("/home"))
         });
+    // Ohne diese Zeile ist später nicht rekonstruierbar, in welchem Ordner eine
+    // Instanz gelaufen ist — der Grund, warum gemischte Verläufe lange unerklärlich blieben.
+    info!("Workspace: {}", workspace.display());
+    // Auch den Kindprozessen (Befehle, Horst-Instanzen) mitgeben, damit jeder Fallback
+    // auf HORST_WORKSPACE denselben Ordner sieht wie diese Instanz.
+    std::env::set_var("HORST_WORKSPACE", &workspace);
 
     let port = std::env::var("HORST_WS_PORT")
         .ok()
@@ -200,4 +212,18 @@ async fn main() -> Result<()> {
 
 fn dirs_home() -> Option<PathBuf> {
     std::env::var("HOME").ok().map(PathBuf::from)
+}
+
+/// `--workspace <pfad>`: derselbe Ordner wie HORST_WORKSPACE, nur direkt aufs Backend
+/// gesagt. Gewinnt vor der Umgebungsvariable, damit ein Skript benennen kann, was es meint.
+fn workspace_aus_argumenten() -> Option<PathBuf> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == "--workspace" {
+            return Some(PathBuf::from(&args[i + 1]));
+        }
+        i += 1;
+    }
+    None
 }

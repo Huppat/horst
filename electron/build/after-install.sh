@@ -18,6 +18,16 @@ else
     chmod 0755 '/opt/${sanitizedProductName}/chrome-sandbox' || true
 fi
 
+# ── Horst: Dateimanager-Eintrag „In Horst öffnen" für Ordner ─────────────────
+# Horst gehört zu genau einem Projektordner. Dieser Eintrag übergibt den
+# rechtsgeklickten Ordner als Argument, Horst startet darin. NoDisplay=true →
+# nur im Rechtsklick-Menü, nicht in der Anwendungsliste. Muss VOR
+# update-desktop-database installiert werden, damit der Menüpunkt sofort da ist.
+HORST_ORDNER_DESKTOP='/opt/${sanitizedProductName}/resources/horsti-ordner.desktop'
+if [ -f "$HORST_ORDNER_DESKTOP" ]; then
+    install -m 644 "$HORST_ORDNER_DESKTOP" '/usr/share/applications/horsti-ordner.desktop' || true
+fi
+
 if hash update-mime-database 2>/dev/null; then
     update-mime-database /usr/share/mime || true
 fi

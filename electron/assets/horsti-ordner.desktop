@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=In Horst öffnen
+Name[de]=In Horst öffnen
+Comment=Horst in diesem Ordner starten — Verlauf und Befehle bleiben in diesem Projekt
+Exec=/opt/Horst/horsti %f
+Terminal=false
+Type=Application
+Icon=horsti
+StartupWMClass=horsti
+MimeType=inode/directory;
+Categories=Utility;
+NoDisplay=true

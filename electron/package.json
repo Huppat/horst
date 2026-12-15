@@ -1,6 +1,6 @@
 {
   "name": "horst",
-  "version": "0.1.270",
+  "version": "0.1.271",
   "desktopName": "horsti.desktop",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",
@@ -30,6 +30,10 @@
       {
         "from": "../target/release/horst",
         "to": "horst"
+      },
+      {
+        "from": "assets/horsti-ordner.desktop",
+        "to": "horsti-ordner.desktop"
       }
     ],
     "linux": {

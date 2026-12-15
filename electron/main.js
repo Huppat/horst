@@ -1,16 +1,85 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, screen, shell } = require('electron');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
 
+// ── Workspace: ein Fenster gehört zu genau einem Projektordner ───────────────
+// Der Workspace ist das Zuhause einer Horst-Instanz: sessions/ (Verlauf, Fakten,
+// Debug-Dumps) und der Arbeitsordner aller Befehle hängen daran. Er wird HIER
+// entschieden und dem Backend mitgegeben, damit Frontend-Profil und Backend-Verlauf
+// denselben Wert benutzen — laufen die beiden auseinander, mischen sich Projekte.
+function istOrdner(p) {
+    try {
+        return fs.statSync(p).isDirectory();
+    } catch (_) {
+        return false;
+    }
+}
+
+// Der Installationsordner von Horst selbst (packaged: /opt/Horst) — vom Icon
+// gestartet ist das der Startordner, und er ist kein Projekt.
+function installOrdner() {
+    return path.resolve(path.dirname(process.execPath));
+}
+
+// Ein Startordner ist nur dann ein Projekt, wenn er nicht irgendwo Systemweites
+// oder die Home selbst ist. Sonst würden alle Projekte in dasselbe sessions/ schreiben.
+function istSinnvollerStartOrdner(p) {
+    const aufgelöst = path.resolve(p);
+    if (aufgelöst === path.sep) return false;
+    if (aufgelöst === path.resolve(os.homedir())) return false;
+    const install = installOrdner();
+    if (aufgelöst === install || aufgelöst.startsWith(install + path.sep)) return false;
+    return true;
+}
+
+// Ordner-Argument aus der Kommandozeile: der Dateimanager übergibt den angewählten
+// Ordner (%f). Electron steht je nach Betriebsart selbst an erster oder zweiter
+// Stelle, Schalter (»--ozone-platform=…«) werden übersprungen.
+function ordnerAusArgumenten() {
+    const argumente = process.argv.slice(app.isPackaged ? 1 : 2);
+    for (const roh of argumente) {
+        if (!roh || roh.startsWith('-')) continue;
+        let p = roh.startsWith('file://')
+            ? decodeURIComponent(roh.replace(/^file:\/\//, ''))
+            : roh;
+        p = path.resolve(p);
+        if (istOrdner(p)) return p;
+        // Eine Datei (über die normale Desktop-Datei) → ihr Ordner zählt
+        if (fs.existsSync(p)) {
+            const vater = path.dirname(p);
+            if (istOrdner(vater)) return vater;
+        }
+    }
+    return null;
+}
+
+// Reihenfolge: mitgegebener Ordner → HORST_WORKSPACE → Startordner, wenn er ein
+// Projekt ist. Sonst null; dann fragt der Aufruf unten nach.
+function workspaceOhneDialog() {
+    const argument = ordnerAusArgumenten();
+    if (argument) return { ordner: argument, quelle: 'Argument' };
+    const umgebung = process.env.HORST_WORKSPACE;
+    if (umgebung) return { ordner: path.resolve(umgebung), quelle: 'HORST_WORKSPACE' };
+    if (istSinnvollerStartOrdner(process.cwd())) {
+        return { ordner: path.resolve(process.cwd()), quelle: 'Startordner' };
+    }
+    return null;
+}
+
 // Eigenes Electron-Profil pro Workspace (spiegelt src/main.rs' HORST_WORKSPACE-Logik) —
 // sonst teilen sich mehrere gleichzeitig laufende Horst-Instanzen (verschiedene
 // Workspaces) denselben GPU-Cache/Profil-Lock und blockieren sich gegenseitig.
-const workspace = process.env.HORST_WORKSPACE || process.cwd();
-const workspaceHash = crypto.createHash('sha256').update(workspace).digest('hex').slice(0, 16);
-app.setPath('userData', path.join(app.getPath('userData'), 'workspaces', workspaceHash));
+function profilAuf(ordner) {
+    const hash = crypto.createHash('sha256').update(ordner).digest('hex').slice(0, 16);
+    app.setPath('userData', path.join(app.getPath('userData'), 'workspaces', hash));
+}
+
+let workspaceInfo = workspaceOhneDialog();
+if (workspaceInfo) profilAuf(workspaceInfo.ordner);
 
 let mainWindow = null;
 let tray = null;
@@ -25,7 +94,10 @@ function startBackend() {
         ? path.join(process.resourcesPath, 'horst')
         : path.join(__dirname, '..', 'target', 'release', 'horst');
     backendProcess = spawn(backendBin, [], {
-        env: { ...process.env },
+        // Der hier entschiedene Workspace, nicht der Startordner des Prozesses —
+        // sonst landet der Verlauf von Icon-Starts in einem fremden Ordner.
+        env: { ...process.env, HORST_WORKSPACE: workspaceInfo.ordner },
+        cwd: workspaceInfo.ordner,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true, // eigene Prozessgruppe → beim Beenden killbar samt Kindprozessen
     });
@@ -164,7 +236,9 @@ function createWindow() {
             nodeIntegration: false,
         },
         icon: path.join(__dirname, 'assets', 'icon.png'),
-        title: 'Horst',
+        // Der Ordner im Titel (Taskleiste, Alt+Tab) zeigt, zu welchem Projekt dieses
+        // Fenster gehört — bei zwei offenen Horst-Fenstern die einzige Unterscheidung.
+        title: `Horst — ${path.basename(workspaceInfo.ordner)}`,
     });
 
     mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -226,7 +300,38 @@ function createTray() {
 
 // ── App-Lifecycle ─────────────────────────────────────────────────────────────
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+    // Kein erkennbarer Projektordner (Doppelklick aufs Icon, Start aus / oder $HOME):
+    // nachfragen statt still einen fremden Ordner zu nehmen. Das Profil wird hier
+    // erst gesetzt — vorher hat nichts userData angefasst, also ist das noch früh genug.
+    if (!workspaceInfo) {
+        const ergebnis = await dialog.showOpenDialog({
+            title: 'Projektordner wählen',
+            message: 'Horst gehört zu genau einem Projektordner — Verlauf, Fakten und Befehle liegen dort.',
+            buttonLabel: 'Horst hier öffnen',
+            defaultPath: os.homedir(),
+            properties: ['openDirectory', 'createDirectory'],
+        });
+        if (ergebnis.canceled || ergebnis.filePaths.length === 0) {
+            console.error('Kein Projektordner gewählt — Horst startet nicht.');
+            app.exit(1);
+            return;
+        }
+        workspaceInfo = { ordner: path.resolve(ergebnis.filePaths[0]), quelle: 'Dialog' };
+        profilAuf(workspaceInfo.ordner);
+    }
+    // Ein gesetztes HORST_WORKSPACE kann auf einen gelöschten Ordner zeigen. Ohne diese
+    // Prüfung schlägt spawn() fehl und Electron stirbt ohne Meldung.
+    if (!istOrdner(workspaceInfo.ordner)) {
+        try {
+            fs.mkdirSync(workspaceInfo.ordner, { recursive: true });
+        } catch (e) {
+            console.error(`Projektordner nicht benutzbar (${workspaceInfo.ordner}): ${e.message}`);
+            app.exit(1);
+            return;
+        }
+    }
+    console.log(`Workspace (${workspaceInfo.quelle}): ${workspaceInfo.ordner}`);
     startBackend();
     createWindow();
     createTray();

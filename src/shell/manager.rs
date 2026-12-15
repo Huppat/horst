@@ -248,7 +248,7 @@ impl ShellManager {
             cmd.current_dir(dir);
             dir.to_path_buf()
         } else {
-            std::env::current_dir()?
+            arbeits_ordner_fallback()?
         };
 
         let output = cmd.output().map_err(|e| {
@@ -473,10 +473,21 @@ fn terminate_child_process_group(pid: u32, child: &mut std::process::Child) {
     }
 }
 
+/// Fallback-Ordner, wenn keiner genannt wird: der Workspace derselben Instanz
+/// (`HORST_WORKSPACE`, vom Backend beim Start gesetzt) — nicht der Ordner, aus dem der
+/// Backend-Prozess einst gestartet wurde. Sonst wandert eine langlebige Shell-Sitzung
+/// zwischen zwei Projekten um und legt ihre tmp-Dateien im falschen ab.
+fn arbeits_ordner_fallback() -> Result<PathBuf> {
+    match std::env::var("HORST_WORKSPACE") {
+        Ok(ordner) if !ordner.is_empty() => Ok(PathBuf::from(ordner)),
+        _ => std::env::current_dir().map_err(|e| anyhow::anyhow!("kein Arbeitsordner ermittelt: {e}")),
+    }
+}
+
 fn project_tmp_dir(cwd: Option<&Path>) -> Result<PathBuf> {
     let base = match cwd {
         Some(dir) => dir.to_path_buf(),
-        None => std::env::current_dir()?,
+        None => arbeits_ordner_fallback()?,
     };
     Ok(base.join("tmp"))
 }
