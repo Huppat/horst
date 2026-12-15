@@ -23,3 +23,15 @@ __pycache__/
 horst_llm_recent.jsonl
 electron/dist-fertig/
 .claude/settings.local.json
+
+# Lokale Helfer und geholte Pakete — haben mit dem Projekt nichts zu tun, nur ignorieren
+/install-strata.sh
+/start-claude-local*.sh
+/.superpowers/
+*.deb
+
+# Aus dem Repo genommene Laufzeit- und Helferdateien (Platte unangetastet)
+/Horst starten.sh
+/sessions/current.json
+/src/spiele/Snake.html
+/src/spiele/SpaceShooter.html
