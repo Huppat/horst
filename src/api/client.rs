@@ -221,6 +221,11 @@ pub struct LlmClient {
     top_k: u32,
     /// Denk-Stufe dieser Anfrage: off / low / medium / high (siehe `apply_reasoning`).
     reasoning_effort: String,
+    /// Abweichende Denk-Stufe für die **nächste** eine Anfrage — die Leiter bei leerer
+    /// Modellantwort (siehe `eskalations_stufen` im Runner). Am Anfang von
+    /// `chat_with_tools_and_image` genommen, kann also weder in eine zweite Anfrage
+    /// hinüberlaufen noch die eingestellte Stufe am Client verändern.
+    stufe_fuer_naechste_anfrage: std::sync::Mutex<Option<String>>,
     network_policy: NetworkPolicy,
     request_debug: RequestDebugLogger,
     /// Token-Zählung jeder einzelnen Modell-Anfrage dieses Clients, in Reihenfolge der
@@ -274,6 +279,7 @@ impl LlmClient {
             // Hier noch einmal, damit auch ein direkt gesetzter Wert (Umgebungsvariable,
             // alte Config) eine der vier Stufen ergibt.
             reasoning_effort: normalize_reasoning_effort(&reasoning_effort, "medium"),
+            stufe_fuer_naechste_anfrage: std::sync::Mutex::new(None),
             network_policy,
             request_debug: RequestDebugLogger::new(workspace),
             usage_log: std::sync::Mutex::new(Vec::new()),
@@ -284,6 +290,21 @@ impl LlmClient {
     /// Dem Client das Abbruch-Flag seines Tasks geben — siehe `abort_flag`.
     pub fn set_abort_flag(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.abort_flag = Some(flag);
+    }
+
+    /// Die eingestellte Denk-Stufe dieses Clients (`off` / `low` / `medium` / `high`).
+    pub fn reasoning_effort(&self) -> &str {
+        &self.reasoning_effort
+    }
+
+    /// Für die **nächste** Anfrage eine abweichende Denk-Stufe vorsehen — die Leiter bei
+    /// leerer Antwort. Die eingestellte Stufe bleibt unverändert, die Überscheidung wirkt
+    /// genau einmal (siehe `stufe_fuer_naechste_anfrage`).
+    pub fn set_stufe_fuer_naechste_anfrage(&self, stufe: &str) {
+        *self
+            .stufe_fuer_naechste_anfrage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(stufe.to_string());
     }
 
     /// Wurde der Task dieses Clients abgebrochen?
@@ -317,6 +338,13 @@ impl LlmClient {
     /// (wird vom Runner am Reject-Punkt aufgerufen).
     pub fn dump_invalid_response(&self, response_debug: &str) {
         self.request_debug.write_invalid_response(response_debug);
+    }
+
+    /// Einen Fehlschlag ins rollierende Fehler-Protokoll schreiben, der nie als Request
+    /// ans Modell sichtbar wird — der Runner braucht das für den verschluckten Neuversuch
+    /// bei leerer Antwort und für den Abbruch nach einer wirkungslosen Überlauf-Kürzung.
+    pub fn log_error_event(&self, art: &str, details: serde_json::Value) {
+        self.request_debug.write_error_event(art, details);
     }
 
     /// Die Token-Zählungen aller Anfragen seit der letzten Abholung, in Anfragen-
@@ -355,6 +383,17 @@ impl LlmClient {
         on_reasoning: Option<&(dyn Fn(&str) + Send + Sync)>,
         image_override: Option<serde_json::Value>,
     ) -> Result<ModelResponse> {
+        // Denk-Stufe für diese eine Anfrage festlegen: die vom Runner vorgesehene
+        // Überscheidung, sonst die eingestellte. Sie wird VOR jeder Prüfung genommen,
+        // damit sie auch bei einem früh zurückgegebenen Fehler nicht in die nächste
+        // Anfrage hinüberläuft — die Stufe am Client selbst wird nie angefasst.
+        let stufe = self
+            .stufe_fuer_naechste_anfrage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_else(|| self.reasoning_effort.clone());
+
         self.network_policy.check(&self.api_url)?;
 
         let mut request = json!({
@@ -381,7 +420,7 @@ impl LlmClient {
         // manche Modelle antworten auf das Abschalten mit 400 "Reasoning is mandatory".
         // exclude lässt sie denken, hält den Denktext aber aus der Antwort raus
         // (live verifiziert 2026-07-02). llama.cpp/Strata steuern über reasoning_effort.
-        apply_reasoning(&mut request, &self.api_url, &self.reasoning_effort);
+        apply_reasoning(&mut request, &self.api_url, &stufe);
 
         // OpenRouter-spezifisch: Ausgabe-Budget deckeln — ohne max_tokens reserviert
         // OpenRouter das Modell-Maximum (z.B. 65k Tokens) vom Guthaben → 402 bei
@@ -758,6 +797,10 @@ impl LlmClient {
                 "finish_reason": finish_reason,
                 "completion_tokens": last_usage.as_ref().map(|u| u.completion_tokens),
                 "prompt_tokens": last_usage.as_ref().map(|u| u.prompt_tokens),
+                // Wie viel der Server aus seinem Prompt-Cache nahm — unterscheidet eine
+                // warm beantwortete Runde von einer kalten, und genau damit steht oder
+                // fällt die Leere-Erklärung (siehe `PromptTokensDetails`).
+                "cached_tokens": last_usage.as_ref().map(|u| u.cached_tokens()),
                 "reasoning_chars": reasoning_chars,
                 "dialect_warning": dialect_warning,
                 "elapsed_ms": started.elapsed().as_millis(),

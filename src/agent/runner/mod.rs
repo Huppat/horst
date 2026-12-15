@@ -96,9 +96,33 @@ const FAILURE_THRESHOLD: usize = 4;
 /// Wie oft pro Task angestupst wird, bevor der Task ehrlich aufgibt.
 const MAX_TOOL_FAILURE_NUDGES: usize = 2;
 
-/// Ehrliche Meldung, wenn die Antwort trotz stillem Neuversuch weiter leer bleibt.
+/// Ehrliche Meldung, wenn die Antwort trotz der Neuversuche auf anderer Denk-Stufe
+/// weiter leer bleibt.
 const EMPTY_STUCK_MESSAGE: &str = "Meine letzte Antwort kam leer zurück und ich komme so \
     nicht weiter. Versuch es bitte nochmal oder sag mir, wie ich weitermachen soll.";
+
+/// Die zwei Denk-Stufen, die ein Neuversuch nach einer leeren Antwort als Nächstes
+/// probiert — die aktuelle ausgelassen. Reihenfolge nach gemessener Zuverlässigkeit
+/// (15.12.2026, je 15 Würfe mit derselben Anfrage an dieselbe Engine: `medium` 0 leere
+/// Antworten, `high` 1, `off` 0, die identische Anfrage wiederholen 8). `off` zuletzt,
+/// weil es die Leere zwar beseitigt, dem Modell aber das Denken ganz nimmt und die
+/// Antworten messbar kürzer werden.
+///
+/// Wirksam wird die Leiter nur, weil eine andere Stufe auch das Chat-Template ändert:
+/// die Engine trifft damit einen anderen Prompt-Cache-Eintrag, und genau das wiederholt
+/// der identische Wurf eben nicht.
+fn eskalations_stufen(aktuelle: &str) -> [&'static str; 2] {
+    const REIHENFOLGE: [&str; 3] = ["medium", "high", "off"];
+    let mut stufen = ["medium", "high"];
+    let mut genommen = 0usize;
+    for stufe in REIHENFOLGE {
+        if stufe != aktuelle && genommen < 2 {
+            stufen[genommen] = stufe;
+            genommen += 1;
+        }
+    }
+    stufen
+}
 
 /// Meldung für einen vom Nutzer manuell abgebrochenen Task. `pub(crate)`, weil ipc.rs
 /// sie sofort an die UI schickt und der Runner denselben Wortlaut in Verlauf und
@@ -1967,15 +1991,32 @@ impl Runner {
                 // führt Werkzeuge aus und meldet echte Fehler zurück, er rät nicht am
                 // Wortlaut, ob die KI "wirklich" fertig ist.
                 let final_text = if is_empty {
+                    // Diese Meldung ging bisher nur an die Oberfläche; im Verlauf landete
+                    // der leere String, auf der Platte war also nichts, was den Fall von
+                    // einem Abbruch unterscheidet. Jetzt steht er im Fehler-Protokoll.
+                    self.client.log_error_event(
+                        "Aufgabe mit leerer Modellantwort beendet",
+                        serde_json::json!({
+                            "finish_reason": response.finish_reason,
+                            "dialekt_warnung": response.dialect_warning,
+                            "prompt_tokens": response.usage.as_ref().map(|u| u.prompt_tokens),
+                            "completion_tokens": response.usage.as_ref().map(|u| u.completion_tokens),
+                            "cached_tokens": response.usage.as_ref().map(|u| u.cached_tokens()),
+                        }),
+                    );
                     EMPTY_STUCK_MESSAGE.to_string()
                 } else {
                     text.clone()
                 };
                 // Das Aktions-Protokoll ergänzen, damit der nächste Task weiß, was getan wurde.
+                // `final_text` statt `text`: bei einer leeren Antwort enthält `text` nichts,
+                // der Verlauf bekam also einen leeren Turn — hinterher war er nicht von einem
+                // Abbruch („Abgebrochen.") zu unterscheiden. Jetzt steht die Stuck-Meldung
+                // auch im Verlauf.
                 let conv_text = match action_summary(&files_touched, &commands_run) {
-                    Some(a) if text.trim().is_empty() => a,
-                    Some(a) => format!("{text}\n\n{a}"),
-                    None => text.clone(),
+                    Some(a) if final_text.trim().is_empty() => a,
+                    Some(a) => format!("{final_text}\n\n{a}"),
+                    None => final_text.clone(),
                 };
                 self.finish_task(final_text, &conv_text, false).await?;
                 return Ok(());
@@ -2385,8 +2426,24 @@ impl Runner {
                     "Kontext-Überlauf erkannt (History: {} Nachrichten) — kürze und versuche erneut",
                     self.history.len()
                 );
+                // Bisher nur im Server-Log: im Debug-Protokoll war von einer Kürzung und
+                // erst recht vom Aufgeben nach wirkungsloser Kürzung nichts zu sehen.
+                self.client.log_error_event(
+                    "Kontext-Überlauf — gekürzt und erneut angefragt",
+                    serde_json::json!({
+                        "nachrichten": self.history.len(),
+                        "fehler": e.to_string(),
+                    }),
+                );
                 let freed = self.history.compact_for_overflow(8000);
                 if freed == 0 {
+                    self.client.log_error_event(
+                        "Kontext-Überlauf — Kürzung brachte nichts, Aufgabe gibt auf",
+                        serde_json::json!({
+                            "nachrichten": self.history.len(),
+                            "fehler": e.to_string(),
+                        }),
+                    );
                     return Err(e);
                 }
                 let messages = self.history.request_messages(combined_instruction.as_deref());
@@ -2406,17 +2463,88 @@ impl Runner {
                 response.finish_reason
             ));
 
-            // Transparenter stiller Neuversuch — kein Fake-Verlaufseintrag, dasselbe
-            // Muster wie beim Kontext-Überlauf oben: einmal identisch neu anfragen.
-            warn!("Leere Modellantwort — versuche einmal transparent erneut");
-            let retry_messages = self.history.request_messages(combined_instruction.as_deref());
-            if let Ok(retry_response) = self
-                .client
-                .chat_with_tools_and_image(retry_messages, tools.to_vec(), None, Some(&on_token), Some(&on_reasoning), image_override.clone())
-                .await
-            {
-                return Ok(retry_response);
+            // Leiter statt eines einzigen identischen Wurfs. Gemessen am 15.12.2026 an je
+            // fünfzehn Würfen auf derselben warmen Anfrage: die **identische** Anfrage kam
+            // 8 von 15 Mal wieder leer zurück, `medium` 0 von 15, `high` 1 von 15, `off`
+            // 0 von 15. Der Grund ist der Prompt-Cache der Engine — die identische Anfrage
+            // läuft immer auf denselben Cache-Eintrag und damit in dieselbe Antwort, die nur
+            // Denktext hervorbringt und mit `stop` endet. Eine andere Denk-Stufe ändert das
+            // Chat-Template, trifft einen anderen Eintrag und antwortet. Die eingestellte
+            // Stufe des Clients wird dabei nie geändert: die Überscheidung gilt genau für
+            // die eine Anfrage, jede folgende Runde läuft wieder auf der gewohnten Stufe.
+            let stufen = eskalations_stufen(self.client.reasoning_effort());
+            let mut durchgelaufene_stufen = Vec::new();
+            for stufe in stufen {
+                if self.cancelled() {
+                    break;
+                }
+                warn!("Leere Modellantwort — Neuversuch mit Denk-Stufe '{stufe}'");
+                durchgelaufene_stufen.push(stufe.to_string());
+                self.client.set_stufe_fuer_naechste_anfrage(stufe);
+                let retry_messages = self.history.request_messages(combined_instruction.as_deref());
+                // Vorher verschluckte `if let Ok(...)` jeden Fehler des Neuversuchs und
+                // reichte die leere Originalantwort durch — ohne eine einzige
+                // Protokollzeile. Live gesehen am 2026-12-10 (12:32:26): leere Antwort, kein
+                // Neuversuch im Protokoll, im Verlauf ein leerer Turn. Jeder Ausgang wird
+                // jetzt festgehalten; vom Denktext des Neuversuchs steht nur die
+                // Zeichenzahl auf der Platte, nie der Text selbst.
+                match self
+                    .client
+                    .chat_with_tools_and_image(retry_messages, tools.to_vec(), None, Some(&on_token), Some(&on_reasoning), image_override.clone())
+                    .await
+                {
+                    Ok(retry_response) => {
+                        let leer = retry_response
+                            .content
+                            .as_deref()
+                            .map_or(true, |c| c.trim().is_empty())
+                            && retry_response.tool_calls.is_empty();
+                        self.client.log_error_event(
+                            if leer {
+                                "leere Modellantwort: Neuversuch erneut leer"
+                            } else {
+                                "leere Modellantwort: Neuversuch mit anderer Denk-Stufe gerettet"
+                            },
+                            serde_json::json!({
+                                "denk_stufe": stufe,
+                                "finish_reason": retry_response.finish_reason,
+                                "denkzeichen": retry_response
+                                    .reasoning
+                                    .as_ref()
+                                    .map(|r| r.chars().count()),
+                                "prompt_tokens": retry_response
+                                    .usage
+                                    .as_ref()
+                                    .map(|u| u.prompt_tokens),
+                                "cached_tokens": retry_response
+                                    .usage
+                                    .as_ref()
+                                    .map(|u| u.cached_tokens()),
+                            }),
+                        );
+                        if !leer {
+                            return Ok(retry_response);
+                        }
+                    }
+                    Err(error) => {
+                        self.client.log_error_event(
+                            "leere Modellantwort: Neuversuch fehlgeschlagen",
+                            serde_json::json!({
+                                "denk_stufe": stufe,
+                                "fehler": error.to_string(),
+                            }),
+                        );
+                    }
+                }
             }
+            self.client.log_error_event(
+                "leere Modellantwort: alle Neuversuche durch, Antwort bleibt leer",
+                serde_json::json!({
+                    "durchprobte_stufen": durchgelaufene_stufen,
+                    "ausgangs_stufe": self.client.reasoning_effort(),
+                    "finish_reason_der_leeren_antwort": response.finish_reason,
+                }),
+            );
         }
 
         Ok(response)
@@ -2450,33 +2578,45 @@ impl Runner {
                 // der richtige Moment, den Stand fortzuschreiben, statt bis zur nächsten
                 // Verdichtung zu warten (die bei kurzem Verlauf nie kommt).
                 let vorher = self.current_plan.as_ref().map(plan::TaskPlan::current);
-                let schritt_text = self
-                    .current_plan
-                    .as_ref()
-                    .and_then(|p| p.steps().get(p.current().saturating_sub(1)).cloned())
-                    .unwrap_or_default();
                 let gesamt = self
                     .current_plan
                     .as_ref()
                     .map(|p| p.steps().len())
                     .unwrap_or(0);
-                let out = self.execute_setze_plan(args);
+                let (out, abgehakt) = self.execute_setze_plan(args, vorher);
                 let nachher = self.current_plan.as_ref().map(plan::TaskPlan::current);
                 // Nur ein vorwärts gerückter Plan ist ein fertiger Schritt; ein zurück
                 // gesetzter Zähler soll dem Nutzer keinen Erfolg melden.
                 let weiter = matches!((vorher, nachher), (Some(v), Some(n)) if n > v)
                     || matches!((vorher, nachher), (Some(_), None));
-                if vorher.is_some() && nachher != vorher {
+                if vorher.is_some() && nachher != vorher && !abgehakt.is_empty() {
                     let stand = self.refresh_state_summary().await;
                     if weiter {
                         let naechster_text = self
                             .current_plan
                             .as_ref()
                             .and_then(|p| p.steps().get(p.current().saturating_sub(1)).cloned());
+                        // Ein Sprung des Zählers hat mehrere Schritte auf einmal abgehakt —
+                        // gemeldet wird die ganze Spanne und nicht nur der Schritt am alten
+                        // Zähler. Sonst steht im Fenster „Schritt 5/8 erledigt" direkt über
+                        // „Plan fertig", und die Schritte dahinter sind für den Nutzer
+                        // spurlos verschwunden (live gesehen 15.12.2026).
+                        // Leere `abgehakt` heißt: der Aufruf hat eine ANDERE Schrittliste
+                        // gesetzt — ein neues Setzen, kein Abhaken. Dazu dem Nutzer einen
+                        // fertigen Schritt des alten Plans zu melden wäre falsch.
+                        let texte: Vec<String> =
+                            abgehakt.iter().map(|(_, text)| text.clone()).collect();
+                        let erste = abgehakt
+                            .first()
+                            .map(|(n, _)| *n)
+                            .unwrap_or_else(|| vorher.unwrap_or(1));
+                        let letzte = abgehakt.last().map(|(n, _)| *n).unwrap_or(erste);
                         let _ = self.tx.send(BackendMsg::ProgressNote {
                             id: self.task_id.clone(),
-                            done_step: vorher.unwrap_or(1),
-                            done_text: schritt_text,
+                            done_step: erste,
+                            done_step_bis: letzte,
+                            done_text: texte.first().cloned().unwrap_or_default(),
+                            done_texts: texte,
                             total_steps: gesamt,
                             next_text: naechster_text,
                             state: stand.unwrap_or_default(),

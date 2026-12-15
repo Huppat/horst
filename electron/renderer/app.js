@@ -833,13 +833,29 @@ window.horst.onMessage((msg) => {
             box.className = 'message horst progress-note';
             const kopf = document.createElement('div');
             kopf.className = 'progress-kopf';
-            kopf.textContent = `🧭 Schritt ${msg.done_step}/${msg.total_steps} erledigt: ${msg.done_text || '(ohne Schritttext)'}`;
+            const bis = msg.done_step_bis || msg.done_step;
+            const mehrere = bis > msg.done_step;
+            const weitere = Array.isArray(msg.done_texts) ? msg.done_texts.slice(1) : [];
+            kopf.textContent = mehrere
+                ? `🧭 Schritte ${msg.done_step}–${bis}/${msg.total_steps} erledigt: ${(msg.done_texts && msg.done_texts[0]) || msg.done_text || '(ohne Schritttext)'} (+${weitere.length} weitere)`
+                : `🧭 Schritt ${msg.done_step}/${msg.total_steps} erledigt: ${msg.done_text || '(ohne Schritttext)'}`;
             const weiter = document.createElement('div');
             weiter.className = 'progress-next';
             weiter.textContent = msg.next_text
                 ? `→ weiter mit: ${msg.next_text}`
                 : '→ Plan fertig, alle Schritte erledigt';
             box.appendChild(kopf);
+            // Hat ein einziger Aufruf mehrere Schritte abgehakt, stehen die übrigen Texte
+            // darunter — sonst steht unten „Plan fertig", während oben nur ein Schritt
+            // gezählt wird.
+            if (mehrere && weitere.length) {
+                const liste = document.createElement('div');
+                liste.className = 'progress-weitere';
+                liste.textContent = weitere
+                    .map((text, i) => `${msg.done_step + i + 1}. ${text}`)
+                    .join('\n');
+                box.appendChild(liste);
+            }
             box.appendChild(weiter);
             if (msg.state) {
                 const details = document.createElement('details');

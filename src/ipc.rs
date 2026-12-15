@@ -102,8 +102,15 @@ pub enum BackendMsg {
     /// Conversation und war dem Nutzer unsichtbar). Nur live, nirgends gespeichert.
     ProgressNote {
         id: String,
+        /// Erster Schritt, den dieser `setze_plan`-Aufruf abhakt.
         done_step: usize,
+        /// Letzter Schritt, den derselbe Aufruf abhakt — bei einem Sprung des Zählers
+        /// mehrere Nummern höher als `done_step`, weil das Modell mehrere Schritte in
+        /// einem Arbeitsgang erledigt hat.
+        done_step_bis: usize,
         done_text: String,
+        /// Die Schritttexte aller abgehakten Schritte, in Nummernreihenfolge.
+        done_texts: Vec<String>,
         total_steps: usize,
         next_text: Option<String>,
         state: String,

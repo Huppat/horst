@@ -176,6 +176,22 @@ pub struct UsageInfo {
     pub prompt_tokens: u64,
     #[serde(default)]
     pub completion_tokens: u64,
+    /// Unterfeld des Servers, seit dieser Änderung auch im Debug-Protokoll: der Teil der
+    /// Eingabe, den der Server aus seinem Prompt-Cache wiederverwendet hat.
+    #[serde(default)]
+    pub prompt_tokens_details: Option<PromptTokensDetails>,
+}
+
+/// Das `prompt_tokens_details`-Unterfeld der Server-Usage.
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct PromptTokensDetails {
+    /// Aus dem Prompt-Cache wiederverwendete Eingabe-Tokens. Der entscheidende Wert bei
+    /// leeren Antworten: live gemessen am 15.12.2026 antwortet Strata auf **dieselbe** Anfrage
+    /// kalt mit 1097 Zeichen Text, warm (`cached_tokens: 10315` von 10320) dagegen 13 von
+    /// 14 Mal mit nur Denktext und `finish_reason: stop`. Ohne diese Zahl ist eine aus dem
+    /// Cache beantwortete Runde im Protokoll nicht von einer frischen zu unterscheiden.
+    #[serde(default)]
+    pub cached_tokens: u64,
 }
 
 impl UsageInfo {
@@ -184,6 +200,15 @@ impl UsageInfo {
     /// (und ist unabhängig davon, ob ein Provider das Feld liefert).
     pub fn total(&self) -> u64 {
         self.prompt_tokens + self.completion_tokens
+    }
+
+    /// Wie viele Eingabe-Tokens der Server aus seinem Prompt-Cache genommen hat. 0, wenn
+    /// er das Unterfeld nicht liefert (manche Provider tun das nicht).
+    pub fn cached_tokens(&self) -> u64 {
+        self.prompt_tokens_details
+            .as_ref()
+            .map(|d| d.cached_tokens)
+            .unwrap_or(0)
     }
 }
 

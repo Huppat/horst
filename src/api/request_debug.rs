@@ -52,6 +52,14 @@ const MAX_RECENT_LOG_BYTES: usize = 500_000;
 const DELTA_LOG: &str = "horst_llm_delta.jsonl";
 const MAX_DELTA_LOG_BYTES: usize = 5_000_000;
 
+// Rollierendes FEHLER-Protokoll: jeder Fehlschlag als eigene Zeile, nichts wird
+// überschrieben. Die LAST_*-Dateien oben halten jeweils nur den LETZTEN Fehler — bei einer
+// Serie von Fehlschlägen (leere Modellantworten, fehlgeschlagene Neuversuche, Kürzung nach
+// Kontext-Überlauf) war also immer genau einer nachvollziehbar, und Fehlschläge, die nie
+// einen Request ans Modell auslösen, standen gar nicht auf der Platte.
+const ERROR_LOG: &str = "horst_llm_fehler.jsonl";
+const MAX_ERROR_LOG_BYTES: usize = 200_000;
+
 /// Kennzeichnet die Aufrufart: Systemtext der ersten Nachricht plus Werkzeugzahl. Reicht,
 /// um die wiederkehrenden Nebenaufrufe eines Tasks von der Hauptrunde zu trennen.
 fn aufrufart(messages: &[Value], werkzeuge: usize) -> String {
@@ -118,7 +126,40 @@ impl RequestDebugLogger {
             tail_chars(response_debug, MAX_DUMP_CHARS)
         );
         self.write_text(LAST_INVALID_RESPONSE, &text);
+        self.write_error_event(
+            "Modellantwort vom Parser abgelehnt",
+            serde_json::json!({
+                "datei": LAST_INVALID_RESPONSE,
+                "antwort_auszug": tail_chars(response_debug, MAX_DUMP_CHARS),
+            }),
+        );
         self.print_error_location();
+    }
+
+    /// Einen Fehlschlag als eigene Zeile im rollierenden Fehler-Protokoll — zusätzlich zu
+    /// den LAST_*-Dateien, die nur den letzten Fehler behalten. Auch für Fehlschläge, die
+    /// nie einen Request ans Modell auslösen (verschluckter Neuversuch, endgültig leere
+    /// Antwort, Kürzung ohne Effekt). `details` bringt der Aufrufer mit; Denktext gehört
+    /// nicht hinein, nur seine Zeichenzahl.
+    pub fn write_error_event(&self, art: &str, details: Value) {
+        if !ENABLED {
+            return;
+        }
+        let Ok(zeile) = serde_json::to_string(&serde_json::json!({
+            "timestamp_unix_ms": unix_timestamp_ms(),
+            "art": art,
+            "details": details,
+        })) else {
+            eprintln!("[Horst DEBUG] Fehler-Protokoll-Zeile konnte nicht serialisiert werden");
+            return;
+        };
+        if let Err(error) = self.append_and_trim(ERROR_LOG, &zeile, MAX_ERROR_LOG_BYTES) {
+            eprintln!(
+                "[Horst DEBUG] could not update {}: {}",
+                self.debug_path(ERROR_LOG).display(),
+                error
+            );
+        }
     }
 
     pub fn write_transport_error(
@@ -164,6 +205,19 @@ impl RequestDebugLogger {
             format_error_chain(error)
         );
         self.write_text(LAST_ERROR, &details);
+        self.write_error_event(
+            "Transportfehler",
+            serde_json::json!({
+                "api_url": api_url,
+                "phase": "send",
+                "elapsed_ms": elapsed.as_millis(),
+                "zeitüberschreitung": error.is_timeout(),
+                "verbindung": error.is_connect(),
+                "status": format!("{:?}", error.status()),
+                "fehler": error.to_string(),
+                "kette": format_error_chain(error),
+            }),
+        );
         self.print_error_location();
     }
 
@@ -202,6 +256,17 @@ impl RequestDebugLogger {
             tail_chars(response_body.unwrap_or("(not available)"), MAX_DUMP_CHARS)
         );
         self.write_text(LAST_ERROR, &text);
+        self.write_error_event(
+            "Antwortfehler",
+            serde_json::json!({
+                "api_url": api_url,
+                "phase": phase,
+                "elapsed_ms": elapsed.as_millis(),
+                "http_status": status,
+                "details": details,
+                "antwort_auszug": tail_chars(response_body.unwrap_or("(nicht verfügbar)"), MAX_DUMP_CHARS),
+            }),
+        );
         self.print_error_location();
     }
 

@@ -64,6 +64,31 @@ impl TaskPlan {
             .join("\n")
     }
 
+    /// Die Schritte, die ein Sprung des Zählers von `vorher` auf `nachher` mit abhakt —
+    /// alle Nummern von `vorher` bis `nachher - 1`. Der Zähler ist 1-basiert und nennt den
+    /// nächsten offenen Schritt, deshalb ist `vorher` selbst noch offen und `nachher` schon
+    /// abgehakt. Nummern außerhalb der Liste fallen weg.
+    ///
+    /// Grund: das Modell erledigt oft mehrere Schritte in einem Arbeitsgang und stellt den
+    /// Zähler dann in einem Sprung weiter (live gesehen am 15.12.2026: 8-Schritte-Plan,
+    /// Zähler 5 → 9). Ohne die Spanne meldete die Oberfläche genau einen fertigen Schritt
+    /// und gleichzeitig „Plan fertig".
+    pub fn abgehakte_schritte(&self, vorher: usize, nachher: usize) -> Vec<(usize, String)> {
+        (vorher..nachher)
+            .filter(|n| *n >= 1 && *n <= self.steps.len())
+            .map(|n| (n, self.steps[n - 1].clone()))
+            .collect()
+    }
+
+    /// Die abgehakten Schritte als Komma-Aufzählung für den Werkzeug-Answer.
+    fn aufzahlung(schritte: &[(usize, String)]) -> String {
+        schritte
+            .iter()
+            .map(|(n, text)| format!("{n}. {text}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// Die Erinnerung, die bei jeder Modell-Anfrage mitgegeben wird.
     pub fn reminder(&self) -> String {
         format!(
@@ -117,7 +142,15 @@ impl TaskPlan {
 
 impl Runner {
     /// Handler für das Werkzeug `setze_plan`: Plan neu setzen oder Fortschritt melden.
-    pub(super) fn execute_setze_plan(&mut self, args: &Value) -> String {
+    /// Zurückgegeben wird der Answer für das Modell **und** die Liste der Schritte, die
+    /// dieser Aufruf abgehakt hat — die braucht der Runner für die Fortschrittsmeldung an
+    /// die Oberfläche, damit ein Sprung des Zählers nicht als ein einzelner fertiger
+    /// Schritt erscheint.
+    pub(super) fn execute_setze_plan(
+        &mut self,
+        args: &Value,
+        vorher: Option<usize>,
+    ) -> (String, Vec<(usize, String)>) {
         let steps: Vec<String> = args["schritte"]
             .as_array()
             .map(|a| {
@@ -132,38 +165,96 @@ impl Runner {
             .unwrap_or_default();
 
         if steps.is_empty() {
-            return "FEHLER: 'setze_plan' braucht 'schritte' als Liste mit mindestens einem \
+            return (
+                "FEHLER: 'setze_plan' braucht 'schritte' als Liste mit mindestens einem \
                 nicht-leeren Schritt."
-                .to_string();
+                    .to_string(),
+                Vec::new(),
+            );
         }
 
         // Ohne ausdrücklichen Zähler würde der Plan still auf Schritt 1 zurückspringen —
         // genau der Fall, in dem ein nachgezogener Plan wieder verloren geht.
         if args.get("aktueller_schritt").is_none() {
-            return "FEHLER: 'setze_plan' braucht das Feld 'aktueller_schritt' (Nummer des                 nächsten offenen Schritts; Anzahl + 1, wenn alles erledigt ist)."
-                .to_string();
+            return (
+                "FEHLER: 'setze_plan' braucht das Feld 'aktueller_schritt' (Nummer des                 nächsten offenen Schritts; Anzahl + 1, wenn alles erledigt ist)."
+                    .to_string(),
+                Vec::new(),
+            );
         }
         let current = args["aktueller_schritt"].as_u64().unwrap_or(1).max(1) as usize;
+
+        // Der Plan VOR diesem Aufruf: nur er kennt die Schritttexte, die dieser Aufruf
+        // abhakt. Eine andere Schrittliste ist ein neues Setzen — daraus wird keine
+        // Abhak-Spanne.
+        let alter_plan = self.current_plan.clone();
+        let gleiche_liste = alter_plan
+            .as_ref()
+            .map(|p| p.steps() == steps.as_slice())
+            .unwrap_or(false);
 
         // Ein neu gesetzter Plan ist ein neuer Stand — die bisherigen Mahnungen gelten nicht mehr.
         self.plan_nachzug_erfolgt.clear();
 
         // Zähler hinter dem letzten Schritt → Plan ist abgearbeitet.
         if current > steps.len() {
+            let abgehakt = match (vorher, gleiche_liste) {
+                (Some(v), true) => alter_plan
+                    .as_ref()
+                    .map(|p| p.abgehakte_schritte(v, steps.len() + 1))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             self.current_plan = None;
             self.plan_mode_instruction = None;
             self.persist_plan();
-            return "Plan abgeschlossen — alle Schritte erledigt. Fasse jetzt das Ergebnis \
-                für den Nutzer zusammen."
-                .to_string();
+            // Ein Sprung, der den Plan schließt, hat die übersprungenen Schritte mit
+            // erledigt erklärt — sie werden namentlich genannt, damit das Modell denselben
+            // Stand sieht wie der Nutzer.
+            let zusatz = if abgehakt.len() > 1 {
+                format!(
+                    " Davon {} Schritte in diesem Aufruf abgehakt: {}.",
+                    abgehakt.len(),
+                    TaskPlan::aufzahlung(&abgehakt)
+                )
+            } else {
+                String::new()
+            };
+            return (
+                format!(
+                    "Plan abgeschlossen — alle Schritte erledigt.{zusatz} Fasse jetzt das \
+                    Ergebnis für den Nutzer zusammen."
+                ),
+                abgehakt,
+            );
         }
 
+        let abgehakt = match (vorher, gleiche_liste) {
+            (Some(v), true) => alter_plan
+                .as_ref()
+                .map(|p| p.abgehakte_schritte(v, current))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let plan = TaskPlan { steps, current };
         let rendered = plan.render();
         self.current_plan = Some(plan);
         self.plan_mode_instruction = None;
         self.persist_plan();
-        format!("Plan gespeichert:\n{rendered}")
+        if abgehakt.len() > 1 {
+            let von = abgehakt.first().map(|(n, _)| *n).unwrap_or(current);
+            let bis = abgehakt.last().map(|(n, _)| *n).unwrap_or(current);
+            (
+                format!(
+                    "Plan fortgeschrieben: Schritte {von}–{bis} abgehakt ({}). Nächster \
+                    offener Schritt: {current}.\n{rendered}",
+                    TaskPlan::aufzahlung(&abgehakt)
+                ),
+                abgehakt,
+            )
+        } else {
+            (format!("Plan gespeichert:\n{rendered}"), abgehakt)
+        }
     }
 
     /// Schreibt den aktuellen Planstand in die Conversation, damit ihn ein Folge-Task

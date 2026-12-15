@@ -401,6 +401,15 @@ body {
   color: var(--text-dim);
   margin-top: 3px;
 }
+/* Weitere Schritte, die derselbe setze_plan-Aufruf mit abgehakt hat. */
+.progress-weitere {
+  color: var(--text-dim);
+  font-size: 13px;
+  margin-top: 3px;
+  padding-left: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .progress-note summary {
   cursor: pointer;
   color: var(--text-dim);
