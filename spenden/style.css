@@ -1,143 +1,401 @@
-/* Horst-Spendenseite */
+/* ==========================================================
+   Horst – Spendenseite
+   Nur Aussehen. Kein Text, kein HTML, kein JavaScript.
+   ========================================================== */
 
-:root{
-  --hintergrund: #fffaf3;
-  --text: #24201c;
-  --dampfen: #6b615a;
-  --akzent: #d9762f;
-  --akzent-dunkel: #b85c1d;
-  --karte: #ffffff;
-  --randen: #ece3d8;
+:root {
+  --blau:      #5aa9e6;   /* Horst-Blau */
+  --blau-tief: #1e6fa8;
+  --tinte:     #16222e;
+  --tinte-weich:#4a5b6b;
+  --tinte-mild: #5b6b7a;
+  --papier:    #f6f9fc;
+  --weiss:     #ffffff;
+  --rand:      #dde6ee;
+  --schatten:  0 10px 30px rgba(22, 34, 46, .08);
+  --schatten-hoch: 0 18px 44px rgba(22, 34, 46, .14);
+  --rund:      16px;
 }
 
-*{ box-sizing: border-box; }
+/* ---------- Grund ---------- */
 
-body{
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
   margin: 0;
-  background: var(--hintergrund);
-  color: var(--text);
-  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
-  line-height: 1.6;
+  font-family: "Segoe UI", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
+  color: var(--tinte);
+  background: var(--papier);
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
 }
 
-main, header.hero, footer{
-  max-width: 780px;
+/* ---------- Hintergrundbild ----------
+   Von Flux gerechnete ruhige Hügellandschaft.
+   Laeuft beim Scrollen leicht mit: etwa halb so schnell wie der Text,
+   aber nicht an den Text gebunden (Parallax). */
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: -14% 0;
+  z-index: -2;
+  background-image:
+    linear-gradient(180deg, rgba(247,250,253,.55) 0%, rgba(247,250,253,.20) 45%, rgba(247,250,253,.65) 100%),
+    url("hintergrund.jpg");
+  background-size: cover;
+  background-position: center 38%;
+  background-repeat: no-repeat;
+  will-change: transform;
+}
+
+@keyframes hintergrund-mitlaufen {
+  from { transform: translateY(0); }
+  to   { transform: translateY(-16%); }
+}
+
+@supports (animation-timeline: scroll()) {
+  body::before {
+    animation: hintergrund-mitlaufen linear both;
+    animation-timeline: scroll(root);
+  }
+}
+
+/* Feines Raster, das beim Scrollen mitläuft */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(rgba(90,169,230,.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(90,169,230,.05) 1px, transparent 1px);
+  background-size: 46px 46px;
+  mask-image: radial-gradient(70% 60% at 50% 30%, #000 40%, transparent 100%);
+  -webkit-mask-image: radial-gradient(70% 60% at 50% 30%, #000 40%, transparent 100%);
+}
+
+/* ---------- Layout ---------- */
+
+.seitenrand {
+  max-width: 1000px;
   margin: 0 auto;
-  padding: 0 20px;
+  padding: 0 22px;
 }
 
-/* Kopfbereich */
-header.hero{
-  padding-top: 64px;
-  padding-bottom: 40px;
+main { display: block; }
+
+.block {
+  position: relative;
+  padding: 54px 0;
+  border-top: 1px solid var(--rand);
+}
+
+/* ---------- Kopf ---------- */
+
+.hero {
+  position: relative;
+  padding: 96px 0 68px;
   text-align: center;
 }
 
-h1{
-  font-size: 3.2rem;
-  margin: 0 0 12px;
-  letter-spacing: -1px;
+.hero::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, var(--blau), transparent 70%);
 }
 
-h1 small{
+h1 {
+  margin: 6px 0 14px;
+  font-size: clamp(44px, 8vw, 76px);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--tinte);
+}
+
+h1 small {
   display: block;
-  font-size: 1rem;
-  font-weight: 400;
-  color: var(--dampfen);
-  letter-spacing: 2px;
+  margin-top: 12px;
+  font-size: clamp(16px, 2.4vw, 22px);
+  font-weight: 500;
+  letter-spacing: .01em;
+  color: var(--blau-tief);
+}
+
+.eyebrow {
+  margin: 0 auto 6px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .16em;
   text-transform: uppercase;
-  margin-top: 8px;
+  color: var(--blau-tief);
 }
 
-.tagline{
-  font-size: 1.15rem;
-  color: var(--dampfen);
-  max-width: 560px;
-  margin: 0 auto 28px;
+.tagline {
+  max-width: 640px;
+  margin: 0 auto;
+  font-size: 19px;
+  color: var(--tinte-mild);
 }
 
-/* Abschnitte */
-.block{
-  padding: 32px 0;
-  border-top: 1px solid var(--randen);
+/* ---------- Überschriften ---------- */
+
+h2 {
+  margin: 6px auto 20px;
+  text-align: center;
+  font-size: clamp(26px, 4vw, 36px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 
-h2{
-  font-size: 1.5rem;
-  margin: 0 0 16px;
+h2::after {
+  content: "";
+  display: block;
+  width: 56px;
+  height: 4px;
+  margin: 14px auto 0;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--blau), rgba(90,169,230,.15));
 }
 
-.liste{
-  padding-left: 20px;
-  margin: 0;
+h3 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
-.liste li{ margin-bottom: 10px; }
 
-/* Karten */
-.beispiele{
+p { margin: 0 0 16px; max-width: 720px; }
+
+p.klein {
+  font-size: 15px;
+  color: var(--tinte-mild);
+}
+
+p.spende-hinweis {
+  font-size: 15px;
+  color: var(--tinte-mild);
+  margin-top: 18px;
+}
+
+.paypal-link {
+  color: var(--blau-tief);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.paypal-link:hover {
+  color: #5aa9e6;
+}
+
+/* ---------- Faehigkeiten-Raster ---------- */
+
+.features {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px;
-}
-.beispiele h2{ grid-column: 1 / -1; }
-
-.karte{
-  background: var(--karte);
-  border: 1px solid var(--randen);
-  border-radius: 12px;
-  padding: 18px;
-}
-.karte h3{ margin: 0 0 8px; font-size: 1.05rem; }
-.karte p{ margin: 0; color: var(--dampfen); font-size: 0.95rem; }
-
-/* Spendenbereich */
-.spenden{
-  background: var(--karte);
-  border: 1px solid var(--randen);
-  border-radius: 16px;
-  padding: 32px 28px;
-  margin: 32px 0;
-  text-align: center;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.klein{ color: var(--dampfen); font-size: 0.92rem; }
-
-/* Knöpfe */
-.cta-row{
+.feature {
   display: flex;
-  gap: 12px;
-  justify-content: center;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px;
+  background: rgba(255, 255, 255, .78);
+  border: 1px solid var(--rand);
+  border-radius: var(--rund);
+  box-shadow: var(--schatten);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: transform .28s ease, box-shadow .28s ease, border-color .28s ease;
+}
+
+.feature:hover {
+  transform: translateY(-4px);
+  border-color: rgba(90,169,230,.55);
+  box-shadow: var(--schatten-hoch);
+}
+
+.feature .symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  font-size: 22px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, rgba(90,169,230,.20), rgba(90,169,230,.05));
+  border: 1px solid rgba(90,169,230,.28);
+}
+
+.feature strong { color: var(--tinte); }
+
+.feature span:not(.symbol) { color: var(--tinte-mild); }
+
+/* ---------- Fall-Karten ---------- */
+
+.beispiele .karte {
+  position: relative;
+  margin: 0 0 16px;
+  padding: 24px 26px 22px 30px;
+  background: rgba(255, 255, 255, .84);
+  border: 1px solid var(--rand);
+  border-radius: var(--rund);
+  box-shadow: var(--schatten);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: transform .28s ease, box-shadow .28s ease;
+}
+
+.beispiele .karte::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 14px; bottom: 14px;
+  width: 4px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, var(--blau), var(--blau-tief));
+}
+
+.beispiele .karte:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--schatten-hoch);
+}
+
+.beispiele .karte p { margin: 0; color: var(--tinte-mild); }
+
+/* ---------- Spenden-Block ---------- */
+
+.spenden {
+  margin: 40px 0;
+  padding: 44px 34px;
+  border: 1px solid rgba(90,169,230,.30);
+  border-radius: 22px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, rgba(90,169,230,.18), transparent 55%),
+    rgba(255, 255, 255, .88);
+  box-shadow: var(--schatten-hoch);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.spenden h2 { margin-bottom: 16px; }
+
+/* ---------- Buttons ---------- */
+
+.cta-row {
+  display: flex;
   flex-wrap: wrap;
-  margin-top: 20px;
+  gap: 12px;
+  margin-top: 22px;
 }
 
-.btn{
+.hero .cta-row {
+  justify-content: center;
+}
+
+.btn {
   display: inline-block;
-  padding: 13px 26px;
-  border-radius: 999px;
+  padding: 14px 26px;
+  font-size: 16px;
+  font-weight: 700;
   text-decoration: none;
-  font-weight: 600;
-  transition: transform .12s ease, background .12s ease;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: transform .2s ease, box-shadow .2s ease, background .2s ease;
 }
-.btn:hover{ transform: translateY(-2px); }
 
-.btn-spende{
-  background: var(--akzent);
+.btn:hover  { transform: translateY(-2px); }
+.btn:active { transform: translateY(0); }
+
+.btn-hellblau {
   color: #fff;
+  background: linear-gradient(135deg, #6fb6ee, var(--blau) 55%, #4b95d6);
+  box-shadow: 0 10px 24px rgba(90,169,230,.38);
 }
-.btn-spende:hover{ background: var(--akzent-dunkel); }
 
-.btn-dezent{
-  background: transparent;
-  color: var(--text);
-  border: 1px solid var(--randen);
+.btn-hellblau:hover { box-shadow: 0 14px 30px rgba(90,169,230,.52); }
+
+.btn-spende {
+  color: var(--blau-tief);
+  background: #fff;
+  border-color: rgba(90,169,230,.55);
+  box-shadow: 0 8px 20px rgba(22,34,46,.08);
 }
-.btn-dezent:hover{ background: var(--randen); }
 
-/* Fuß */
-footer{
-  padding: 40px 20px 60px;
-  text-align: center;
-  color: var(--dampfen);
-  font-size: 0.9rem;
+.btn-spende:hover {
+  background: rgba(90,169,230,.12);
+  box-shadow: 0 12px 26px rgba(90,169,230,.28);
+}
+
+/* ---------- Fuss ---------- */
+
+footer {
+  padding: 40px 0 60px;
+  border-top: 1px solid var(--rand);
+  font-size: 14px;
+  color: var(--tinte-mild);
+}
+
+footer p { margin: 0 0 6px; }
+
+.footer-links a {
+  color: var(--blau-tief);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(90,169,230,.45);
+}
+
+.footer-links a:hover { color: var(--blau); border-bottom-color: var(--blau); }
+
+.footer-links span { margin: 0 8px; color: var(--rand); }
+
+/* ---------- Weiches Einblenden beim Scrollen ----------
+   Ohne JavaScript. Wirkt nur in Browsern, die es koennen;
+   sonst bleibt alles einfach sichtbar. */
+
+@supports (animation-timeline: view()) {
+  .block, .hero {
+    animation: hochkommen both ease-out;
+    animation-timeline: view();
+    animation-range: entry 0% cover 26%;
+  }
+
+  .feature, .beispiele .karte {
+    animation: hochkommen both ease-out;
+    animation-timeline: view();
+    animation-range: entry 0% cover 30%;
+  }
+
+  @keyframes hochkommen {
+    from { opacity: 0; transform: translateY(26px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+}
+
+/* ---------- Weniger Bewegung, wenn gewuenscht ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  body::before { animation: none; }
+  .feature, .beispiele .karte, .btn { transition: none; }
+  html { scroll-behavior: auto; }
+}
+
+/* ---------- Mobil ---------- */
+
+@media (max-width: 640px) {
+  .seitenrand { padding: 0 18px; }
+  .hero { padding: 62px 0 46px; }
+  .block { padding: 40px 0; }
+  .spenden { padding: 32px 22px; margin: 28px 0; }
+  .btn { width: 100%; text-align: center; }
+  .beispiele .karte { padding: 20px 20px 18px 26px; }
 }
