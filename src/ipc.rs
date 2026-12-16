@@ -589,6 +589,10 @@ async fn handle_connection(
                         // Tippfehler schaltet Denken nicht still aus.
                         cfg.reasoning_effort =
                             crate::api::client::normalize_reasoning_effort(&level, &cfg.reasoning_effort);
+                        // Direkt an den laufenden Task weitergeben: ein Wechsel mitten in der
+                        // Aufgabe galt bislang erst ab der nächsten (der Client bekam die
+                        // Stufe beim Task-Start und behielt sie).
+                        crate::api::client::setze_stufe_live(&cfg.reasoning_effort);
                     }
                     if let Some(p) = compact_percent {
                         cfg.compact_percent = p.clamp(30, 95);

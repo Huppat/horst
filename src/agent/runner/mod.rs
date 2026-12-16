@@ -897,7 +897,7 @@ impl Runner {
             .await;
             if !found.is_empty() {
                 let mut store = FactStore::load(workspace);
-                store.facts.extend(found);
+                store.fuege_fakten_hinzu(found);
                 let _ = store.save(workspace);
             }
         }
@@ -1173,7 +1173,7 @@ impl Runner {
             ),
             WireMessage::text("user", prompt),
         ];
-        match self.client.chat_with_tools(messages, vec![], None, None).await {
+        match self.client.chat_nebenanruf(messages).await {
             Ok(resp) => {
                 let s = resp.content.unwrap_or_default().trim().to_string();
                 if s.is_empty() {
@@ -1222,7 +1222,7 @@ impl Runner {
             WireMessage::text("system", "Du fasst Gesprächsverläufe präzise zusammen — Fakten und Details gehen vor Kürze."),
             WireMessage::text("user", prompt),
         ];
-        match self.client.chat_with_tools(messages, vec![], None, None).await {
+        match self.client.chat_nebenanruf(messages).await {
             Ok(resp) => {
                 let s = resp.content.unwrap_or_default().trim().to_string();
                 if s.is_empty() { None } else { Some(s) }
@@ -1320,7 +1320,7 @@ impl Runner {
             WireMessage::text("user", prompt),
         ];
 
-        let raw = match self.client.chat_with_tools(messages, vec![], None, None).await {
+        let raw = match self.client.chat_nebenanruf(messages).await {
             Ok(resp) => resp.content.unwrap_or_default(),
             Err(e) => {
                 warn!("Fakten-Abgleich fehlgeschlagen: {e}");
@@ -1331,6 +1331,9 @@ impl Runner {
         let mut updated =
             parse_fact_store_json(&raw, store.watch_categories.clone(), store.was_cancelled)?;
         updated.facts.extend(preserved);
+        // Der Abgleich schickt die ganze Liste neu — ohne Kappen würde er alte,
+        // zugeschwollene Faktenbestände einfach weiterschreiben.
+        updated.kappe_fakten();
         Some(updated)
     }
 
@@ -1365,7 +1368,7 @@ impl Runner {
             ),
             WireMessage::text("user", prompt),
         ];
-        let raw = match self.client.chat_with_tools(messages, vec![], None, None).await {
+        let raw = match self.client.chat_nebenanruf(messages).await {
             Ok(resp) => resp.content.unwrap_or_default(),
             Err(e) => {
                 warn!("Abschluss-Einschätzung fehlgeschlagen: {e}");
@@ -2244,7 +2247,7 @@ impl Runner {
                         .await;
                         if !found.is_empty() {
                             let mut store = FactStore::load(&self.workspace);
-                            store.facts.extend(found);
+                            store.fuege_fakten_hinzu(found);
                             let _ = store.save(&self.workspace);
                         }
                     }
@@ -2478,7 +2481,7 @@ impl Runner {
             // Chat-Template, trifft einen anderen Eintrag und antwortet. Die eingestellte
             // Stufe des Clients wird dabei nie geändert: die Überscheidung gilt genau für
             // die eine Anfrage, jede folgende Runde läuft wieder auf der gewohnten Stufe.
-            let stufen = eskalations_stufen(self.client.reasoning_effort());
+            let stufen = eskalations_stufen(&self.client.reasoning_effort());
             let mut durchgelaufene_stufen = Vec::new();
             for stufe in stufen {
                 if self.cancelled() {
@@ -2763,7 +2766,7 @@ async fn scan_for_facts(
         ),
         WireMessage::text("user", prompt),
     ];
-    let raw = match client.chat_with_tools(messages, vec![], None, None).await {
+    let raw = match client.chat_nebenanruf(messages).await {
         Ok(resp) => resp.content.unwrap_or_default(),
         Err(e) => {
             warn!("Laufende Fakten-Prüfung fehlgeschlagen: {e}");
@@ -2813,7 +2816,7 @@ async fn assess_task(client: &LlmClient, goal: &str) -> Option<Vec<String>> {
         ),
         WireMessage::text("user", prompt),
     ];
-    let raw = match client.chat_with_tools(messages, vec![], None, None).await {
+    let raw = match client.chat_nebenanruf(messages).await {
         Ok(resp) => resp.content.unwrap_or_default(),
         Err(e) => {
             warn!("Aufgaben-Einschätzung fehlgeschlagen: {e}");
@@ -2873,7 +2876,7 @@ async fn classify_after_cancellation(
         ),
         WireMessage::text("user", prompt),
     ];
-    let answer = match client.chat_with_tools(messages, vec![], None, None).await {
+    let answer = match client.chat_nebenanruf(messages).await {
         Ok(resp) => resp.content.unwrap_or_default(),
         Err(e) => {
             warn!("Abbruch-Einordnung fehlgeschlagen: {e}");

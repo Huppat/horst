@@ -155,22 +155,47 @@ ipcMain.on('send-to-backend', (_event, msg) => {
     }
 });
 
-// Eingabe-History (Pfeiltasten) dauerhaft laden/speichern in userData
+// Eingabe-History (Pfeiltasten): sie gehört zum Projekt, nicht zum Electron-Profil.
+// Vorher lag sie unter ~/.config/horst/workspaces/<hash>/input_history.json und überlebte
+// das Löschen von sessions/ kommentarlos — ein „frisch gemachter" Projektordner bekam die
+// alten Eingaben trotzdem wieder. Jetzt: <projekt>/sessions/eingabe.json.
 function inputHistoryPath() {
+    if (!workspaceInfo) return null;
+    return path.join(workspaceInfo.ordner, 'sessions', 'eingabe.json');
+}
+
+// Der alte Ort, für den einen Umzug beim ersten Start nach dieser Änderung.
+function inputHistoryAltPfad() {
     return path.join(app.getPath('userData'), 'input_history.json');
 }
+
 ipcMain.handle('load-input-history', () => {
+    const neu = inputHistoryPath();
+    if (!neu) return [];
     try {
-        return JSON.parse(fs.readFileSync(inputHistoryPath(), 'utf-8'));
+        return JSON.parse(fs.readFileSync(neu, 'utf-8'));
     } catch (_) {
-        return [];
+        // Existiert noch die Datei des alten Profils: einmal übernehmen und dort löschen.
+        try {
+            const alt = inputHistoryAltPfad();
+            const inhalts = JSON.parse(fs.readFileSync(alt, 'utf-8'));
+            fs.mkdirSync(path.dirname(neu), { recursive: true });
+            fs.writeFileSync(neu, JSON.stringify(inhalts));
+            fs.rmSync(alt, { force: true });
+            return inhalts;
+        } catch (__) {
+            return [];
+        }
     }
 });
 ipcMain.on('save-input-history', (_event, history) => {
     try {
         // Auf die letzten 200 Einträge begrenzen
         const trimmed = Array.isArray(history) ? history.slice(-200) : [];
-        fs.writeFileSync(inputHistoryPath(), JSON.stringify(trimmed));
+        const ziel = inputHistoryPath();
+        if (!ziel) return;
+        fs.mkdirSync(path.dirname(ziel), { recursive: true });
+        fs.writeFileSync(ziel, JSON.stringify(trimmed));
     } catch (_) { /* ignorieren */ }
 });
 

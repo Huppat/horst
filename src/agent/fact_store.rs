@@ -55,6 +55,13 @@ pub const DECISION_CATEGORY: &str = "Entscheidung";
 const MAX_DECISION_FACTS: usize = 12;
 const MAX_DECISION_FACTS_PER_TASK: usize = 6;
 
+/// Kappen für die vom Scanner gesammelten Fakten. Gemessen am 16.12.2026 in der Aufgabe
+/// pagoda/test: 445 Fakten über 76.057 Zeichen, davon 142 in nur einer Kategorie — und
+/// alle standen in JEDER Anfrage (Prompt: 163.000 Tokens). Die Fakten sind Gedächtnis,
+/// nicht der Arbeitsstoff; sie dürfen den Arbeitsstoff nicht verdrängen.
+const MAX_FAKTEN: usize = 120;
+const MAX_FAKTEN_PRO_KATEGORIE: usize = 25;
+
 fn facts_path(workspace: &Path) -> PathBuf {
     workspace.join("sessions").join("facts.json")
 }
@@ -159,6 +166,76 @@ impl FactStore {
         }
 
         added
+    }
+
+    /// Neue Funde des laufenden Scanners übernehmen — ohne Doppelungen, mit Kappen.
+    /// Entscheidungs-Sätze übernimmt der Scanner nicht: die kommen ausschließlich über
+    /// `add_decision_facts`, mechanisch komprimiert und ohnehin begrenzt. Gibt zurück,
+    /// wie viele Fakten tatsächlich dazugekommen sind.
+    pub fn fuege_fakten_hinzu(&mut self, neue: Vec<Fact>) -> usize {
+        let mut aufgenommen = 0;
+        for fakt in neue {
+            let text = fakt.text.trim();
+            if text.is_empty() || fakt.category == DECISION_CATEGORY {
+                continue;
+            }
+            let bekannt = self
+                .facts
+                .iter()
+                .any(|bestehend| bestehend.text.trim().eq_ignore_ascii_case(text));
+            if bekannt {
+                continue;
+            }
+            self.facts.push(Fact {
+                category: fakt.category.clone(),
+                text: text.to_string(),
+            });
+            aufgenommen += 1;
+        }
+        if aufgenommen > 0 {
+            self.kappe_fakten();
+        }
+        aufgenommen
+    }
+
+    /// Setzt beide Kappen durch: höchstens `MAX_FAKTEN_PRO_KATEGORIE` Einträge pro
+    /// Kategorie und `MAX_FAKTEN` insgesamt. Entfernt werden die ÄLTESTEN — die neuen
+    /// beschreiben den Stand, auf dem die nächste Runde aufbaut. Entscheidungs-Sätze
+    /// bleiben verschont, solange es noch etwas anderes zu entfernen gibt.
+    pub fn kappe_fakten(&mut self) {
+        let kategorien: Vec<String> = {
+            let mut gesehen: Vec<String> = Vec::new();
+            for fakt in &self.facts {
+                if !gesehen.iter().any(|k| k == &fakt.category) {
+                    gesehen.push(fakt.category.clone());
+                }
+            }
+            gesehen
+        };
+        for kategorie in kategorien {
+            loop {
+                let voll: Vec<usize> = self
+                    .facts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| f.category == kategorie)
+                    .map(|(index, _)| index)
+                    .collect();
+                if voll.len() <= MAX_FAKTEN_PRO_KATEGORIE {
+                    break;
+                }
+                self.facts.remove(voll[0]);
+            }
+        }
+
+        while self.facts.len() > MAX_FAKTEN {
+            let zeiger = self
+                .facts
+                .iter()
+                .position(|f| f.category != DECISION_CATEGORY)
+                .unwrap_or(0);
+            self.facts.remove(zeiger);
+        }
     }
 
     /// Markiert, dass der Nutzer den laufenden Task manuell abgebrochen hat —

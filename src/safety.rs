@@ -170,6 +170,18 @@ fn effective_command_index(tokens: &[String]) -> Option<usize> {
                 }
             }
             "command" | "nohup" => index += 1,
+            // `timeout 90 brave …` — die Flag-Argumente und die Dauer gehören zu timeout
+            // selbst, das eigentliche Programm kommt danach. Ohne dieses Überspringen
+            // sähe ein kontrollierter Start aus wie kein Start.
+            "timeout" => {
+                index += 1;
+                while index < tokens.len() && tokens[index].starts_with('-') {
+                    index += 1;
+                }
+                if index < tokens.len() {
+                    index += 1;
+                }
+            }
             _ => return Some(index),
         }
     }
@@ -631,4 +643,80 @@ fn segment_needs_confirmation(segment: &str) -> bool {
         // mkfs, mkfs.ext4, mkfs.vfat, ...
         other => other == "mkfs" || other.starts_with("mkfs."),
     }
+}
+
+/// Browser-Programme: ihr Start ist die große Ressourcen-Falle auf einem schon vollen
+/// Rechner — eine Grafikseite auf der CPU gerendert bläst einen einzelnen Prozess auf
+/// mehrere Gigabyte auf.
+const BROWSER_PROGRAMME: [&str; 8] = [
+    "brave",
+    "brave-browser",
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "firefox",
+    "microsoft-edge",
+];
+
+/// Startet der Befehl einen Browser als Programm? Ein bloßer Suchlauf nach ihm
+/// (`pgrep brave`, `pkill -f brave`, `wmctrl -l`) zählt nicht — dort ist der
+/// Programmname Argument, nicht das ausgeführte Kommando.
+pub fn befehl_startet_browser(command: &str) -> bool {
+    for segment in split_shell_segments(command) {
+        let tokens = tokenize_shell_words(&segment);
+        let Some(index) = effective_command_index(&tokens) else {
+            continue;
+        };
+        let programm = tokens[index]
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            // `(brave … &)` — die Klammer gehört zum Untershell, nicht zum Programm.
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        if BROWSER_PROGRAMME.contains(&programm.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Hat der Befehl dem Browser die Grafikkarte abgenommen? Swiftshader und `--disable-gpu`
+/// rendern auf der CPU; das ist bei einer Three.js-Seite kein langsamer Weg, sondern ein
+/// anderer, der Speicher frisst.
+pub fn browser_mit_softwarerendern(command: &str) -> bool {
+    let klein = command.to_lowercase();
+    klein.contains("swiftshader") || klein.contains("--disable-gpu") || klein.contains("--use-gl=cpu")
+}
+
+/// Läuft schon ein Browser von der Art, wie Horst ihn zum Testen startet (headless oder
+/// mit Wegwerf-Profil)? Aus /proc gelesen, ohne zusätzlichen Prozess.
+pub fn browser_test_instanz_laeuft_bereits() -> bool {
+    let prozesse = match std::fs::read_dir("/proc") {
+        Ok(e) => e,
+        Err(_) => return false,
+    };
+    for eintrag in prozesse {
+        let name = match eintrag {
+            Ok(e) => e.file_name(),
+            Err(_) => continue,
+        };
+        if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let pfad = format!("/proc/{}/cmdline", name.to_string_lossy());
+        let inhalt = match std::fs::read_to_string(&pfad) {
+            Ok(i) => i,
+            Err(_) => continue,
+        };
+        let klein = inhalt.to_lowercase();
+        if !BROWSER_PROGRAMME.iter().any(|b| klein.contains(b)) {
+            continue;
+        }
+        if klein.contains("--headless") || klein.contains("--user-data-dir=/tmp") {
+            return true;
+        }
+    }
+    false
 }

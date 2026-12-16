@@ -183,6 +183,36 @@ pub fn normalize_reasoning_effort(value: &str, default: &str) -> String {
     }
 }
 
+/// Die Denk-Stufe, die gerade gelten soll — eine Zelle für den ganzen Prozess, weil die
+/// Oberfläche sie umstellt und ein **laufender** Task sie bei seiner nächsten Anfrage
+/// abnehmen muss. Bislang bekam der Client die Stufe einmal beim Task-Start und behielt
+/// sie: ein Wechsel mitten in der Aufgabe verpuffte (vom Nutzer am 16.12.2026 bemerkt —
+/// auf `low` umgestellt, die Aufgabe lief weiter auf `high`).
+static STUFE_LIVE: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+
+fn stufe_zelle() -> &'static std::sync::Mutex<String> {
+    STUFE_LIVE.get_or_init(|| std::sync::Mutex::new("medium".to_string()))
+}
+
+/// Die gerade geltende Denk-Stufe ablesen (`off` / `low` / `medium` / `high`).
+pub fn aktuelle_stufe() -> String {
+    stufe_zelle()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Die Denk-Stufe für alle künftigen Anfragen festlegen — ausdrücklich auch mitten in
+/// einer laufenden Aufgabe.
+pub fn setze_stufe_live(stufe: &str) {
+    *stufe_zelle().lock().unwrap_or_else(|e| e.into_inner()) = stufe.to_string();
+}
+
+/// Stufe für Nebenaufrufe des Ablaufs (siehe `chat_nebenanruf`): `off` ist der
+/// Aus-Schalter, den sowohl Strata/llama.cpp (`reasoning_effort: "none"` plus
+/// `enable_thinking: false`) als auch OpenRouter verstehen.
+const NEBENAUFRUF_STUFE: &str = "off";
+
 /// Die Denk-Stufe in die Request-Form bringen, die der jeweilige Server versteht:
 /// - lokal (llama.cpp/Strata): `reasoning_effort` — "none" ist dort der Aus-Schalter,
 ///   zusätzlich `enable_thinking: false`, weil Hybrid-Templates (Qwen3) darüber steuern.
@@ -219,8 +249,6 @@ pub struct LlmClient {
     temperature: Option<f32>,
     top_p: f32,
     top_k: u32,
-    /// Denk-Stufe dieser Anfrage: off / low / medium / high (siehe `apply_reasoning`).
-    reasoning_effort: String,
     /// Abweichende Denk-Stufe für die **nächste** eine Anfrage — die Leiter bei leerer
     /// Modellantwort (siehe `eskalations_stufen` im Runner). Am Anfang von
     /// `chat_with_tools_and_image` genommen, kann also weder in eine zweite Anfrage
@@ -268,6 +296,12 @@ impl LlmClient {
             .connect_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
             .build()?;
 
+        // Hier noch einmal, damit auch ein direkt gesetzter Wert (Umgebungsvariable, alte
+        // Config) eine der vier Stufen ergibt — und diese Stufe gilt ab jetzt prozessweit.
+        // Die Oberfläche stellt sie über `setze_stufe_live` auch mitten in einer laufenden
+        // Aufgabe um.
+        setze_stufe_live(&normalize_reasoning_effort(&reasoning_effort, "medium"));
+
         Ok(Self {
             client,
             api_url,
@@ -276,9 +310,6 @@ impl LlmClient {
             temperature,
             top_p,
             top_k,
-            // Hier noch einmal, damit auch ein direkt gesetzter Wert (Umgebungsvariable,
-            // alte Config) eine der vier Stufen ergibt.
-            reasoning_effort: normalize_reasoning_effort(&reasoning_effort, "medium"),
             stufe_fuer_naechste_anfrage: std::sync::Mutex::new(None),
             network_policy,
             request_debug: RequestDebugLogger::new(workspace),
@@ -292,9 +323,11 @@ impl LlmClient {
         self.abort_flag = Some(flag);
     }
 
-    /// Die eingestellte Denk-Stufe dieses Clients (`off` / `low` / `medium` / `high`).
-    pub fn reasoning_effort(&self) -> &str {
-        &self.reasoning_effort
+    /// Die Denk-Stufe, mit der dieser Client anfragt: die, die **gerade** gilt. Die
+    /// Oberfläche kann sie mitten in der Aufgabe umstellen; der Wert aus der Config
+    /// (Feld `reasoning_effort`) ist nur der Ausgangspunkt.
+    pub fn reasoning_effort(&self) -> String {
+        aktuelle_stufe()
     }
 
     /// Für die **nächste** Anfrage eine abweichende Denk-Stufe vorsehen — die Leiter bei
@@ -305,6 +338,19 @@ impl LlmClient {
             .stufe_fuer_naechste_anfrage
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(stufe.to_string());
+    }
+
+    /// Nebenaufrufe des Ablaufs — Verlauf zusammenfassen, Fakten prüfen, Aufgabe
+    /// einordnen, Abschluss bewerten, Duplikate zusammenziehen. Das sind
+    /// Klassifikationen, dafür muss das Modell nicht denken. Bei `high` verbrauchte so
+    /// ein Aufruf 11.355 Denkzeichen und 107 Sekunden und schob sich zwischen die
+    /// eigentlichen Runden (gemessen am 16.12.2026 in der Aufgabe pagoda/test: acht
+    /// Haupt-Runden zu 8–27 s, dazwischen acht Extraktionen zu 18–107 s).
+    pub async fn chat_nebenanruf(&self, messages: Vec<WireMessage>) -> Result<ModelResponse> {
+        // Die Überscheidung wirkt genau eine Anfrage. Alle Nebenaufrufe laufen bewusst
+        // inline nacheinander (nicht gespawnt), kann also keiner einem anderen vorgreifen.
+        self.set_stufe_fuer_naechste_anfrage(NEBENAUFRUF_STUFE);
+        self.chat_with_tools(messages, vec![], None, None).await
     }
 
     /// Wurde der Task dieses Clients abgebrochen?
@@ -392,7 +438,9 @@ impl LlmClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-            .unwrap_or_else(|| self.reasoning_effort.clone());
+            // Ohne Überscheidung gilt die Stufe, die die Oberfläche JETZT eingestellt hat —
+            // nicht die, die beim Start dieses Tasks galt.
+            .unwrap_or_else(aktuelle_stufe);
 
         self.network_policy.check(&self.api_url)?;
 

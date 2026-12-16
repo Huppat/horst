@@ -325,6 +325,31 @@ impl Runner {
                 .to_string();
         }
 
+        // Ein Browser ohne Grafikkarte rendert die Seite auf der CPU und bläst dabei den
+        // einzelnen Prozess auf Gigabytes auf. Live am 16.12.2026: headless Brave mit
+        // `--use-angle=swiftshader` auf einer Three.js-Voxel-Seite lief bis 4 GB JS-Heap —
+        // das Werkzeug-Ergebnis enthielt den V8-Kollaps („Mark-Compact 4018.7 (4040.0) MB …
+        // last resort", GC-Pausen von neun Sekunden) — und drei solcher Instanzen waren
+        // parallel unterwegs. Bei dauerhaft vollem Arbeitsspeicher (Engine) brachte das den
+        // ganzen Desktop an die Kante.
+        if safety::befehl_startet_browser(&command) && safety::browser_mit_softwarerendern(&command) {
+            return "FEHLER: Browser-start immer MIT Grafikkarte — kein `--use-angle=swiftshader`, \
+                kein `--use-gl=cpu`, kein `--disable-gpu` bei Grafikseiten. Software-Rendering \
+                holt sich Gigabytes Arbeitsspeicher und legt den Desktop lahm. Für Seiten ohne \
+                eigenen Browser-Aufruf die eingebaute Browser-Sitzung benutzen \
+                (web_search / lies_webseite); wenn schon ein Browser läuft, erst diesen \
+                weiterverwenden oder schließen."
+                .to_string();
+        }
+        if safety::befehl_startet_browser(&command) && safety::browser_test_instanz_laeuft_bereits() {
+            return "FEHLER: Es läuft schon ein Test-Browser (headless oder Wegwerf-Profil unter \
+                /tmp). Nie zwei Browser nebeneinander: erst prüfen, ob die laufende Instanz noch \
+                gebraucht wird. Wenn ja — mit ihr weiterarbeiten. Wenn nein — sie schließen \
+                (Fenster schließen oder `pkill -f` mit einem eindeutigen Teil des Startbefehls) \
+                und dann eine neue starten."
+                .to_string();
+        }
+
         // Der FLUX-Umschalter wird nie abgetrennt. Er stoppt denselben Text-Server, über den
         // Horst denkt: ein abgetrennter Lauf heißt, dass die nächste Modell-Anfrage an einen
         // Server geht, der gerade absichtlich nicht antwortet. Live am 9.11.2026, 15:22:50 —

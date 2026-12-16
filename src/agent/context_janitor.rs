@@ -25,6 +25,18 @@ const BASE64_RUN_THRESHOLD: usize = 4000;
 /// (cache-Bust nur für große Ersparnis).
 const DEDUP_MIN_BODY_CHARS: usize = 4000;
 
+/// Regel C: wie viele Werkzeug-Ergebnisse zuletzt **voll** mitgehen. Alles ältere geht nur
+/// noch als Rumpf (Anfang + Ende) in die Anfrage.
+///
+/// Gemessen am 16.12.2026 in der Aufgabe pagoda/test: 115 Werkzeug-Ergebnisse, rund
+/// 390.000 Zeichen pro Anfrage (163.000 Prompt-Tokens). Elf kurze Nutzersätze — darunter
+/// „Komm, lass gut sein." und drei ausdrückliche Einsprüche — standen gegen diese Masse
+/// an eigenem Datei-Rohstoff, und das Modell verlor darin die Reihenfolge der Aufgabe.
+const VOLLE_WERKZEUG_ERGEBNISSE: usize = 12;
+
+/// Wie viele Zeichen vom Anfang und vom Ende eines älteren Ergebnisses bleiben.
+const WERKZEUG_RUMPF_ZEICHEN: usize = 400;
+
 pub fn prune_context(messages: Vec<WireMessage>) -> Vec<WireMessage> {
     // Leere Messages entfernen — LLMs lehnen Messages ohne Content und ohne Tool-Calls ab.
     // AUSNAHME tool-Ergebnisse: die dürfen nie verschwinden, sonst bleibt der zugehörige
@@ -46,7 +58,49 @@ pub fn prune_context(messages: Vec<WireMessage>) -> Vec<WireMessage> {
             None
         })
         .collect();
-    dedupe_identical_large_results(elide_binary_blobs(messages))
+    elide_older_tool_results(dedupe_identical_large_results(elide_binary_blobs(messages)))
+}
+
+/// Regel C: ältere Werkzeug-Ergebnisse nur als Rumpf mitschicken.
+///
+/// Bewusst **positionell** und nicht über ein Zeichenbudget: ein Ergebnis wird gekürzt,
+/// sobald es nicht mehr zu den letzten `VOLLE_WERKZEUG_ERGEBNISSE` gehört. Damit pro Runde
+/// genau EIN Ergebnis neu gekürzt wird — und das ganz hinten im Verlauf. Der Anfang des
+/// Präfix bleibt identisch, der Prompt-Cache reißt nicht (die Engine cacht hier regelmäßig
+/// über 150.000 Tokens desselben Vordergrunds).
+fn elide_older_tool_results(mut messages: Vec<WireMessage>) -> Vec<WireMessage> {
+    let positionen: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role == "tool")
+        .map(|(index, _)| index)
+        .collect();
+
+    if positionen.len() <= VOLLE_WERKZEUG_ERGEBNISSE {
+        return messages;
+    }
+    let alter = positionen.len() - VOLLE_WERKZEUG_ERGEBNISSE;
+
+    for &index in positionen.iter().take(alter) {
+        let Some(inhalt) = messages[index].content.as_deref() else {
+            continue;
+        };
+        let zeichen: Vec<char> = inhalt.chars().collect();
+        // Kleine Ergebnisse lohnen nicht — und ein schon gekürztes bleibt, wie es ist.
+        if zeichen.len() <= WERKZEUG_RUMPF_ZEICHEN * 3 {
+            continue;
+        }
+        let kopf: String = zeichen[..WERKZEUG_RUMPF_ZEICHEN].iter().collect();
+        let schwanz: String = zeichen[zeichen.len() - WERKZEUG_RUMPF_ZEICHEN..]
+            .iter()
+            .collect();
+        messages[index].content = Some(format!(
+            "{kopf}\n[älteres Werkzeug-Ergebnis: {} Zeichen übersprungen — Anfang und Ende \
+            stehen da, das Ganze liegt nicht mehr im Kontext]\n{schwanz}",
+            zeichen.len() - 2 * WERKZEUG_RUMPF_ZEICHEN
+        ));
+    }
+    messages
 }
 
 /// Regel A: Tool-Ergebnisse mit großem Base64-Blob (z.B. ein Screenshot) durch eine Notiz

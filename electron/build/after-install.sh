@@ -1,21 +1,29 @@
 #!/bin/bash
+# Dieser Hook läuft nach der Installation UND nach einem Upgrade: das Pacman-Paket
+# bekommt ihn für post_install (über electron-builder) und für post_upgrade (über
+# die fpm-Rohoption --after-upgrade, siehe electron/package.json). electron-builder
+# selbst kennt nur den Install-Hook, von einem Upgrade würde er sonst nie laufen —
+# genau deshalb fehlte der Rechtsklick-Eintrag nach einem Upgrade.
+# fpm reicht diese Datei unverändert durch, es stehen hier also feste Pfade statt
+# electron-builder-Platzhaltern. Sie gehören zu "executableName": "horsti" und
+# "productName": "Horst" in package.json — beide dort ändern und hier mitziehen.
 
 if type update-alternatives >/dev/null 2>&1; then
     # Remove previous link if it doesn't use update-alternatives
-    if [ -L '/usr/bin/${executable}' -a -e '/usr/bin/${executable}' -a "`readlink '/usr/bin/${executable}'`" != '/etc/alternatives/${executable}' ]; then
-        rm -f '/usr/bin/${executable}'
+    if [ -L '/usr/bin/horsti' -a -e '/usr/bin/horsti' -a "`readlink '/usr/bin/horsti'`" != '/etc/alternatives/horsti' ]; then
+        rm -f '/usr/bin/horsti'
     fi
-    update-alternatives --install '/usr/bin/${executable}' '${executable}' '/opt/${sanitizedProductName}/${executable}' 100 || ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
+    update-alternatives --install '/usr/bin/horsti' 'horsti' '/opt/Horst/horsti' 100 || ln -sf '/opt/Horst/horsti' '/usr/bin/horsti'
 else
-    ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
+    ln -sf '/opt/Horst/horsti' '/usr/bin/horsti'
 fi
 
 # Check if user namespaces are supported by the kernel and working with a quick test:
 if ! { [[ -L /proc/self/ns/user ]] && unshare --user true; }; then
     # Use SUID chrome-sandbox only on systems without user namespaces:
-    chmod 4755 '/opt/${sanitizedProductName}/chrome-sandbox' || true
+    chmod 4755 '/opt/Horst/chrome-sandbox' || true
 else
-    chmod 0755 '/opt/${sanitizedProductName}/chrome-sandbox' || true
+    chmod 0755 '/opt/Horst/chrome-sandbox' || true
 fi
 
 # ── Horst: Dateimanager-Eintrag „In Horst öffnen" für Ordner ─────────────────
@@ -23,7 +31,7 @@ fi
 # rechtsgeklickten Ordner als Argument, Horst startet darin. NoDisplay=true →
 # nur im Rechtsklick-Menü, nicht in der Anwendungsliste. Muss VOR
 # update-desktop-database installiert werden, damit der Menüpunkt sofort da ist.
-HORST_ORDNER_DESKTOP='/opt/${sanitizedProductName}/resources/horsti-ordner.desktop'
+HORST_ORDNER_DESKTOP='/opt/Horst/resources/horsti-ordner.desktop'
 if [ -f "$HORST_ORDNER_DESKTOP" ]; then
     install -m 644 "$HORST_ORDNER_DESKTOP" '/usr/share/applications/horsti-ordner.desktop' || true
 fi
@@ -47,8 +55,8 @@ fi
 # Unfortunately, at the moment AppArmor doesn't have a good story for backwards compatibility.
 # https://askubuntu.com/questions/1517272/writing-a-backwards-compatible-apparmor-profile
 if apparmor_status --enabled > /dev/null 2>&1; then
-  APPARMOR_PROFILE_SOURCE='/opt/${sanitizedProductName}/resources/apparmor-profile'
-  APPARMOR_PROFILE_TARGET='/etc/apparmor.d/${executable}'
+  APPARMOR_PROFILE_SOURCE='/opt/Horst/resources/apparmor-profile'
+  APPARMOR_PROFILE_TARGET='/etc/apparmor.d/horsti'
   if apparmor_parser --skip-kernel-load --debug "$APPARMOR_PROFILE_SOURCE" > /dev/null 2>&1; then
     cp -f "$APPARMOR_PROFILE_SOURCE" "$APPARMOR_PROFILE_TARGET"
 

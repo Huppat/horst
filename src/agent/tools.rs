@@ -9,7 +9,12 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             function: ToolFunctionDefinition {
                 name: "run_shell".to_string(),
                 description: "Führt einen Shell-Befehl aus. Wichtige Befehle muss der Nutzer \
-                    erst genehmigen."
+                    erst genehmigen. Bei Browsern: NIE zwei Instanzen parallel — vor jedem Start \
+                    prüfen, ob eine laufende noch gebraucht wird, sie sonst schließen und erst \
+                    dann eine neue starten. Browser immer mit Grafikkarte, nie mit \
+                    Software-Renderer (kein `--use-angle=swiftshader`, kein `--disable-gpu` bei \
+                    Grafikseiten): eine so gerenderte Grafikseite frisst Gigabytes und bremst den \
+                    ganzen Rechner aus."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
@@ -552,9 +557,16 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "merke_dir".to_string(),
-                description: "Speichert eine Information dauerhaft im Langzeit-Gedächtnis — \
-                    bei 'merke dir' o.ä. oder dauerhaft wichtigen Fakten über den Nutzer. \
-                    Gleicher Titel überschreibt den alten Eintrag."
+                description: "Speichert eine grundlegend dauerhafte Information im \
+                    Langzeit-Gedächtnis DIESES RECHNERS. Hierher gehört nur, was ALLE Projekte \
+                    etwas angeht: der Nutzer selbst (Name, Gewohnheiten), sein Rechner und seine \
+                    Ausstattung, Laufwerke und Partitionen, und dauerhafte Arbeitsregeln \
+                    ('immer …', 'nie …'). NIEMALS hierher: Pfade, Dateien, der Stand oder \
+                    Ordner eines einzelnen Projekts und Ergebnisse einer Aufgabe — die gehören \
+                    zu genau einer Aufgabe und stehen dort schon in sessions/facts.json. Sagt \
+                    der Nutzer 'merke dir …', gilt dasselbe: enthält sein Satz nur \
+                    Projekt-Einzelheiten, nicht merken und kurz sagen, warum nicht. Gleicher \
+                    Titel überschreibt den alten Eintrag."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
