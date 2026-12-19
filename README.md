@@ -92,7 +92,7 @@ Klicke auf den Optionen-Button (links neben dem Minimieren-Button), um die Einst
 **Optimierung:** Horst ist auf QWEN 3.5 bis 3.8 optimiert. Vision/Bilderkennung funktioniert nur mit zusätzlicher `.mmproj`-Datei.
 
 **Empfohlenes Modell (mit Vision):**
-- Das einfachste für den Erststart ist Strata zu installieren, und darüber dann die Modelle bzw. vorhandene Modelle benutzen.
+- Das einfachste für den Erststart ist Strata zu installieren, und darüber dann die Modelle laden bzw. schon vorhandene Modelle benutzen.
 - [Qwen3.6-35B-A3B-UD-Q6_K.gguf](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/main/Qwen3.6-35B-A3B-UD-Q6_K.gguf)
 - [mmproj-BF16.gguf](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/main/mmproj-BF16.gguf)
 
