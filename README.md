@@ -26,7 +26,7 @@ Horst ist dein persönlicher Linux-Assistent — kostenlos, einfach, auf Deutsch
 
 **[📥 Horst-Installer herunterladen )] (https://github.com/Huppat/horst/releases).
 
-**Voraussetzungen:** Mindestens ein lokaler KI-Server (entweder llama.cpp oder LM Studio) oder ein Open-Router Account (wird bald erweitert).
+**Voraussetzungen:** Der Installer installiert auch Nvidia Grafikkartentreiber und strata oder lama.cpp Bei Bedarf oder ein Open-Router Account (wird bald erweitert).
 
 **Hinweis:** Der Installer ist aktuell nur für Arch Linux verfügbar. Ubuntu folgt in Kürze.
 
@@ -92,6 +92,7 @@ Klicke auf den Optionen-Button (links neben dem Minimieren-Button), um die Einst
 **Optimierung:** Horst ist auf QWEN 3.5 bis 3.8 optimiert. Vision/Bilderkennung funktioniert nur mit zusätzlicher `.mmproj`-Datei.
 
 **Empfohlenes Modell (mit Vision):**
+- Das einfachste für den Erststart ist Strata zu installieren, und darüber dann die Modelle bzw. vorhandene Modelle benutzen.
 - [Qwen3.6-35B-A3B-UD-Q6_K.gguf](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/main/Qwen3.6-35B-A3B-UD-Q6_K.gguf)
 - [mmproj-BF16.gguf](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/main/mmproj-BF16.gguf)
 
