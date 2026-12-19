@@ -76,7 +76,9 @@ pub struct Validated {
 /// einen Exhaustivitätstest weiter unten.
 fn required_string_fields(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
-        "run_shell" => &["command", "reason"],
+        // `reason` ist hier kein Pflichtfeld: verlangt wird der Satz erst in execute_shell,
+        // und nur für Befehle, die eingreifen (safety::begruendung_pflichtig).
+        "run_shell" => &["command"],
         "read_file" => &["path"],
         "write_file" => &["path", "content"],
         "list_dir" => &["path"],

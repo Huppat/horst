@@ -645,6 +645,52 @@ fn segment_needs_confirmation(segment: &str) -> bool {
     }
 }
 
+/// Befehle, bei denen Horst einen Satz vor der Ausführung braucht (`reason` beim
+/// run_shell-Werkzeug): `sudo`, Installation und Datenträger-Eingriffe aus
+/// [command_needs_confirmation] dazu alles, was löscht, verstümmelt, Prozesse beendet oder
+/// das System angreift. Für alle anderen Befehle ist der Satz eine freiwillige Zeile in der
+/// Oberfläche — die Entscheidung, ob er sein muss, fällt hier und nicht der
+/// Pflichtfeld-Trichter in validate.rs, weil der sonst einen inhaltlich richtigen Befehl
+/// verwirft. Live am 19.12.2026: Horst steckte Datenmengen von 1 bis 7 KB in das
+/// `command`-Argument und ließ dabei regelmäßig das zweite Feld weg.
+pub fn begruendung_pflichtig(command: &str) -> bool {
+    command_uses_sudo(command)
+        || command_needs_confirmation(command)
+        || split_shell_segments(command)
+            .iter()
+            .any(|segment| segment_greift_ein(segment))
+}
+
+fn segment_greift_ein(segment: &str) -> bool {
+    let tokens = tokenize_shell_words(segment);
+    let Some(command_index) = effective_command_index(&tokens) else {
+        return false;
+    };
+
+    // Verschachtelte Shell-Skripte (bash -c "…") rekursiv prüfen.
+    if let Some(skript) = shell_script_argument(&tokens, command_index) {
+        if begruendung_pflichtig(skript) {
+            return true;
+        }
+    }
+
+    let base = command_basename(&tokens[command_index]).to_ascii_lowercase();
+    match base.as_str() {
+        // Löschen und kürzen.
+        "rm" | "shred" | "unlink" | "rmdir" | "truncate" => true,
+        "find" => tokens.iter().any(|t| t == "-delete"),
+        "rsync" => tokens.iter().any(|t| t.starts_with("--delete")),
+        // Systemeingriffe und Prozesse.
+        "systemctl" | "service" | "loginctl" | "mount" | "umount" | "modprobe" | "kill"
+        | "killall" | "pkill" | "reboot" | "poweroff" | "halt" => true,
+        // Rechte nur rekursiv — auf einem einzelnen Pfad tut chmod niemandem weh.
+        "chmod" | "chown" | "chgrp" => tokens.iter().any(|t| {
+            t == "-R" || (t.starts_with('-') && !t.starts_with("--") && t.contains('R'))
+        }),
+        _ => false,
+    }
+}
+
 /// Browser-Programme: ihr Start ist die große Ressourcen-Falle auf einem schon vollen
 /// Rechner — eine Grafikseite auf der CPU gerendert bläst einen einzelnen Prozess auf
 /// mehrere Gigabyte auf.
@@ -682,12 +728,13 @@ pub fn befehl_startet_browser(command: &str) -> bool {
     false
 }
 
-/// Hat der Befehl dem Browser die Grafikkarte abgenommen? Swiftshader und `--disable-gpu`
-/// rendern auf der CPU; das ist bei einer Three.js-Seite kein langsamer Weg, sondern ein
-/// anderer, der Speicher frisst.
-pub fn browser_mit_softwarerendern(command: &str) -> bool {
+/// Startet der Befehl einen Browser ohne Obergrenze für den JS-Speicher? Chromium und
+/// Abkömmlinge nehmen `--js-flags=--max-old-space-size=<MB>`, Firefox `--max-memory=<MB>`.
+/// Ohne Deckel wächst der Heap unbegrenzt — live am 16.12.2026 drei headless Brave mit je
+/// bis 4 GB V8, zusammen 62 GiB RAM und Last 6,17.
+pub fn browser_ohne_heapdeckel(command: &str) -> bool {
     let klein = command.to_lowercase();
-    klein.contains("swiftshader") || klein.contains("--disable-gpu") || klein.contains("--use-gl=cpu")
+    !(klein.contains("max-old-space-size") || klein.contains("max-memory"))
 }
 
 /// Läuft schon ein Browser von der Art, wie Horst ihn zum Testen startet (headless oder

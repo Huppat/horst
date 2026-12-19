@@ -98,16 +98,117 @@ const NO_MATCH_TOOLS: &[&str] = &[
 /// Werkzeuge, deren Exit-Code 1 "es gibt Unterschiede" heißt — ebenfalls ein Ergebnis.
 const DIFF_TOOLS: &[&str] = &["diff", "cmp", "colordiff"];
 
+/// Die Teile einer Befehlskette, getrennt an `;`, `|`, `&` und Zeilenumbruch — aber nur
+/// außerhalb von Anführungszeichen und Heredocs. Beides ist nötig: der Inhalt eines
+/// `python3 - <<'PY' … PY`-Blocks enthält massenhaft Zeilenumbrüche und Trennzeichen, ist
+/// aber ein einziger Befehl, und `brave … > seite.html` darf nicht den Dateinamen als
+/// eigenen Teil ausspucken (anders als `safety::split_shell_segments`, das auch an `>`
+/// und `<` trennt).
+fn befehls_teile(command: &str) -> Vec<String> {
+    let zeichen: Vec<char> = command.chars().collect();
+    let mut teile = Vec::new();
+    let mut aktuell = String::new();
+    let mut markierung: Option<char> = None;
+    let mut n = 0;
+    while n < zeichen.len() {
+        let c = zeichen[n];
+        if let Some(offen) = markierung {
+            aktuell.push(c);
+            if c == offen {
+                markierung = None;
+            }
+            n += 1;
+            continue;
+        }
+        if c == '\\' {
+            aktuell.push(c);
+            if n + 1 < zeichen.len() {
+                aktuell.push(zeichen[n + 1]);
+                n += 2;
+            } else {
+                n += 1;
+            }
+            continue;
+        }
+        if matches!(c, '\'' | '"' | '`') {
+            markierung = Some(c);
+            aktuell.push(c);
+            n += 1;
+            continue;
+        }
+        // Heredoc: bis zum Abschluss-Wort gehört alles zum selben Befehl.
+        if c == '<' && zeichen.get(n + 1) == Some(&'<') {
+            aktuell.push('<');
+            aktuell.push('<');
+            n += 2;
+            if zeichen.get(n) == Some(&'-') {
+                aktuell.push('-');
+                n += 1;
+            }
+            let mut wort = String::new();
+            while n < zeichen.len() && !zeichen[n].is_whitespace() {
+                aktuell.push(zeichen[n]);
+                wort.push(zeichen[n]);
+                n += 1;
+            }
+            let abschluss = wort.trim_matches(|q| q == '\'' || q == '"' || q == '`').to_string();
+            while n < zeichen.len() {
+                aktuell.push(zeichen[n]);
+                let zeilenanfang = aktuell.trim_end().rsplit('\n').next().unwrap_or("").trim() == abschluss;
+                if zeichen[n] == '\n' && !abschluss.is_empty() && zeilenanfang {
+                    n += 1;
+                    break;
+                }
+                n += 1;
+            }
+            // Nach dem Abschlusswort folgt meist der nächste Befehl in eigener Zeile —
+            // nur ein Bindeglied (`| grep`, `&&`, `;`) macht sie zu einem Teil.
+            let mut m = n;
+            while m < zeichen.len() && zeichen[m] == ' ' {
+                m += 1;
+            }
+            if !matches!(zeichen.get(m), Some('|') | Some('&') | Some(';')) {
+                if !aktuell.trim().is_empty() {
+                    teile.push(aktuell.trim().to_string());
+                }
+                aktuell.clear();
+            }
+            continue;
+        }
+        // Trenner: `;`, Zeilenumbruch, Pipe, `&&` und freistehendes `&` (Hintergrund).
+        // Kein Trenner sind Bestandteile einer Umschleitung: `2>&1`, `>&2`, `&>`, `2>>`.
+        if matches!(c, ';' | '|' | '&' | '\n') {
+            let vorher = aktuell.chars().next_back();
+            let nachstes = zeichen.get(n + 1).copied();
+            let ist_umleitungsrest = c == '&'
+                && (matches!(vorher, Some('<') | Some('>') | Some('0'..='9'))
+                    || matches!(nachstes, Some('<') | Some('>')));
+            if ist_umleitungsrest {
+                aktuell.push(c);
+                n += 1;
+                continue;
+            }
+            if !aktuell.trim().is_empty() {
+                teile.push(aktuell.trim().to_string());
+            }
+            aktuell.clear();
+            n += 1;
+            continue;
+        }
+        aktuell.push(c);
+        n += 1;
+    }
+    if !aktuell.trim().is_empty() {
+        teile.push(aktuell.trim().to_string());
+    }
+    teile
+}
+
 /// Den Befehlsnamen ermitteln, dessen Exit-Code am Ende zählt: das letzte Kommando
 /// der Zeile — nach Pipes ebenso wie nach `&&`, `||`, `;` oder Zeilenumbruch.
 fn exit_code_owner(command: &str) -> String {
-    let mut start = 0;
-    for (i, c) in command.char_indices() {
-        if matches!(c, '|' | '&' | ';' | '\n') {
-            start = i + c.len_utf8();
-        }
-    }
-    command[start..]
+    let letzter_teil = befehls_teile(command).pop().unwrap_or_default();
+    letzter_teil
         .split_whitespace()
         // Vorangestelltes sudo, dessen Optionen und Variablenzuweisungen überspringen.
         .find(|w| *w != "sudo" && !w.starts_with('-') && !w.contains('='))
@@ -139,6 +240,18 @@ fn format_shell_exit(command: &str, code: i32, stdout: &str, stderr: &str) -> St
         }
     }
 
+    // pgrep meldet „kein Prozess" ebenfalls mit Exit 1 — auch dann, wenn es vorher eine
+    // Warnung auf stderr geschrieben hat. Live am 17.12.2026: `pgrep -a brave` gab
+    // „Muster, die nach Prozessnamen mit mehr als 15 Zeichen suchen, ergeben keine Treffer"
+    // plus Exit 1 zurück, Horst las einen Fehler und brachte die Prüfung „läuft schon ein
+    // Browser?" nie zustande.
+    if code == 1 && tool == "pgrep" {
+        return "Kein Treffer: kein laufender Prozess zu diesem Muster — der Befehl selbst lief \
+            fehlerfrei. Nach Browsern und Skripten mit `pgrep -f <stück des startbefehls>` suchen: \
+            ohne -f vergleicht pgrep nur den Prozessnamen und verwirft Muster über 15 Zeichen."
+            .to_string();
+    }
+
     // 141 = SIGPIPE: ein nachgeschaltetes 'head' o.ä. hat die Pipe geschlossen.
     if code == 141 {
         return cap_shell_output(if combined.trim().is_empty() {
@@ -148,6 +261,8 @@ fn format_shell_exit(command: &str, code: i32, stdout: &str, stderr: &str) -> St
         });
     }
 
+    let teile = befehls_teile(&command);
+    let verbund = teile.len() > 1;
     let meaning = match code {
         2 => "falsche Verwendung oder ungültige Option",
         124 => "Zeitlimit überschritten — der Befehl lief länger als erlaubt. Mit \
@@ -159,10 +274,17 @@ fn format_shell_exit(command: &str, code: i32, stdout: &str, stderr: &str) -> St
         139 => "abgestürzt (Speicherzugriffsfehler)",
         _ => "",
     };
-    let headline = if meaning.is_empty() {
+    // Diese Deutungen gehören zum Befehl, der den Code geliefert hat. Bei einer Kette ist
+    // das der LETZTE Teil — und der ist oft nur eine Nachprüfung: live am 17.12.2026 las
+    // Horst bei `brave --screenshot=… ; ls tmp/shot1.png` „falsche Verwendung oder
+    // ungültige Option" und hielt seine Brave-Parameter für falsch, obwohl Brave durch war
+    // und nur die Prüfung die Datei nicht fand. Bei Ketten wird deshalb nur noch gemeldet,
+    // was den Ablauf selbst betrifft (Zeitlimit, Rechte, Signaturen).
+    let deutung = if verbund && matches!(code, 1 | 2 | 3) { "" } else { meaning };
+    let headline = if deutung.is_empty() {
         format!("FEHLER: Befehl fehlgeschlagen (Exit-Code {code}).")
     } else {
-        format!("FEHLER: {meaning} (Exit-Code {code}).")
+        format!("FEHLER: {deutung} (Exit-Code {code}).")
     };
 
     let mut detail = String::new();
@@ -174,6 +296,16 @@ fn format_shell_exit(command: &str, code: i32, stdout: &str, stderr: &str) -> St
     }
     if detail.is_empty() {
         detail.push_str("\nKeine Ausgabe — ohne -q/-s bzw. /dev/null wiederholen.");
+    }
+    if verbund {
+        let letzter: String = teile
+            .last()
+            .map(|t| t.chars().take(220).collect())
+            .unwrap_or_default();
+        detail.push_str(&format!(
+            "\nDer Exit-Code kommt vom letzten Teil dieser Kette: {letzter} — die Teile davor \
+             können erfolgreich gewesen sein."
+        ));
     }
     cap_shell_output(format!("{headline}{detail}"))
 }
@@ -276,9 +408,16 @@ impl Drop for AskpassGuard {
 
 impl Runner {
     pub(super) async fn execute_shell(&mut self, args: &Value) -> String {
-        // Pflichtfelder "command"/"reason" sind bereits durch den Validierungs-Funnel geprüft.
+        // "command" ist durch den Validierungs-Funnel geprüft. "reason" ist es nicht mehr:
+        // den Satz verlangt dieses Werkzeug jetzt selbst, und nur dort, wo es eingreift.
         let command = args["command"].as_str().unwrap_or("").trim().to_string();
         let mut reason = args["reason"].as_str().unwrap_or("").to_string();
+        if reason.trim().is_empty() && safety::begruendung_pflichtig(&command) {
+            return "FEHLER: 'run_shell' braucht ein nicht-leeres Feld 'reason', das fehlt oder \
+                ist leer. Bei diesem Befehl ist der Satz vorgeschrieben, weil er eingreift \
+                (sudo, installieren, Datenträger, löschen, Prozesse beenden, System)."
+                .to_string();
+        }
         // KI kann für absehbar lange Befehle (Kompilieren, große Downloads) einen
         // höheren Wert angeben, statt dass der Runner das aus dem Befehlstext errät.
         let timeout_secs = args["erwartete_dauer_sekunden"]
@@ -325,20 +464,20 @@ impl Runner {
                 .to_string();
         }
 
-        // Ein Browser ohne Grafikkarte rendert die Seite auf der CPU und bläst dabei den
-        // einzelnen Prozess auf Gigabytes auf. Live am 16.12.2026: headless Brave mit
-        // `--use-angle=swiftshader` auf einer Three.js-Voxel-Seite lief bis 4 GB JS-Heap —
-        // das Werkzeug-Ergebnis enthielt den V8-Kollaps („Mark-Compact 4018.7 (4040.0) MB …
-        // last resort", GC-Pausen von neun Sekunden) — und drei solcher Instanzen waren
-        // parallel unterwegs. Bei dauerhaft vollem Arbeitsspeicher (Engine) brachte das den
-        // ganzen Desktop an die Kante.
-        if safety::befehl_startet_browser(&command) && safety::browser_mit_softwarerendern(&command) {
-            return "FEHLER: Browser-start immer MIT Grafikkarte — kein `--use-angle=swiftshader`, \
-                kein `--use-gl=cpu`, kein `--disable-gpu` bei Grafikseiten. Software-Rendering \
-                holt sich Gigabytes Arbeitsspeicher und legt den Desktop lahm. Für Seiten ohne \
-                eigenen Browser-Aufruf die eingebaute Browser-Sitzung benutzen \
-                (web_search / lies_webseite); wenn schon ein Browser läuft, erst diesen \
-                weiterverwenden oder schließen."
+        // Software-Rendering ist hier richtig: die Grafikkarte ist von der Engine belegt,
+        // und ein GPU-Start trieb schon den NVIDIA-Treiber in Out-of-Memory (Kernel-Log
+        // 2026-07-03). Gefährlich ist nicht der Renderer, sondern der ungedeckelte JS-Heap.
+        // Live am 16.12.2026: drei headless Brave mit `--use-angle=swiftshader` ohne Obergrenze,
+        // je bis 4 GB V8 („Mark-Compact 4018.7 (4040.0) MB … last resort", GC-Pausen von neun
+        // Sekunden), zusammen 62 GiB RAM und Last 6,17 — der Desktop an der Kante.
+        if safety::befehl_startet_browser(&command) && safety::browser_ohne_heapdeckel(&command) {
+            return "FEHLER: Browser immer mit Obergrenze für den JS-Speicher starten — bei Chromium \
+                `--js-flags=--max-old-space-size=1024`, bei Firefox `--max-memory=1024`. Ohne \
+                Obergrenze bläst sich der Browser auf Gigabytes auf und legt den Desktop lahm. \
+                Software-Rendering (`--disable-gpu`, `--use-angle=swiftshader`) ist bei uns richtig, \
+                weil die Grafikkarte von der Engine belegt ist. Für Seiten ohne eigenen Browser-Aufruf \
+                die eingebaute Browser-Sitzung benutzen (web_search / lies_webseite); wenn schon ein \
+                Browser läuft, erst diesen weiterverwenden oder schließen."
                 .to_string();
         }
         if safety::befehl_startet_browser(&command) && safety::browser_test_instanz_laeuft_bereits() {
@@ -346,7 +485,8 @@ impl Runner {
                 /tmp). Nie zwei Browser nebeneinander: erst prüfen, ob die laufende Instanz noch \
                 gebraucht wird. Wenn ja — mit ihr weiterarbeiten. Wenn nein — sie schließen \
                 (Fenster schließen oder `pkill -f` mit einem eindeutigen Teil des Startbefehls) \
-                und dann eine neue starten."
+                und dann eine neue starten. Laufende Browser finden mit `pgrep -f` (nicht `pgrep \
+                brave`: nach reinen Prozessnamen sucht pgrep nur die ersten 15 Zeichen)."
                 .to_string();
         }
 

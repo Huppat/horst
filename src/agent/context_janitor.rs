@@ -3,9 +3,16 @@
 //! Läuft vor jeder Modell-Anfrage auf einer KOPIE des Verlaufs (siehe
 //! `history::request_messages`). Der gespeicherte Verlauf bleibt unverändert.
 //!
-//! **Cache-bewusst:** Die Entscheidung hängt nur vom Inhalt EINER Nachricht (bzw. vom
-//! Vergleich mit früheren Inhalten) ab, nie vom neuesten Stand des Verlaufs — deshalb ist
-//! das Ergebnis pro Position stabil und der Präfix bleibt von Runde zu Runde gleich.
+//! **Cache-bewusst:** Keine Regel schreibt etwas um, was eine frühere Runde schon
+//! umgeschrieben hat, und die beiden Fenstersregeln (C und D) rücken pro Runde genau eine
+//! Position — ganz dicht vors Ende des Verlaufs. Der lange Vordergrund des Prompts bleibt
+//! damit byte-weise identisch.
+//!
+//! Gemessen am 16.12.2026: bei 240.000 Prompt-Tokens meldete die Engine `cached_tokens 0`
+//! und brauchte 145 s nur fürs Lesen des Prompts; bei 8.000 Tokens waren 7.211 davon
+//! gecacht. An dieser Engine liegt die Grenze also an der **Größe**, nicht an der
+//! Reihenfolge — was die Fenstersregeln stabil machen, nützt erst, wenn der Prompt klein
+//! genug ist, dass der Präfix überhaupt im Speicher bleibt. Deshalb Regel D.
 //!
 //! Angepasst von einem älteren Projekt: dort erwartete die
 //! Dedup-Regel Tool-Ergebnisse als JSON mit `tool_name`/`requested_path`/`content`-Feldern.
@@ -16,7 +23,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
+use serde_json::{json, Value};
+
 use crate::api::types::WireMessage;
+
+/// Feld, das ein schon entkleidetes Argument kennzeichnet. Es hält die Regel D idempotent:
+/// ein entkleidetes Argument wird in keiner späteren Runde nochmal umgeschrieben.
+const GEKUERZT_MARKE: &str = "_gekuerzt";
 
 /// Ab dieser Länge gilt ein zusammenhängender Base64-Lauf als Blob (Screenshot/Bild).
 const BASE64_RUN_THRESHOLD: usize = 4000;
@@ -36,6 +49,25 @@ const VOLLE_WERKZEUG_ERGEBNISSE: usize = 12;
 
 /// Wie viele Zeichen vom Anfang und vom Ende eines älteren Ergebnisses bleiben.
 const WERKZEUG_RUMPF_ZEICHEN: usize = 400;
+
+/// Regel D: wie viele Werkzeug-**aufrufe** zuletzt voll mitgehen. Ein `write_file` oder
+/// `append` übergibt eine ganze Datei als Argument — dieser Rumpf blieb bisher für immer
+/// im Kontext stehen, weil alle bisherigen Regeln nur `tool`-Ergebnisse anfassen.
+///
+/// Gemessen am 16.12.2026 um 20:45 Uhr in derselben Aufgabe (244.378 Prompt-Tokens):
+/// 509.780 der 648.580 Zeichen waren assistant-Nachrichten, davon 481.667 Zeichen
+/// Argumente eigener Werkzeug-Aufrufe — 99 % davon in Aufrufen, die älter waren als die
+/// neuesten 12. Größter Einzelblock 26.854 Zeichen. Die Ergebnisse waren zu diesem
+/// Zeitpunkt schon auf 94.788 Zeichen gestutzt; die Aufrufe waren die ganze Last.
+const VOLLE_WERKZEUG_AUFRUFE: usize = 12;
+
+/// Ab dieser Länge lohnt es, die Argumente eines älteren Aufrufs zu entkleiden. Kürzere
+/// Argumente (eine Zeile Shell, ein Pfad) bleiben stehen — sie kosten nichts, und ihr
+/// Wortlaut ist oft genau die Stelle, an der etwas schiefging.
+const AUFRUF_ARGUMENT_ZEICHEN: usize = 600;
+
+/// Wie viel vom Argument-Text als Anfang und als Ende erhalten bleibt.
+const AUFRUF_ABRISS_ZEICHEN: usize = 200;
 
 pub fn prune_context(messages: Vec<WireMessage>) -> Vec<WireMessage> {
     // Leere Messages entfernen — LLMs lehnen Messages ohne Content und ohne Tool-Calls ab.
@@ -58,7 +90,7 @@ pub fn prune_context(messages: Vec<WireMessage>) -> Vec<WireMessage> {
             None
         })
         .collect();
-    elide_older_tool_results(dedupe_identical_large_results(elide_binary_blobs(messages)))
+    elide_older_tool_call_bodies(elide_older_tool_results(dedupe_identical_large_results(elide_binary_blobs(messages))))
 }
 
 /// Regel C: ältere Werkzeug-Ergebnisse nur als Rumpf mitschicken.
@@ -101,6 +133,93 @@ fn elide_older_tool_results(mut messages: Vec<WireMessage>) -> Vec<WireMessage> 
         ));
     }
     messages
+}
+
+/// Regel D: die Datei-Rümpfe älterer Werkzeug-**Aufrufe** entkleiden.
+///
+/// Wieder positionell, genau wie Regel C: pro Runde rutscht genau EIN Aufruf aus dem
+/// Voll-Fenster, und zwar dicht vors Ende des Verlaufs. Was einmal entkleidet ist, bleibt
+/// es — die Ersatz-Argumente tragen ihr Kennzeichenfeld und werden nie nochmal angefasst.
+/// Ohne diese Bedingung würden die erhaltenen Abrisse jede Runde ein Stück kleiner und der
+/// Präfix-Cache der Engine ginge mitten im Verlauf ein zweites Mal verloren.
+///
+/// Was bleibt: der Werkzeugname (steht ohnehin am Aufruf), die Zielfelder (Pfad, Befehl,
+/// Muster …) und je ein Abriß von Anfang und Ende. Der Inhalt selbst liegt auf der Platte —
+/// `read_file` holt ihn zurück.
+fn elide_older_tool_call_bodies(mut messages: Vec<WireMessage>) -> Vec<WireMessage> {
+    let positionen: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message
+                .tool_calls
+                .as_ref()
+                .map_or(false, |calls| !calls.is_empty())
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    if positionen.len() <= VOLLE_WERKZEUG_AUFRUFE {
+        return messages;
+    }
+    let alter = positionen.len() - VOLLE_WERKZEUG_AUFRUFE;
+
+    for &index in positionen.iter().take(alter) {
+        let Some(calls) = messages[index].tool_calls.as_mut() else {
+            continue;
+        };
+        for call in calls.iter_mut() {
+            if call.function.arguments.get(GEKUERZT_MARKE).is_some() {
+                continue;
+            }
+            let text = call.function.arguments.to_string();
+            if text.chars().count() <= AUFRUF_ARGUMENT_ZEICHEN {
+                continue;
+            }
+            call.function.arguments =
+                gekuerztes_argument(&call.function.name, &call.function.arguments, &text);
+        }
+    }
+    messages
+}
+
+/// Die Ersatz-Argumente für einen entkleideten Aufruf — ein gültiges JSON-Objekt, denn der
+/// Server will an dieser Stelle ein Argumentenobjekt (bzw. dessen Stringform) und keinen
+/// Freitext.
+fn gekuerztes_argument(name: &str, original: &Value, text: &str) -> Value {
+    let zeichen: Vec<char> = text.chars().collect();
+    let anfang: String = zeichen[..AUFRUF_ABRISS_ZEICHEN.min(zeichen.len())].iter().collect();
+    let ende: String = if zeichen.len() > AUFRUF_ABRISS_ZEICHEN {
+        zeichen[zeichen.len() - AUFRUF_ABRISS_ZEICHEN..].iter().collect()
+    } else {
+        String::new()
+    };
+
+    let mut ersatz = serde_json::Map::new();
+    ersatz.insert(GEKUERZT_MARKE.to_string(), json!(true));
+    ersatz.insert("werkzeug".to_string(), json!(name));
+    // Woran der Aufruf sich zeigte, bleibt stehen — sonst weiß das Modell nicht mehr,
+    // welche Datei es vor hundert Runden geschrieben hat.
+    for schlussel in [
+        "path", "file_path", "file", "target", "command", "pattern", "url", "question",
+    ] {
+        if let Some(wert) = original.get(schlussel) {
+            if wert.to_string().chars().count() <= 300 {
+                ersatz.insert(schlussel.to_string(), wert.clone());
+            }
+        }
+    }
+    ersatz.insert("anfang".to_string(), json!(anfang));
+    ersatz.insert("ende".to_string(), json!(ende));
+    ersatz.insert(
+        "hinweis".to_string(),
+        json!(format!(
+            "Älterer Werkzeug-Aufruf: der übergebene Inhalt ({} Zeichen) steht nicht mehr im \
+             Kontext. Die Datei liegt unverändert auf der Platte — mit read_file ist sie wieder da.",
+            zeichen.len()
+        )),
+    );
+    Value::Object(ersatz)
 }
 
 /// Regel A: Tool-Ergebnisse mit großem Base64-Blob (z.B. ein Screenshot) durch eine Notiz

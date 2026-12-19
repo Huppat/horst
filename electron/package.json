@@ -1,6 +1,6 @@
 {
   "name": "horst",
-  "version": "0.1.272",
+  "version": "0.1.276",
   "desktopName": "horsti.desktop",
   "description": "Horst — dein Linux-Assistent",
   "main": "main.js",

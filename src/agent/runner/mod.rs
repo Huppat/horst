@@ -276,6 +276,12 @@ pub struct Runner {
     /// eine Antwort — die Sätze warten auf den nächsten Rundenrand, weil ein schon
     /// laufender Schritt nicht unterbrochen wird (siehe `apply_einsprueche`).
     einsprueche: EinspruchMap,
+    /// Steht in dieser Runde ein frischer Einspruch des Nutzers im Verlauf. Solange das
+    /// gesetzt ist, bekommt das Modell keinen Plan-Hinweis (der würde es genau in den
+    /// Schritt zurückschubsen, den der Einspruch gerade infrage stellt) und stattdessen
+    /// die Aufforderung, zuerst den Einspruch zu beantworten. Setzt `apply_einsprueche`,
+    /// fällt am nächsten Rundenrand zurück.
+    einspruch_frisch: bool,
     /// Aktueller Arbeitsplan (per setze_plan gesetzt), task-gebunden.
     current_plan: Option<plan::TaskPlan>,
     /// Schritt-Nummern, deren Fertigstellung das Modell schon ausgesprochen und deren
@@ -926,6 +932,7 @@ impl Runner {
             sudo_password,
             questions,
             einsprueche,
+            einspruch_frisch: false,
             // Plan aus der Conversation wiederaufnehmen: eine automatische
             // Fortsetzung soll dort weitermachen, wo der vorige Task stand,
             // statt wieder bei Schritt 1 zu beginnen.
@@ -1515,16 +1522,27 @@ impl Runner {
     /// Muster wie bei `commit_user_nudge` (live beobachtet 2026-07-12). Der Kopfzusatz
     /// markiert den Turn als Korrektur mitten in der Aufgabe; ohne ihn liest ein schwaches
     /// Modell den Satz als neue Aufgabe und lässt die laufende liegen.
-    fn apply_einsprueche(&mut self) {
+    ///
+    /// Der Nachsatz in demselben Turn ist die Antwort auf den Lauf vom 16.12.2026: vier
+    /// Einsprüche standen als echte user-Turns im Verlauf (Nachrichten 298, 331, 386, 397
+    /// von 446) und das Modell hat 49 Runden lang einfach seinen Plan weiterabgearbeitet.
+    /// Die Nachfrage, was der Satz für den laufenden Schritt heißt, steht deshalb direkt
+    /// an der Einspruch-Nachricht — nicht als separater Turn und nicht am System-Prompt,
+    /// denn der steht ganz vorn im Prompt und wird bei 240.000 Tokens am schlechtesten
+    /// gelesen. Gibt die Anzahl der eingesetzten Sätze zurück.
+    fn apply_einsprueche(&mut self) -> usize {
         let eingesprochen = self
             .einsprueche
             .lock()
             .unwrap()
             .remove(&self.task_id)
             .unwrap_or_default();
+        let anzahl = eingesprochen.len();
         for text in eingesprochen {
             self.history.commit_user_nudge(format!(
-                "EINSPRUCH DES NUTZERS — mitten in deiner laufenden Aufgabe, keine neue Aufgabe: {text}"
+                "EINSPRUCH DES NUTZERS — mitten in deiner laufenden Aufgabe, keine neue Aufgabe: {text}\n\
+                 Was ändert dieser Satz an deinem nächsten Schritt? Antworte darauf, bevor du \
+                 weitermachst, und halt dich in dieser Runde nicht an deinem Plan fest."
             ));
             {
                 let mut c = self.conv.lock().unwrap();
@@ -1533,6 +1551,10 @@ impl Runner {
             }
             let _ = self.tx.send(BackendMsg::Injected { id: self.task_id.clone(), text });
         }
+        if anzahl > 0 {
+            self.einspruch_frisch = true;
+        }
+        anzahl
     }
 
     async fn finish_task(&mut self, done_text: String, conversation_text: &str, give_up: bool) -> Result<()> {
@@ -1754,6 +1776,9 @@ impl Runner {
             // ist, kommt jetzt in den Verlauf — nach dem Schritt, der schon lief, und vor
             // der nächsten Modell-Anfrage, damit das Modell den Satz in seiner eigenen
             // nächsten Antwort berücksichtigen kann statt ihn als neue Aufgabe zu sehen.
+            // Der Frisch-Schalter gilt genau diese Runde über (auch über deren
+            // Retry-Versuche hinweg) und fällt hier am nächsten Rundenrand zurück.
+            self.einspruch_frisch = false;
             self.apply_einsprueche();
 
             // Merken, BEVOR chat_with_recovery die Instruktion per `.take()` konsumiert —
@@ -2365,9 +2390,17 @@ impl Runner {
 
         // Der aktuelle Planstand wird bei JEDER Anfrage mitgegeben (nicht in die
         // History committet) — so bleibt er im Blick, egal wie lang der Task wird.
+        // AUSNAHME frischer Einspruch: da bleibt der Hinweis weg. Er würde das Modell
+        // genau in den Schritt zurückdrücken, dessen Berechtigung der Nutzer gerade
+        // infrage gestellt hat — gemessen am 16.12.2026: vier Einsprüche im Verlauf, und
+        // danach 49 Runden stur weiter am alten Plan.
         // Ein evtl. gesetzter Werkzeug-Fehlschlag-Hinweis wird genauso angehängt statt
         // als gefälschte user-Nachricht committet, und danach sofort geleert (einmalig).
-        let plan_reminder = self.current_plan.as_ref().map(|p| p.reminder());
+        let plan_reminder = if self.einspruch_frisch {
+            None
+        } else {
+            self.current_plan.as_ref().map(|p| p.reminder())
+        };
         let failure_note = self.pending_tool_failure_note.take();
         // Einmalig — gilt nur für die erste Runde des Tasks, danach geleert.
         let pending_question_note = self.pending_question_instruction.take();
@@ -2387,6 +2420,17 @@ impl Runner {
         }
         if let Some(p) = &plan_reminder {
             instruction_parts.push(p.clone());
+        }
+        if self.einspruch_frisch {
+            // Dieselbe Runde, in der der Einspruch eingesetzt wurde: hier steht, was das
+            // Modell jetzt tun soll, an der Stelle, an der sonst der Plan-Hinweis steht.
+            instruction_parts.push(
+                "Der Nutzer hat gerade Einspruch erhoben — seine letzte Nachricht ist der \
+                 Einspruch. Beantworte ihn in dieser Runde, bevor du deinen Plan weiterschiebst: \
+                 ein, zwei Sätze, was du daraus machst. Nachsehen (lesen, anzeigen, messen) ist \
+                 erlaubt, ein Schritt deines bisherigen Plans ist es in dieser Runde nicht."
+                    .to_string(),
+            );
         }
         if let Some(f) = &failure_note {
             instruction_parts.push(f.clone());

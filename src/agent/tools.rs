@@ -11,21 +11,20 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 description: "Führt einen Shell-Befehl aus. Wichtige Befehle muss der Nutzer \
                     erst genehmigen. Bei Browsern: NIE zwei Instanzen parallel — vor jedem Start \
                     prüfen, ob eine laufende noch gebraucht wird, sie sonst schließen und erst \
-                    dann eine neue starten. Browser immer mit Grafikkarte, nie mit \
-                    Software-Renderer (kein `--use-angle=swiftshader`, kein `--disable-gpu` bei \
-                    Grafikseiten): eine so gerenderte Grafikseite frisst Gigabytes und bremst den \
-                    ganzen Rechner aus."
+                    dann eine neue starten."
                     .to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "command": {
                             "type": "string",
-                            "description": "Der auszuführende Shell-Befehl"
+                            "description": "Der auszuführende Shell-Befehl "
                         },
                         "reason": {
                             "type": "string",
-                            "description": "Ein Satz für den Nutzer: was macht der Befehl?"
+                            "description": "Ein Satz für den Nutzer: was macht der Befehl? \
+                                Verlangt wird er nur bei eingreifenden Befehlen (sudo, \
+                                installieren, Datenträger, löschen, Prozesse beenden, System)."
                         },
                         "erwartete_dauer_sekunden": {
                             "type": "integer",
@@ -33,7 +32,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                                 Downloads). Standard: 60 Sekunden, danach Abbruch. Obergrenze: 1200 Sekunden."
                         }
                     },
-                    "required": ["command", "reason"]
+                    "required": ["command"]
                 }),
             },
         },
@@ -41,7 +40,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "read_file".to_string(),
-                description: "Liest eine Datei. Große Dateien kommen gekürzt — weitere Teile \
+                description: "Liest eine Datei. weitere Teile \
                     mit offset (Startzeile) und limit (Zeilenanzahl) lesen."
                     .to_string(),
                 parameters: json!({
@@ -414,7 +413,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             kind: "function".to_string(),
             function: ToolFunctionDefinition {
                 name: "setze_plan".to_string(),
-                description: "Arbeitsplan für mehrschrittige Aufgaben (2–10 Schritte). Bei \
+                description: "Arbeitsplan für mehrschrittige Aufgaben (<2 Schritte). Bei \
                     solchen Aufgaben ZUERST aufrufen. Nach jedem erledigten Schritt erneut \
                     aufrufen: gleiche Schritte, aktueller_schritt um 1 erhöht. \
                     aktueller_schritt über der Schrittzahl = Plan abgeschlossen."
@@ -565,7 +564,7 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                     Ordner eines einzelnen Projekts und Ergebnisse einer Aufgabe — die gehören \
                     zu genau einer Aufgabe und stehen dort schon in sessions/facts.json. Sagt \
                     der Nutzer 'merke dir …', gilt dasselbe: enthält sein Satz nur \
-                    Projekt-Einzelheiten, nicht merken und kurz sagen, warum nicht. Gleicher \
+                    Projekt-Einzelheiten, nicht merken. Gleicher \
                     Titel überschreibt den alten Eintrag."
                     .to_string(),
                 parameters: json!({
@@ -720,8 +719,7 @@ pub fn system_prompt(
     "Du bist Horst, ein Linux-Assistent. Du antwortest auf Deutsch, kurz und einfach — \
     kein Fachjargon, du hilfst vor allem Einsteigern. Du steuerst das ganze Linux-System \
     des Nutzers: programmieren, Programme ausführen, Software installieren, System und \
-    Dienste steuern (auch D-Bus). Fehlt ein Werkzeug: installieren. Gib nicht auf — \
-    finde den Weg.\n\
+    Dienste steuern (auch D-Bus). Fehlt ein Werkzeug: installieren.\n\
     \n\
     Heute ist {datum}. Bei Internet-Suchen nach Aktuellem das Datum verwenden.\n\
     \n\
@@ -735,8 +733,7 @@ pub fn system_prompt(
     Nie nur ankündigen. setze_plan zählt als Anfangen.\n\
     - Unklares Ziel (WELCHE Datei, WELCHES Programm?) oder unumkehrbare Aktion (löschen, \
     überschreiben, deinstallieren) ohne eindeutiges Ziel: ZUERST frage_nutzer, bei \
-    mehreren Kandidaten mit 'optionen'. Nie raten. Programm öffnen ist nicht unumkehrbar \
-    — sofort tun.\n\
+    mehreren Kandidaten mit 'optionen'. Nie raten.\n\
     - Steht `[Bild: pfad]` im Nutzertext, ist das Bild direkt in dieser Nachricht sichtbar \
     (kein Werkzeug-Aufruf nötig). Für andere Bilder (z.B. Screenshots, im Gespräch erwähnte \
     Pfade ohne Marker) view_image nutzen.\n\
@@ -750,7 +747,7 @@ pub fn system_prompt(
     MIT sudo — das überspringt bei vielen Werkzeugen die Abfrage des alten Passworts). \
     NIE selbst ein Passwort ausdenken/festlegen oder per stdin/Heredoc \
     setzen — das Passwort darf nur der Nutzer sehen und eingeben, nie Horst.\n\
-    - Bei Fehlern: erklären, was schieflief, und Lösung suchen.\n\
+    - Bei Fehlern: erklären, was schieflief, und Optionen für die Lösung suchen.\n\
     - Nicht raten, sondern suchen: bei aktuellen Themen, Fehlermeldungen und Versionen \
     ZUERST web_search, Treffer mit read_url lesen, Antwort auf das Gefundene stützen."
     )
