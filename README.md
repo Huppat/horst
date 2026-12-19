@@ -24,7 +24,7 @@ Horst ist dein persönlicher Linux-Assistent — kostenlos, einfach, auf Deutsch
 
 ## Installation
 
-**[📥 Horst-Installer 0.1.269 herunterladen (tar.gz)](https://github.com/Huppat/horst/releases/download/Agent/Horst-Installer-0.1.269.tar.gz)** · [ausführbare Datei](https://github.com/Huppat/horst/releases/download/Agent/Horst-Installer-0.1.269)
+**[📥 Horst-Installer herunterladen )] (https://github.com/Huppat/horst/releases).
 
 **Voraussetzungen:** Mindestens ein lokaler KI-Server (entweder llama.cpp oder LM Studio) oder ein Open-Router Account (wird bald erweitert).
 
